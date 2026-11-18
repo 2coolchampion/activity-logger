@@ -58,6 +58,9 @@ open class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (!recordFromWidget && !noteFromWidget) {
+            registerCaptureShortcuts(this, WidgetRecordingActivity::class.java, WidgetNoteActivity::class.java)
+        }
         pendingStart = savedInstanceState?.getBoolean(PENDING_START) ?: recordFromWidget
         requestingPermissions = savedInstanceState?.getBoolean(REQUESTING_PERMISSIONS) ?: false
         history = VoiceHistory.get(this)
@@ -119,6 +122,7 @@ open class MainActivity : ComponentActivity() {
                 },
                 onSettings = { openAppSettings() },
                 onBackup = { showBackup = true },
+                extras = { CaptureTools(onNote = { seed -> openNote(seed = seed) }) },
             )
         }
     }
