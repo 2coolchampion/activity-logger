@@ -4,9 +4,9 @@ An Android app for quickly capturing personal observations as raw voice recordin
 
 ## Project status
 
-The first capture slice uses Kotlin, Jetpack Compose, and Jetpack Glance. The **Record Voice** widget starts a foreground microphone service. **Stop & Save** finalizes the recording and adds it to local history for playback. Undo is available in the app and in the save notification for 10 seconds. It moves the recording to Trash, where it can be restored for 24 hours.
+Activity Logger captures voice from the widget or app, autosaves typed notes, and shows both in one local history. Voice and note logs can be moved to Trash and restored within 24 hours. The app supports versioned Google Drive backup and verified restore into an empty journal once an authorized Drive account is connected.
 
-Text capture, unified history, Google Drive backup and restore, and the release migration safeguards are later MVP slices. The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the product requirements and acceptance criteria.
+The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the acceptance criteria. The [phone build comparison](docs/development/compare-phone-builds.md) describes the baseline and the Capture and Review alternatives.
 
 ## Development
 
