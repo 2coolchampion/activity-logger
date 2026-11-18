@@ -119,6 +119,27 @@ open class MainActivity : ComponentActivity() {
                 },
                 onSettings = { openAppSettings() },
                 onBackup = { showBackup = true },
+                extras = {
+                    val reviewEntries = history.journalEntries.collectAsStateWithLifecycle().value
+                        .filter { it.trashedAtMillis == null }
+                    ReviewTools(
+                        reviewEntries.map { entry ->
+                            ReviewItem(
+                                id = entry.id,
+                                timestampMillis = entry.startedAtMillis,
+                                text = (entry as? TextLog)?.text,
+                                durationMillis = (entry as? VoiceLog)?.durationMillis,
+                            )
+                        },
+                        onOpen = { id ->
+                            when (reviewEntries.firstOrNull { it.id == id }) {
+                                is TextLog -> openNote(existingId = id)
+                                is VoiceLog -> playback.toggle(id, history.audioFile(id))
+                                null -> Unit
+                            }
+                        },
+                    )
+                },
             )
         }
     }
