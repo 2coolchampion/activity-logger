@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Activity Logger</string>
+    <string name="record_voice">Record Voice</string>
+    <string name="widget_description">Start an Activity Logger voice recording</string>
+    <string name="stop_and_save">Stop &amp; Save</string>
+    <string name="recording_channel">Voice recording</string>
+    <string name="recording_notification">Voice recording in progress</string>
+    <string name="recording_notification_text">Use Stop &amp; Save to save this recording.</string>
+
+    <style name="Theme.ActivityLogger" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>
