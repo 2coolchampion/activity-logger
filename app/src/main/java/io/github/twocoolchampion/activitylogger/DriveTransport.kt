@@ -7,7 +7,6 @@ import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.time.Instant
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -53,7 +52,7 @@ internal class DriveTransport(
         } catch (error: DriveResponseException) {
             if (error.status != 409) throw error
             val found = metadata(id)
-            check(found.properties["namespace"] == namespace) { "The saved backup folder belongs to a different application." }
+            check(!found.trashed && found.properties["namespace"] == namespace) { "The saved backup folder belongs to a different application." }
             clearUpload(key)
             return found.id
         }
@@ -84,6 +83,10 @@ internal class DriveTransport(
             null
         }
         if (existing != null) {
+            if (existing.trashed) {
+                clearUpload(key)
+                return upload(parent, name, mime, file, properties)
+            }
             check(existing.name == name && parent in existing.parents &&
                 existing.properties == properties && existing.size == file.length()) { "Drive's stored upload conflicts with this file." }
             clearUpload(key)
@@ -93,8 +96,9 @@ internal class DriveTransport(
         val session = uploadState.getString("$key:session", null)
         val status = session?.let { queryOffset(it, file.length()) }
         status?.completed?.let {
+            val stored = metadata(it.id)
             clearUpload(key)
-            return it
+            return stored
         }
         val uri: String
         var offset: Long
@@ -140,8 +144,9 @@ internal class DriveTransport(
                     connection.progress()
                 }
                 progress.completed?.let {
+                    val stored = metadata(it.id)
                     clearUpload(key)
-                    return it
+                    return stored
                 }
                 if (progress.offset <= offset || progress.offset > offset + length) {
                     throw IOException("Drive could not advance the upload.")
@@ -303,7 +308,7 @@ internal class DriveTransport(
             name = optString("name"),
             size = optLong("size"),
             sha256 = optString("sha256Checksum").ifBlank { null },
-            modifiedAtMillis = runCatching { Instant.parse(getString("modifiedTime")).toEpochMilli() }.getOrDefault(0L),
+            trashed = optBoolean("trashed"),
             parents = List(rawParents.length()) { rawParents.getString(it) },
             properties = rawProperties.keys().asSequence().associateWith(rawProperties::getString),
         )
@@ -317,7 +322,7 @@ internal class DriveTransport(
         const val API = "https://www.googleapis.com/drive/v3"
         const val UPLOAD = "https://www.googleapis.com/upload/drive/v3"
         const val FOLDER = "application/vnd.google-apps.folder"
-        const val FILE_FIELDS = "id,name,size,sha256Checksum,modifiedTime,parents,appProperties"
+        const val FILE_FIELDS = "id,name,size,sha256Checksum,trashed,parents,appProperties"
         const val CHUNK = 4L * 1024 * 1024
     }
 }

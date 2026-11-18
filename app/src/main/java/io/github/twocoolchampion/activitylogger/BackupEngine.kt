@@ -8,7 +8,7 @@ internal data class RemoteBackupFile(
     val name: String,
     val size: Long = 0,
     val sha256: String? = null,
-    val modifiedAtMillis: Long = 0,
+    val trashed: Boolean = false,
     val parents: List<String> = emptyList(),
     val properties: Map<String, String> = emptyMap(),
 )
@@ -106,7 +106,7 @@ internal class BackupEngine(
         val folder = remote.folder(create = false) ?: throw IOException("The Activity Logger backup folder is missing.")
         inStagingArea { staged ->
             val manifest = remote.metadata(generation.id)
-            require(folder in manifest.parents && manifest.properties["role"] == "manifest") {
+            require(!manifest.trashed && folder in manifest.parents && manifest.properties["role"] == "manifest") {
                 "This backup generation is outside Activity Logger's backup folder."
             }
             val archive = readManifest(manifest, staged)
@@ -117,7 +117,7 @@ internal class BackupEngine(
             check(audio.mkdir()) { "Could not create restore staging storage." }
             val logs = archive.entries.map { entry ->
                 val objectInfo = remote.metadata(entry.payload.id)
-                require(folder in objectInfo.parents && objectInfo.properties["role"] == "object") {
+                require(!objectInfo.trashed && folder in objectInfo.parents && objectInfo.properties["role"] == "object") {
                     "A file referenced by this backup is missing from its backup folder."
                 }
                 if (entry.kind == "voice") {
@@ -150,7 +150,7 @@ internal class BackupEngine(
     }
 
     private fun validContent(file: RemoteBackupFile, length: Long, checksum: String): Boolean {
-        if (file.size != length) return false
+        if (file.trashed || file.size != length) return false
         file.sha256?.let { return it == checksum }
         val downloaded = File.createTempFile("verify-upload-", ".tmp", stagingRoot)
         return try {
