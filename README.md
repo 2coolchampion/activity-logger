@@ -28,9 +28,15 @@ The debug APK is at `app/build/outputs/apk/debug/app-debug.apk`. Install it on a
 
 Open [GitHub Releases](https://github.com/2coolchampion/activity-logger/releases) in your phone browser while signed in to GitHub. Open the requested test prerelease, expand **Assets**, and tap the Activity Logger APK. Open the downloaded file to install it.
 
-To publish a new test build, run the build, lint, and storage tests above from the commit being tested. Use the published Codex environment's existing debug signing key at `$ANDROID_USER_HOME/debug.keystore`. Verify the APK with `$ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs` and compare its signer SHA-256 with the previous test release. A certificate change prevents installing the new APK over the existing app. Keep the signing key in the development environment and preserve it across environment rebuilds. Use a higher `versionCode` for a newer test build.
+To prepare a new test release, build the smaller phone test APK, lint it, and run its storage tests from the commit being tested.
 
-Push the tested commit to its feature branch and give each build a new tag such as `v0.1.0-test.1`. Publish a prerelease with the signed APK as an asset. Record the tested commit, the APK checksum, the signer SHA-256, and the smoke-test focus in the release notes. Use GitHub's **Assets** section for APKs and keep generated build files out of Git.
+```bash
+./gradlew :app:assemblePhoneTest :app:lintPhoneTest :app:testPhoneTestUnitTest
+```
+
+The APK is at `app/build/outputs/apk/phoneTest/app-phoneTest.apk`. This build variant shrinks code and resources for cloud upload. Use the published Codex environment's existing debug signing key at `$ANDROID_USER_HOME/debug.keystore`. Verify the APK with `$ANDROID_HOME/build-tools/36.0.0/apksigner verify --print-certs` and compare its signer SHA-256 with the previous test release. A certificate change prevents installing the new APK over the existing app. Keep the signing key in the development environment and preserve it across environment rebuilds. Use a higher `versionCode` for a newer test build.
+
+Push the tested commit to its feature branch and give each build a new tag such as `v0.1.0-test.1`. Publish a prerelease with the signed APK as an asset. In Codex, use the configured `ACTIVITY_LOGGER_RELEASE_TOKEN` as `GH_TOKEN` for the GitHub release commands. Record the tested commit, the APK checksum, the signer SHA-256, and the smoke-test focus in the release notes. Use GitHub's **Assets** section for APKs and keep generated build files out of Git.
 
 ### Voice capture smoke test
 
