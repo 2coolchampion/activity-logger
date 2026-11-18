@@ -1,6 +1,6 @@
 # Skills Index & Progressive Disclosure Registry
 
-This directory contains reusable Agent Skills following the open Agent Skills specification, matching the curated **Matt** preset.
+This directory contains reusable Agent Skills following the open Agent Skills specification.
 
 > **Instruction for AI Agents (including OpenAI Codex):**
 > **Do NOT load all skill files into context at once.** Doing so consumes valuable context tokens and causes reasoning degradation.
@@ -11,7 +11,7 @@ This directory contains reusable Agent Skills following the open Agent Skills sp
 
 ---
 
-## Skills Catalog (24 Skills)
+## Skills Catalog
 
 | Skill | Trigger / When to Use | Path |
 | :--- | :--- | :--- |
@@ -25,10 +25,15 @@ This directory contains reusable Agent Skills following the open Agent Skills sp
 | **grilling** | General grilling session to stress-test user ideas, assumptions, or decisions. | [.agents/skills/grilling/SKILL.md](grilling/SKILL.md) |
 | **handoff** | Compact and summarize the current session into a handoff document for another agent. | [.agents/skills/handoff/SKILL.md](handoff/SKILL.md) |
 | **implement** | Implement a feature or refactor from an existing spec, plan, or ticket set. | [.agents/skills/implement/SKILL.md](implement/SKILL.md) |
+| **implement-spec** | Orchestrate subagents to implement a ticket task-graph on an integration branch. | [.agents/skills/implement-spec/SKILL.md](implement-spec/SKILL.md) |
 | **improve-codebase-architecture** | Scan codebase for deepening opportunities and produce an HTML report for grilling. | [.agents/skills/improve-codebase-architecture/SKILL.md](improve-codebase-architecture/SKILL.md) |
+| **pr** | Draft clear, structured Pull Request descriptions. | [.agents/skills/pr/SKILL.md](pr/SKILL.md) |
 | **prototype** | Build throwaway proof-of-concept prototypes to explore UI feel or state models. | [.agents/skills/prototype/SKILL.md](prototype/SKILL.md) |
 | **research** | Investigate a technical question against high-trust primary sources and save findings in Markdown. | [.agents/skills/research/SKILL.md](research/SKILL.md) |
+| **retro** | Run a retrospective analysis on a completed development session. | [.agents/skills/retro/SKILL.md](retro/SKILL.md) |
 | **setup-matt-pocock-skills** | Configure repo issue tracker, triage label vocabulary, and domain doc layout. | [.agents/skills/setup-matt-pocock-skills/SKILL.md](setup-matt-pocock-skills/SKILL.md) |
+| **setup-pre-commit** | Configure pre-commit hooks (lint-staged, code formatting, type checking, tests). | [.agents/skills/setup-pre-commit/SKILL.md](setup-pre-commit/SKILL.md) |
+| **setup-ts-deep-modules** | Wire dependency-cruiser boundary checks into a TypeScript repo for deep modules. | [.agents/skills/setup-ts-deep-modules/SKILL.md](setup-ts-deep-modules/SKILL.md) |
 | **tdd** | Build features or fix bugs strictly test-first (red-green-refactor loop). | [.agents/skills/tdd/SKILL.md](tdd/SKILL.md) |
 | **teach** | Teach the user a new programming language, library, or concept within the workspace. | [.agents/skills/teach/SKILL.md](teach/SKILL.md) |
 | **to-questionnaire** | Turn an unresolved decision into a structured questionnaire for external input. | [.agents/skills/to-questionnaire/SKILL.md](to-questionnaire/SKILL.md) |

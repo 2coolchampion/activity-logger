@@ -11,7 +11,7 @@ Activity Logger is an Android app for quickly capturing personal observations as
 
 ## Agent Skills & Workflows
 
-This repository includes the curated **Matt** suite of 24 engineering and productivity skills stored under `.agents/skills/`.
+This repository includes a suite of specialized engineering and productivity skills stored under `.agents/skills/`.
 
 ### Progressive Disclosure (Context Window Protection)
 > **CRITICAL RULE FOR AI AGENTS (including OpenAI Codex):**
@@ -20,7 +20,7 @@ This repository includes the curated **Matt** suite of 24 engineering and produc
 > 2. Read **only** the specific `.agents/skills/<skill-name>/SKILL.md` when the user's request matches its trigger condition.
 > 3. Disclose reference files inside a skill's directory only as directed by that skill's `SKILL.md`.
 
-### Skills Quick Index (24 Skills)
+### Skills Quick Index
 
 | Skill | Trigger / When to Use | Entry Point |
 | :--- | :--- | :--- |
@@ -34,10 +34,15 @@ This repository includes the curated **Matt** suite of 24 engineering and produc
 | **grilling** | General grilling session to stress-test user ideas, assumptions, or decisions. | `.agents/skills/grilling/SKILL.md` |
 | **handoff** | Compact and summarize the current session into a handoff document for another agent. | `.agents/skills/handoff/SKILL.md` |
 | **implement** | Implement a feature or refactor from an existing spec, plan, or ticket set. | `.agents/skills/implement/SKILL.md` |
+| **implement-spec** | Orchestrate subagents to implement a ticket task-graph on an integration branch. | `.agents/skills/implement-spec/SKILL.md` |
 | **improve-codebase-architecture** | Scan codebase for deepening opportunities and produce an HTML report for grilling. | `.agents/skills/improve-codebase-architecture/SKILL.md` |
+| **pr** | Draft clear, structured Pull Request descriptions. | `.agents/skills/pr/SKILL.md` |
 | **prototype** | Build throwaway proof-of-concept prototypes to explore UI feel or state models. | `.agents/skills/prototype/SKILL.md` |
 | **research** | Investigate a technical question against high-trust primary sources and save in Markdown. | `.agents/skills/research/SKILL.md` |
+| **retro** | Run a retrospective analysis on a completed development session. | `.agents/skills/retro/SKILL.md` |
 | **setup-matt-pocock-skills** | Configure repo issue tracker, triage label vocabulary, and domain doc layout. | `.agents/skills/setup-matt-pocock-skills/SKILL.md` |
+| **setup-pre-commit** | Configure pre-commit hooks (lint-staged, code formatting, type checking, tests). | `.agents/skills/setup-pre-commit/SKILL.md` |
+| **setup-ts-deep-modules** | Wire dependency-cruiser boundary checks into a TypeScript repo for deep modules. | `.agents/skills/setup-ts-deep-modules/SKILL.md` |
 | **tdd** | Build features or fix bugs strictly test-first (red-green-refactor loop). | `.agents/skills/tdd/SKILL.md` |
 | **teach** | Teach the user a new programming language, library, or concept within the workspace. | `.agents/skills/teach/SKILL.md` |
 | **to-questionnaire** | Turn an unresolved decision into a structured questionnaire for external input. | `.agents/skills/to-questionnaire/SKILL.md` |
