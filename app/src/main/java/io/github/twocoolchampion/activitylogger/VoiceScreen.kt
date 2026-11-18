@@ -209,6 +209,9 @@ internal fun VoiceScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 12.dp),
                             )
+                            if (!showTrash && entries.isEmpty() && onBackup != null) {
+                                TextButton(onClick = onBackup) { Text("Restore from Google Drive") }
+                            }
                         } else {
                             JournalList(visibleEntries, playingId, showTrash, onPlay, onEditNote, onDelete, onRestore)
                         }
