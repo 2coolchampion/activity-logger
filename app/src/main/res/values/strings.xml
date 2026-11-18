@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Activity Logger Capture</string>
+    <string name="app_name">Capture Logger</string>
     <string name="record_voice">Record Voice</string>
     <string name="write_note">Write Note</string>
     <string name="widget_description">Record a voice log or write a note</string>
