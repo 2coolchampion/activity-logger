@@ -2,6 +2,12 @@
 name: pr
 description: "Use when writing a PR body."
 metadata:
+  credits:
+    skill: show-me
+    author: Dex Horthy
+    organisation: Humanlayer
+    url: "https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md"
+metadata:
   author: Matt Pocock
   author_url: https://github.com/mattpocock
   organisation: mattpocock
@@ -12,6 +18,7 @@ metadata:
     organisation: Humanlayer
     url: https://github.com/humanlayer/skills/blob/main/plugins/show-me/skills/show-me/SKILL.md
 ---
+
 
 Use this template for writing the PR body:
 

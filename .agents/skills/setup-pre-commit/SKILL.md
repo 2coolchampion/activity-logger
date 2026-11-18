@@ -8,6 +8,7 @@ metadata:
   source_url: https://github.com/mattpocock/skills/blob/main/skills/misc/setup-pre-commit/SKILL.md
 ---
 
+
 # Setup Pre-Commit Hooks
 
 ## What This Sets Up

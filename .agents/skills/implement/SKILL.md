@@ -9,7 +9,10 @@ metadata:
   source_url: https://github.com/mattpocock/skills/blob/main/skills/engineering/implement/SKILL.md
 ---
 
+
 Implement the work described by the user in the spec or tickets.
+
+If the user passes a ticket reference, fetch it from the issue tracker and state its title before starting. If the reference is ambiguous, ask.
 
 Call the Skill tool with "tdd" where possible, at pre-agreed seams.
 

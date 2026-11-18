@@ -8,6 +8,7 @@ metadata:
   source_url: https://github.com/mattpocock/skills/blob/main/skills/engineering/prototype/SKILL.md
 ---
 
+
 # Prototype
 
 A prototype is **throwaway code that answers a question**. The question decides the shape.
