@@ -76,6 +76,12 @@ open class MainActivity : ComponentActivity() {
             val status = RecordingService.status.collectAsStateWithLifecycle().value
             val preferRecording = recordFromWidget && (status == RecordingStatus.Starting ||
                 status is RecordingStatus.Recording || status == RecordingStatus.Saving)
+            var showBackup by rememberSaveable { mutableStateOf(false) }
+            if (showBackup && !preferRecording) {
+                BackHandler { showBackup = false }
+                BackupScreen(onBack = { showBackup = false })
+                return@setContent
+            }
             VoiceScreen(
                 status = status,
                 saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
