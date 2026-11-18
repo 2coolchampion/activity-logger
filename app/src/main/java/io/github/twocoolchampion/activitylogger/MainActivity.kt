@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -23,9 +24,13 @@ import kotlinx.coroutines.withContext
 
 open class MainActivity : ComponentActivity() {
     protected open val recordFromWidget: Boolean = false
+    protected open val noteFromWidget: Boolean = false
 
     private lateinit var history: VoiceHistory
     private lateinit var playback: VoicePlayback
+    private lateinit var noteAutosave: NoteAutosave
+    private lateinit var noteSession: NoteEditorSession
+    private val journalUndo = MutableStateFlow<JournalUndo?>(null)
     private var pendingStart = false
     private var requestingPermissions = false
     private val notice = MutableStateFlow<ScreenNotice?>(null)
@@ -52,12 +57,33 @@ open class MainActivity : ComponentActivity() {
         requestingPermissions = savedInstanceState?.getBoolean(REQUESTING_PERMISSIONS) ?: false
         history = VoiceHistory.get(this)
         playback = VoicePlayback(this) { notice.value = ScreenNotice(it) }
+        val journalApp = application as ActivityLoggerApplication
+        noteAutosave = journalApp.noteAutosave
+        noteSession = journalApp.noteEditorSession
+        if (noteSession.editor.value == null) {
+            val previousId = savedInstanceState?.getString(OPEN_NOTE)
+            if (previousId != null || (savedInstanceState == null && noteFromWidget)) {
+                openNote(existingId = previousId)
+            }
+        }
 
         setContent {
+            val status = RecordingService.status.collectAsStateWithLifecycle().value
+            val preferRecording = recordFromWidget && (status == RecordingStatus.Starting ||
+                status is RecordingStatus.Recording || status == RecordingStatus.Saving)
             VoiceScreen(
-                status = RecordingService.status.collectAsStateWithLifecycle().value,
+                status = status,
                 saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
-                entries = history.entries.collectAsStateWithLifecycle().value,
+                entries = history.journalEntries.collectAsStateWithLifecycle().value,
+                editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
+                savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
+                journalUndo = journalUndo.collectAsStateWithLifecycle().value,
+                onNewNote = { seed -> openNote(seed = seed) },
+                onEditNote = { log -> openNote(existingId = log.id) },
+                onNoteChange = ::changeNote,
+                onFinishNote = ::finishNote,
+                onDelete = ::deleteLog,
+                onJournalUndo = ::undoJournalAction,
                 playingId = playback.playingId.collectAsStateWithLifecycle().value,
                 notice = notice.collectAsStateWithLifecycle().value,
                 onRecord = {
@@ -81,12 +107,14 @@ open class MainActivity : ComponentActivity() {
                     }
                 },
                 onSettings = { openAppSettings() },
+                onBackup = null,
             )
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (noteFromWidget && noteSession.editor.value == null) openNote()
         if (recordFromWidget) {
             pendingStart = true
             if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) startWhenVisible()
@@ -102,11 +130,12 @@ open class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(PENDING_START, pendingStart)
         outState.putBoolean(REQUESTING_PERMISSIONS, requestingPermissions)
+        outState.putString(OPEN_NOTE, noteSession.editor.value?.id)
     }
 
     override fun onStart() {
         super.onStart()
-        runHistoryAction("Couldn’t load your voice history.") { history.open() }
+        runHistoryAction("Couldn’t load your history. Existing logs were kept.") { history.open() }
     }
 
     override fun onStop() {
@@ -150,6 +179,93 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openNote(existingId: String? = null, seed: String? = null) {
+        if (noteSession.opening || noteSession.editor.value != null) return
+        notice.value = null
+        playback.stop()
+        noteSession.opening = true
+        lifecycleScope.launch {
+            try {
+                val savedNote = withContext(Dispatchers.IO) {
+                    history.open()
+                    if (existingId != null) {
+                        history.journalEntries.value.filterIsInstance<TextLog>()
+                            .firstOrNull { it.id == existingId && it.trashedAtMillis == null }
+                    } else if (seed == null) {
+                        history.latestDraft()
+                    } else {
+                        null
+                    }
+                }
+                noteSession.editor.value = savedNote?.let(NoteEditor::from) ?: NoteEditor.new(seed.orEmpty())
+            } catch (error: Exception) {
+                Log.w("NoteEditor", "Could not open note", error)
+                notice.value = ScreenNotice("Couldn’t open the note.")
+            } finally {
+                noteSession.opening = false
+            }
+        }
+    }
+
+    private fun changeNote(text: String) {
+        val editor = noteSession.editor.value ?: return
+        if (noteSession.saving.value) return
+        if (text.toByteArray().size > MAX_NOTE_UTF8_BYTES) {
+            notice.value = ScreenNotice("This note has reached its 512 KB size limit.")
+            return
+        }
+        notice.value = null
+        val updated = editor.copy(text = text)
+        noteSession.editor.value = updated
+        val noticeTarget = notice
+        noteAutosave.submit(updated).invokeOnCompletion { error ->
+            if (error != null) noticeTarget.value = ScreenNotice("Couldn’t autosave this edit. Try again before closing.")
+        }
+    }
+
+    private fun finishNote() {
+        val editor = noteSession.editor.value ?: return
+        if (noteSession.saving.value) return
+        noteSession.saving.value = true
+        lifecycleScope.launch {
+            try {
+                val saved = noteAutosave.submit(editor, done = true).await()
+                noteSession.editor.value = null
+                notice.value = null
+                if (saved && editor.draft) {
+                    journalUndo.value = JournalUndo(editor.id, deleted = false, SystemClock.elapsedRealtime())
+                }
+            } catch (error: Exception) {
+                Log.w("NoteEditor", "Could not finish note", error)
+                notice.value = ScreenNotice("Couldn’t save this edit. Your note is still open.")
+            } finally {
+                noteSession.saving.value = false
+            }
+        }
+    }
+
+    private fun deleteLog(entry: JournalEntry) {
+        if (playback.playingId.value == entry.id) playback.stop()
+        lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { history.moveToTrash(entry.id, System.currentTimeMillis()) }
+                journalUndo.value = JournalUndo(entry.id, deleted = true, SystemClock.elapsedRealtime())
+            } catch (error: Exception) {
+                Log.w("VoiceHistory", "Could not move log to Trash", error)
+                notice.value = ScreenNotice("Couldn’t move this log to Trash.")
+            }
+        }
+    }
+
+    private fun undoJournalAction(action: JournalUndo) {
+        if (journalUndo.value != action || SystemClock.elapsedRealtime() >= action.deadline) return
+        journalUndo.value = null
+        runHistoryAction("Couldn’t undo the last action.") {
+            if (action.deleted) history.restore(action.id, System.currentTimeMillis())
+            else history.moveToTrash(action.id, System.currentTimeMillis())
+        }
+    }
+
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
@@ -169,6 +285,7 @@ open class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        const val OPEN_NOTE = "open-note-id"
         const val PENDING_START = "pending-recording"
         const val REQUESTING_PERMISSIONS = "requesting-recording-permissions"
     }
@@ -176,6 +293,20 @@ open class MainActivity : ComponentActivity() {
 
 class WidgetRecordingActivity : MainActivity() {
     override val recordFromWidget = true
+}
+
+class WidgetNoteActivity : MainActivity() {
+    override val noteFromWidget = true
+}
+
+internal class NoteEditorSession {
+    val editor = MutableStateFlow<NoteEditor?>(null)
+    val saving = MutableStateFlow(false)
+    var opening = false
+}
+
+internal data class JournalUndo(val id: String, val deleted: Boolean, val startedAtMillis: Long) {
+    val deadline: Long get() = startedAtMillis + 10_000
 }
 
 internal data class ScreenNotice(val message: String, val offerSettings: Boolean = false)

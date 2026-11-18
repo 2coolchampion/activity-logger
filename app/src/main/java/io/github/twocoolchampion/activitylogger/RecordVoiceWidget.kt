@@ -2,6 +2,7 @@ package io.github.twocoolchampion.activitylogger
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -16,9 +17,13 @@ import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
 import androidx.glance.layout.Box
+import androidx.glance.layout.Row
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.padding
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
+import androidx.glance.text.TextAlign
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 
@@ -29,22 +34,41 @@ class RecordVoiceWidgetReceiver : GlanceAppWidgetReceiver() {
 private class RecordVoiceWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
-            Box(
+            Row(
                 modifier = GlanceModifier.fillMaxSize()
                     .background(Color(0xFF174E46))
-                    .cornerRadius(16.dp)
-                    .clickable(actionStartActivity(Intent(context, WidgetRecordingActivity::class.java))),
-                contentAlignment = Alignment.Center,
+                    .cornerRadius(16.dp),
             ) {
-                Text(
+                WidgetAction(
                     context.getString(R.string.record_voice),
-                    style = TextStyle(
-                        color = ColorProvider(Color.White),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                    ),
+                    Intent(context, WidgetRecordingActivity::class.java),
+                    GlanceModifier.defaultWeight().fillMaxHeight(),
+                )
+                WidgetAction(
+                    context.getString(R.string.write_note),
+                    Intent(context, WidgetNoteActivity::class.java),
+                    GlanceModifier.defaultWeight().fillMaxHeight(),
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun WidgetAction(label: String, intent: Intent, modifier: GlanceModifier) {
+    Box(
+        modifier = modifier.clickable(actionStartActivity(intent)).padding(horizontal = 4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = TextStyle(
+                color = ColorProvider(Color.White),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            ),
+            maxLines = 2,
+        )
     }
 }
