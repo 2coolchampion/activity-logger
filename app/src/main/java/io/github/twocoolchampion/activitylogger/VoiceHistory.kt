@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.util.Log
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -23,25 +24,29 @@ internal data class VoiceLog(
     val trashedAtMillis: Long?,
 )
 
-internal class VoiceHistory private constructor(context: Context) {
+internal class VoiceHistory(context: Context) {
     private val files = File(context.filesDir, "recordings")
     private val database = VoiceDatabase(context)
     private val mutableEntries = MutableStateFlow<List<VoiceLog>>(emptyList())
     private var opened = false
+    private val pendingRecovery = mutableSetOf<String>()
 
     val entries = mutableEntries.asStateFlow()
 
     @Synchronized
     fun open() {
-        if (opened) return
-        val db = database.writableDatabase
-        val unfinished = db.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
-            buildList {
-                while (rows.moveToNext()) add(rows.getString(0))
+        if (opened && pendingRecovery.isEmpty()) return
+        if (!opened) {
+            database.writableDatabase.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
+                while (rows.moveToNext()) pendingRecovery.add(rows.getString(0))
             }
         }
-        // After a process restart, a playable file can be recovered even if its index write was interrupted.
-        unfinished.forEach { complete(it, interrupted = true) }
+        // A failure recovering one pending file should not hide the rest of history.
+        pendingRecovery.removeAll { id ->
+            runCatching { complete(id, interrupted = true) }
+                .onFailure { Log.w("VoiceHistory", "Could not recover a pending voice log", it) }
+                .isSuccess
+        }
         refresh()
         opened = true
     }
@@ -62,11 +67,11 @@ internal class VoiceHistory private constructor(context: Context) {
     }
 
     @Synchronized
-    fun markStarted(id: String) {
+    fun markStarted(id: String, startedAt: Long) {
         database.writableDatabase.update(
             "voice_logs",
             ContentValues().apply {
-                put("started_at", System.currentTimeMillis())
+                put("started_at", startedAt)
                 put("zone_id", ZoneId.systemDefault().id)
             },
             "id = ? AND state = 'pending'",
@@ -76,9 +81,14 @@ internal class VoiceHistory private constructor(context: Context) {
 
     @Synchronized
     fun finish(id: String, interrupted: Boolean): Boolean {
-        val saved = complete(id, interrupted)
-        refresh()
-        return saved
+        return try {
+            val saved = complete(id, interrupted)
+            refresh()
+            saved
+        } catch (error: Exception) {
+            pendingRecovery.add(id)
+            throw error
+        }
     }
 
     @Synchronized
@@ -98,7 +108,7 @@ internal class VoiceHistory private constructor(context: Context) {
             "voice_logs",
             ContentValues().apply { putNull("trashed_at") },
             "id = ? AND trashed_at > ?",
-            arrayOf(id, (now - TRASH_WINDOW_MILLIS).toString()),
+            arrayOf(id, trashCutoff(now).toString()),
         )
         refresh()
     }
@@ -204,10 +214,9 @@ internal class VoiceHistory private constructor(context: Context) {
     companion object {
         const val TRASH_WINDOW_MILLIS = 24 * 60 * 60 * 1_000L
 
-        @Volatile private var instance: VoiceHistory? = null
+        fun trashCutoff(now: Long) = now - TRASH_WINDOW_MILLIS
 
-        fun get(context: Context): VoiceHistory = instance ?: synchronized(this) {
-            instance ?: VoiceHistory(context.applicationContext).also { instance = it }
-        }
+        fun get(context: Context): VoiceHistory =
+            (context.applicationContext as ActivityLoggerApplication).voiceHistory
     }
 }

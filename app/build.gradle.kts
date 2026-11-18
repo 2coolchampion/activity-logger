@@ -21,6 +21,15 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    testOptions {
+        unitTests.all {
+            val testHome = gradle.gradleUserHomeDir.resolve("robolectric")
+            it.doFirst { testHome.mkdirs() }
+            it.systemProperty("user.home", testHome.absolutePath)
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -40,4 +49,7 @@ dependencies {
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.glance:glance-appwidget:1.1.1")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.16.1")
 }

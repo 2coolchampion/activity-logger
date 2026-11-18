@@ -53,10 +53,10 @@ open class MainActivity : ComponentActivity() {
         history = VoiceHistory.get(this)
         playback = VoicePlayback(this) { notice.value = ScreenNotice(it) }
 
-        runHistoryAction("Couldn’t load your voice history.") { history.open() }
         setContent {
             VoiceScreen(
                 status = RecordingService.status.collectAsStateWithLifecycle().value,
+                saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
                 entries = history.entries.collectAsStateWithLifecycle().value,
                 playingId = playback.playingId.collectAsStateWithLifecycle().value,
                 notice = notice.collectAsStateWithLifecycle().value,
@@ -69,10 +69,10 @@ open class MainActivity : ComponentActivity() {
                     notice.value = null
                     playback.toggle(id, history.audioFile(id))
                 },
-                onUndo = { id ->
-                    if (playback.playingId.value == id) playback.stop()
+                onUndo = { saved ->
+                    if (playback.playingId.value == saved.id) playback.stop()
                     runHistoryAction("Couldn’t move this voice log to Trash.") {
-                        history.moveToTrash(id, System.currentTimeMillis())
+                        VoiceUndo.consume(this, saved.id, VoiceUndo.deadline(saved))
                     }
                 },
                 onRestore = { id ->
@@ -102,6 +102,11 @@ open class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putBoolean(PENDING_START, pendingStart)
         outState.putBoolean(REQUESTING_PERMISSIONS, requestingPermissions)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        runHistoryAction("Couldn’t load your voice history.") { history.open() }
     }
 
     override fun onStop() {

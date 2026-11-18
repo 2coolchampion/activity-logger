@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.AudioRecordingConfiguration
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
@@ -42,6 +44,7 @@ class RecordingService : Service() {
     // The main thread owns the active command ID. The worker owns the recorder.
     private var activeId: String? = null
     private var recorder: MediaRecorder? = null
+    private var recordingCallback: AudioManager.AudioRecordingCallback? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -75,10 +78,12 @@ class RecordingService : Service() {
         activeId = id
         mutableStatus.value = RecordingStatus.Starting
         try {
-            ServiceCompat.startForeground(
-                this, NOTIFICATION_ID, notification(id, ready = false),
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
-            )
+            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(id, ready = false), type)
         } catch (error: RuntimeException) {
             Log.w(TAG, "Could not promote recording service", error)
             finishCommand(id, RecordingStatus.Failed("Couldn’t open the microphone. Try again with the app open."))
@@ -102,9 +107,22 @@ class RecordingService : Service() {
             microphone.setAudioSamplingRate(44_100)
             microphone.setOutputFile(file.absolutePath)
             microphone.prepare()
-            history.markStarted(id)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val callback = object : AudioManager.AudioRecordingCallback() {
+                    override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
+                        if (recorder === microphone && microphone.activeRecordingConfiguration?.isClientSilenced == true) {
+                            finishRecording(id, interrupted = true)
+                        }
+                    }
+                }
+                microphone.registerAudioRecordingCallback({ command -> worker.post(command) }, callback)
+                recordingCallback = callback
+            }
             microphone.start()
             val startedAt = SystemClock.elapsedRealtime()
+            val startedAtWall = System.currentTimeMillis()
+            runCatching { history.markStarted(id, startedAtWall) }
+                .onFailure { Log.w(TAG, "Could not update the capture timestamp", it) }
             main.post {
                 if (activeId == id) {
                     notifications.notify(NOTIFICATION_ID, notification(id, ready = true))
@@ -140,15 +158,22 @@ class RecordingService : Service() {
             }
         } catch (error: Exception) {
             Log.w(TAG, "Could not index the recording", error)
-            RecordingStatus.Failed("Couldn’t add this recording to history. It will be checked when the app restarts.")
+            RecordingStatus.Failed("Couldn’t add this recording to history. Reopen the app to retry recovery.")
         }
         main.post { finishCommand(id, outcome) }
     }
 
     private fun releaseRecorder() {
-        val microphone = recorder
+        val microphone = recorder ?: return
         recorder = null
-        runCatching { microphone?.release() }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            recordingCallback?.let { callback ->
+                runCatching { microphone.unregisterAudioRecordingCallback(callback) }
+                    .onFailure { Log.w(TAG, "Could not release recording callback", it) }
+            }
+        }
+        recordingCallback = null
+        runCatching { microphone.release() }
             .onFailure { Log.w(TAG, "Could not release microphone", it) }
     }
 
@@ -157,6 +182,10 @@ class RecordingService : Service() {
         activeId = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         mutableStatus.value = outcome
+        if (outcome is RecordingStatus.Saved) {
+            runCatching { VoiceUndo.offer(this, outcome) }
+                .onFailure { Log.w(TAG, "Could not show the saved recording notification", it) }
+        }
         stopSelf()
     }
 

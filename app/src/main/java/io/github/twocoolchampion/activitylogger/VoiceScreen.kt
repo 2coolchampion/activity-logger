@@ -46,28 +46,26 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
-private const val UNDO_WINDOW_MILLIS = 10_000L
-
 @Composable
 internal fun VoiceScreen(
     status: RecordingStatus,
+    saved: RecordingStatus.Saved?,
     entries: List<VoiceLog>,
     playingId: String?,
     notice: ScreenNotice?,
     onRecord: () -> Unit,
     onStop: (String) -> Unit,
     onPlay: (String) -> Unit,
-    onUndo: (String) -> Unit,
+    onUndo: (RecordingStatus.Saved) -> Unit,
     onRestore: (String) -> Unit,
     onSettings: () -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val saved = status as? RecordingStatus.Saved
     LaunchedEffect(saved?.id) {
         if (saved == null) return@LaunchedEffect
-        val remaining = UNDO_WINDOW_MILLIS - (SystemClock.elapsedRealtime() - saved.savedAtElapsed)
+        val remaining = VoiceUndo.deadline(saved) - SystemClock.elapsedRealtime()
         if (remaining <= 0) return@LaunchedEffect
         val result = withTimeoutOrNull(remaining) {
             snackbar.showSnackbar(
@@ -76,13 +74,19 @@ internal fun VoiceScreen(
                 duration = SnackbarDuration.Indefinite,
             )
         }
-        if (result == SnackbarResult.ActionPerformed) onUndo(saved.id)
+        if (result == SnackbarResult.ActionPerformed) onUndo(saved)
     }
-    LaunchedEffect(showTrash) {
-        while (showTrash) {
+    LaunchedEffect(entries) {
+        while (true) {
             now = System.currentTimeMillis()
-            delay(1_000)
+            val nextExpiration = entries.asSequence().mapNotNull { it.trashedAtMillis }
+                .map { it + VoiceHistory.TRASH_WINDOW_MILLIS }.filter { it > now }.minOrNull() ?: break
+            delay(nextExpiration - now)
         }
+    }
+    val restorableEntries = entries.filter { entry ->
+        val trashedAt = entry.trashedAtMillis
+        trashedAt != null && trashedAt > VoiceHistory.trashCutoff(now)
     }
     BackHandler(enabled = showTrash) { showTrash = false }
 
@@ -110,7 +114,7 @@ internal fun VoiceScreen(
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f),
                     )
-                    if (showTrash || entries.any { it.trashedAtMillis != null }) {
+                    if (showTrash || restorableEntries.isNotEmpty()) {
                         TextButton(onClick = { showTrash = !showTrash }) {
                             Text(if (showTrash) "Back" else "Trash")
                         }
@@ -141,11 +145,7 @@ internal fun VoiceScreen(
                             Text("Voice history", style = MaterialTheme.typography.titleMedium)
                         }
 
-                        val visibleEntries = entries.filter { entry ->
-                            val trashedAt = entry.trashedAtMillis
-                            if (showTrash) trashedAt != null && now - trashedAt < VoiceHistory.TRASH_WINDOW_MILLIS
-                            else trashedAt == null
-                        }
+                        val visibleEntries = if (showTrash) restorableEntries else entries.filter { it.trashedAtMillis == null }
                         if (visibleEntries.isEmpty()) {
                             Text(
                                 if (showTrash) "No voice logs in Trash." else "No voice logs yet.",
