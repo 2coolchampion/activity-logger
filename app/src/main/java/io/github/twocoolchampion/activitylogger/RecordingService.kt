@@ -28,7 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 internal sealed interface RecordingStatus {
     data object Idle : RecordingStatus
     data object Starting : RecordingStatus
-    data class Recording(val id: String, val startedAtElapsed: Long) : RecordingStatus
+    data class Recording(val id: String, val startedAtElapsed: Long, val previousMillis: Long = 0) : RecordingStatus
+    data class Paused(val id: String, val elapsedMillis: Long, val previewReady: Boolean) : RecordingStatus
     data object Saving : RecordingStatus
     data class Saved(val id: String, val savedAtElapsed: Long, val interrupted: Boolean) : RecordingStatus
     data class Failed(val message: String) : RecordingStatus
@@ -44,6 +45,23 @@ class RecordingService : Service() {
     // The main thread owns the active command ID. The worker owns the recorder.
     private var activeId: String? = null
     private var recorder: MediaRecorder? = null
+    private var session: CaptureSession? = null
+    private data class CaptureSession(
+        val id: String,
+        val segments: RecordingSegments,
+        var previousMillis: Long = 0,
+        var startedAt: Long = 0,
+    )
+
+    private val sampleAmplitude = object : Runnable {
+        override fun run() {
+            val microphone = recorder ?: return
+            val peak = runCatching { microphone.maxAmplitude }.getOrDefault(0)
+            val amplitude = kotlin.math.sqrt(peak.coerceIn(0, 32767) / 32767f)
+            amplitudeValues.value = (amplitudeValues.value + amplitude).takeLast(84)
+            worker.postDelayed(this, 70)
+        }
+    }
     private var recordingCallback: AudioManager.AudioRecordingCallback? = null
 
     override fun onCreate() {
@@ -68,6 +86,12 @@ class RecordingService : Service() {
                     worker.post { finishRecording(id, interrupted = false) }
                 }
             }
+            PAUSE -> activeId?.takeIf { it == intent.getStringExtra(RECORDING_ID) }?.let { id ->
+                worker.post { pauseRecording(id) }
+            }
+            RESUME -> activeId?.takeIf { it == intent.getStringExtra(RECORDING_ID) }?.let { id ->
+                worker.post { if (session?.id == id && recorder == null) openMicrophone(id, resuming = true) }
+            }
             else -> if (activeId == null) stopSelf(startId)
         }
         return START_NOT_STICKY
@@ -76,6 +100,7 @@ class RecordingService : Service() {
     private fun startRecording() {
         val id = UUID.randomUUID().toString()
         activeId = id
+        amplitudeValues.value = emptyList()
         mutableStatus.value = RecordingStatus.Starting
         try {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -92,9 +117,12 @@ class RecordingService : Service() {
         worker.post { openMicrophone(id) }
     }
 
-    private fun openMicrophone(id: String) {
+    private fun openMicrophone(id: String, resuming: Boolean = false) {
         try {
-            val file = history.begin(id)
+            val capture = if (resuming) checkNotNull(session) else {
+                CaptureSession(id, RecordingSegments(history.begin(id))).also { session = it }
+            }
+            val file = capture.segments.next()
             val microphone = newRecorder()
             recorder = microphone
             microphone.setOnErrorListener { source, _, _ ->
@@ -120,18 +148,24 @@ class RecordingService : Service() {
             }
             microphone.start()
             val startedAt = SystemClock.elapsedRealtime()
-            val startedAtWall = System.currentTimeMillis()
-            runCatching { history.markStarted(id, startedAtWall) }
-                .onFailure { Log.w(TAG, "Could not update the capture timestamp", it) }
+            capture.startedAt = startedAt
+            val previousMillis = capture.previousMillis
+            if (!resuming) {
+                val startedAtWall = System.currentTimeMillis()
+                runCatching { history.markStarted(id, startedAtWall) }
+                    .onFailure { Log.w(TAG, "Could not update the capture timestamp", it) }
+            }
+            worker.post(sampleAmplitude)
             main.post {
                 if (activeId == id) {
                     notifications.notify(NOTIFICATION_ID, notification(id, ready = true))
-                    mutableStatus.value = RecordingStatus.Recording(id, startedAt)
+                    mutableStatus.value = RecordingStatus.Recording(id, startedAt, previousMillis)
                 }
             }
         } catch (error: Exception) {
             Log.w(TAG, "Could not start recording", error)
             releaseRecorder()
+            session = null
             val saved = runCatching { history.finish(id, interrupted = true) }.getOrDefault(false)
             val outcome = if (saved) {
                 RecordingStatus.Saved(id, SystemClock.elapsedRealtime(), interrupted = true)
@@ -142,10 +176,28 @@ class RecordingService : Service() {
         }
     }
 
-    private fun finishRecording(id: String, interrupted: Boolean) {
+    private fun pauseRecording(id: String) {
+        val capture = session?.takeIf { it.id == id } ?: return
         val microphone = recorder ?: return
+        capture.previousMillis += (SystemClock.elapsedRealtime() - capture.startedAt).coerceAtLeast(0)
+        runCatching { microphone.stop() }.onFailure { Log.w(TAG, "Could not close the recording segment", it) }
+        releaseRecorder()
+        val ready = runCatching { capture.segments.assemble() }
+            .onFailure { Log.w(TAG, "Could not prepare the recording preview", it) }.getOrDefault(false)
+        val elapsed = capture.previousMillis
+        main.post {
+            if (activeId == id) {
+                notifications.notify(NOTIFICATION_ID, notification(id, ready = true, paused = true))
+                mutableStatus.value = RecordingStatus.Paused(id, elapsed, ready)
+            }
+        }
+    }
+
+    private fun finishRecording(id: String, interrupted: Boolean) {
+        if (session?.id != id) return
+        session = null
         main.post { if (activeId == id) mutableStatus.value = RecordingStatus.Saving }
-        val stopped = runCatching { microphone.stop() }
+        val stopped = runCatching { recorder?.stop() }
             .onFailure { Log.w(TAG, "Recorder could not finalize normally", it) }
             .isSuccess
         releaseRecorder()
@@ -164,6 +216,7 @@ class RecordingService : Service() {
     }
 
     private fun releaseRecorder() {
+        worker.removeCallbacks(sampleAmplitude)
         val microphone = recorder ?: return
         recorder = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -203,7 +256,7 @@ class RecordingService : Service() {
     private fun newRecorder(): MediaRecorder =
         if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
 
-    private fun notification(id: String, ready: Boolean): Notification {
+    private fun notification(id: String, ready: Boolean, paused: Boolean = false): Notification {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -212,7 +265,11 @@ class RecordingService : Service() {
         val stop = PendingIntent.getService(this, 0, stopIntent(this, id), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_microphone)
-            .setContentTitle(if (ready) getString(R.string.recording_notification) else "Opening microphone")
+            .setContentTitle(when {
+                paused -> "Recording paused"
+                ready -> getString(R.string.recording_notification)
+                else -> "Opening microphone"
+            })
             .setContentText(getString(R.string.recording_notification_text))
             .setContentIntent(open)
             .setOngoing(true)
@@ -226,14 +283,22 @@ class RecordingService : Service() {
         private const val TAG = "VoiceRecording"
         private const val START = "start-recording"
         private const val STOP = "stop-recording"
+        private const val PAUSE = "pause-recording"
+        private const val RESUME = "resume-recording"
         private const val RECORDING_ID = "recording-id"
         private const val NOTIFICATION_ID = 1
         internal const val CHANNEL = "recording"
 
         private val mutableStatus = MutableStateFlow<RecordingStatus>(RecordingStatus.Idle)
         internal val status = mutableStatus.asStateFlow()
+        private val amplitudeValues = MutableStateFlow<List<Float>>(emptyList())
+        internal val amplitudes = amplitudeValues.asStateFlow()
 
         internal fun startIntent(context: Context) = Intent(context, RecordingService::class.java).setAction(START)
+
+        internal fun pauseIntent(context: Context, id: String, resume: Boolean) =
+            Intent(context, RecordingService::class.java).setAction(if (resume) RESUME else PAUSE)
+                .putExtra(RECORDING_ID, id)
 
         internal fun stopIntent(context: Context, id: String) = Intent(context, RecordingService::class.java)
             .setAction(STOP)

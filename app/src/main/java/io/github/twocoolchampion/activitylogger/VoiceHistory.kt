@@ -289,6 +289,8 @@ internal class VoiceHistory(context: Context) {
 
     private fun complete(id: String, interrupted: Boolean): Boolean {
         val file = audioFile(id)
+        val segments = RecordingSegments(file)
+        segments.assemble()
         val duration = audioDuration(file)
         if (duration != null) {
             // Keep the pending row recoverable until the finished audio has been flushed.
@@ -308,6 +310,7 @@ internal class VoiceHistory(context: Context) {
             "id = ? AND state = 'pending'",
             arrayOf(id),
         )
+        if (affected == 1 && duration != null) segments.cleanUp()
         return affected == 1 && duration != null
     }
 

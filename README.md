@@ -8,6 +8,18 @@ Activity Logger captures voice from the widget or app, autosaves typed notes, an
 
 The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the acceptance criteria. The [phone build comparison](docs/development/compare-phone-builds.md) describes the baseline and the Capture and Review alternatives.
 
+## Backup and restore
+
+Each successful backup generation has a manifest, the extra `generation-*.json` file in Drive. It describes the complete journal at that point and refers to note and recording files by Drive ID, size and SHA-256. Unchanged files can be shared across generations. Repeated backups of the same verified state reuse its generation. Changes create a new generation, and earlier generations remain available.
+
+Use **Menu → Backup and restore** to switch accounts, choose an accessible Drive folder, create a folder, or return to the default. The app uses Google's per-file Drive permission. Its folder list shows locations Google has made available to the app. Switching a destination copies future backups of the local journal to the new destination and retains earlier backups in their original location. Restore lists generations from the currently linked account and asks you to select one. An import is activated only after verification, into an empty journal.
+
+If a file is deleted or edited in Drive, **Back up now** can repair the latest backup while you still have the local log. Restore can use an identical verified replacement in the same folder. If the content is unavailable, choose another generation or recover that file from Drive Trash. Drive edits never delete logs on the phone.
+
+## Phone previews
+
+Use one Activity Logger APK with the existing app ID and signing key. **Menu → Appearance and previews** lets you choose Light, Dark, or System and toggle note starters using the same local journal. The historical comparison APKs are separately installed experiments.
+
 ## Development
 
 Use JDK 21, Android SDK Platform 36, and Build-Tools 36.0.0. In the Codex cloud environment, activate the installed toolchain first.
