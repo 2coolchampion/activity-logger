@@ -206,6 +206,7 @@ open class MainActivity : ComponentActivity() {
                     },
                     onJournalUndo = ::undoJournalAction,
                     playback = playback,
+                    waveformFile = history::audioFile,
                     notice = notice.collectAsStateWithLifecycle().value,
                     onRecord = {
                         pendingStart = true

@@ -12,7 +12,7 @@ The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the
 
 While recording, pause to play or scrub the recording you have captured so far. The full-width waveform is the timeline. Resume to keep adding to the same recording, or use **Discard recording** in the app or notification to cancel it.
 
-The play pill on a voice log starts or pauses quick playback. Tap the card itself for the full player with seeking, five-second skips, loop, skip silence, and speed. Tap a note card to edit it.
+The play pill on a voice log starts or pauses quick playback. Tap or drag its waveform to seek. Pausing keeps the waveform open, and playing a different log collapses the previous card. Tap the card itself for the full player with seeking, five-second skips, loop, skip silence, and speed. Tap a note card to edit it.
 
 Long-press any log to select it, then tap other cards and choose **Move to Trash**. Undo restores the batch. In Trash, long-press to select and use **Select all** or choose individual items, then **Delete permanently**. This removes the selected logs from the phone. Historical Drive backups may still contain them.
 

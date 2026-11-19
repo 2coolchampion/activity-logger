@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -51,6 +52,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.io.File
+import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -70,6 +73,7 @@ internal fun VoiceScreen(
     savingNote: Boolean,
     journalUndo: JournalUndo?,
     playback: VoicePlayback,
+    waveformFile: (String) -> File,
     notice: ScreenNotice?,
     onNewNote: (String?) -> Unit,
     onEditNote: (TextLog) -> Unit,
@@ -226,8 +230,10 @@ internal fun VoiceScreen(
                     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { selectedIds = arrayListOf() }) { Text("Cancel") }
                         Text("${selectedIds.size} selected", Modifier.weight(1f))
-                        if (showTrash) TextButton(onClick = { selectedIds = ArrayList(visibleEntries.map { it.id }) }) {
-                            Text("Select all")
+                        if (showTrash && visibleEntries.any { it.id !in selectedIds }) {
+                            TextButton(onClick = { selectedIds = ArrayList(visibleEntries.map { it.id }) }) {
+                                Text("Select all")
+                            }
                         }
                     }
                     Button(
@@ -240,7 +246,7 @@ internal fun VoiceScreen(
                     ) { Text(if (showTrash) "Delete permanently" else "Move to Trash") }
                     JournalList(
                         visibleEntries, previewOrPlayback, showTrash, now, selectedIds.toSet(),
-                        onPlay, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
+                        onPlay, waveformFile, playback::seek, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
                     )
                     return@Column
                 }
@@ -339,7 +345,7 @@ internal fun VoiceScreen(
                         } else {
                             JournalList(
                                 visibleEntries, previewOrPlayback, showTrash, now, emptySet(),
-                                onPlay, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
+                                onPlay, waveformFile, playback::seek, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
                             )
                         }
                     }
@@ -404,6 +410,8 @@ private fun JournalList(
     now: Long,
     selected: Set<String>,
     onPlay: (String) -> Unit,
+    waveformFile: (String) -> File,
+    onSeek: (Long) -> Unit,
     onEdit: (TextLog) -> Unit,
     onOpenVoice: (VoiceLog) -> Unit,
     onRestore: (String) -> Unit,
@@ -415,10 +423,7 @@ private fun JournalList(
     ) {
         items(entries, key = { it.id }) { entry ->
             val selecting = selected.isNotEmpty()
-            val label = when (entry) {
-                is TextLog -> "Note"
-                is VoiceLog -> if (entry.interrupted) "Interrupted recording" else "Voice"
-            }
+            val preview = playing?.takeIf { !selecting && !showTrash && it.id == entry.id && entry is VoiceLog }
             val date = dateFormat.format(Instant.ofEpochMilli(entry.startedAtMillis).atZone(ZoneId.of(entry.zoneId)))
             Card(
                 Modifier.fillMaxWidth().combinedClickable(
@@ -444,7 +449,10 @@ private fun JournalList(
                 ) {
                     if (selecting) Checkbox(checked = entry.id in selected, onCheckedChange = null)
                     Column(Modifier.weight(1f)) {
-                        Text("$label · $date", style = MaterialTheme.typography.labelLarge)
+                        Text(date, style = MaterialTheme.typography.labelLarge)
+                        if (entry is VoiceLog && entry.interrupted) {
+                            Text("Interrupted", style = MaterialTheme.typography.bodySmall)
+                        }
                         when (entry) {
                             is TextLog -> Text(
                                 entry.text, maxLines = 3,
@@ -459,17 +467,35 @@ private fun JournalList(
                     if (!selecting && showTrash && (entry.trashedAtMillis ?: 0L) > VoiceHistory.trashCutoff(now)) {
                         TextButton(onClick = { onRestore(entry.id) }) { Text("Restore") }
                     } else if (!selecting && !showTrash && entry is VoiceLog) {
-                        val preview = playing?.takeIf { it.id == entry.id }
                         val duration = preview?.durationMillis?.takeIf { it > 0 } ?: entry.durationMillis
                         FilledTonalButton(onClick = { onPlay(entry.id) }) {
                             PlayPauseIcon(preview?.playing == true, if (preview?.playing == true) "Pause quick preview" else "Play quick preview")
                             Text(
                                 if (preview == null) durationLabel(duration) else
-                                    "${durationLabel(preview.positionMillis)} / −${durationLabel((duration - preview.positionMillis).coerceAtLeast(0))}",
+                                    "${durationLabel(preview.positionMillis)} / ${durationLabel(duration)}",
                                 Modifier.padding(start = 4.dp),
                                 maxLines = 1,
                             )
                         }
+                    }
+                }
+                if (preview != null && entry is VoiceLog) {
+                    val duration = preview.durationMillis.takeIf { it > 0 } ?: entry.durationMillis
+                    val file = waveformFile(entry.id)
+                    val peaks by produceState(emptyList<Float>(), file, entry.durationMillis) {
+                        value = try {
+                            savedVoiceWaveform(file, entry.durationMillis)
+                        } catch (_: IOException) {
+                            emptyList()
+                        } catch (_: IllegalArgumentException) {
+                            emptyList()
+                        } catch (_: IllegalStateException) {
+                            emptyList()
+                        }
+                    }
+                    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
+                        Waveform(peaks, preview.positionMillis, duration, onSeek, height = 58.dp,
+                            timelineDescription = "Quick playback timeline")
                     }
                 }
             }

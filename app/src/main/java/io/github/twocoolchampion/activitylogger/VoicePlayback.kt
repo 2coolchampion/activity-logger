@@ -90,8 +90,9 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
 
     fun seek(position: Long) {
         val current = player ?: return
-        val duration = current.duration.coerceAtLeast(0)
-        current.seekTo(position.coerceIn(0L, duration))
+        val target = position.coerceAtLeast(0)
+        val duration = current.duration
+        current.seekTo(if (duration >= 0) target.coerceAtMost(duration) else target)
         update(current)
     }
 

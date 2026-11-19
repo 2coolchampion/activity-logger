@@ -41,6 +41,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -101,11 +102,13 @@ internal fun RecordingPanel(
 }
 
 @Composable
-private fun Waveform(
+internal fun Waveform(
     peaks: List<Float>,
     position: Long = 0,
     length: Long = 0,
     onSeek: ((Long) -> Unit)? = null,
+    height: Dp = 132.dp,
+    timelineDescription: String = "Recording preview timeline",
 ) {
     val active = MaterialTheme.colorScheme.primary
     val idle = MaterialTheme.colorScheme.outline
@@ -134,12 +137,12 @@ private fun Waveform(
                 }
             }
             .semantics {
-                contentDescription = "Recording preview timeline"
+                contentDescription = timelineDescription
                 progressBarRangeInfo = ProgressBarRangeInfo(current, 0f..1f)
                 setProgress { seek.value((it.coerceIn(0f, 1f) * length).toLong()); true }
             }
     } else Modifier.semantics { contentDescription = "Live microphone level" }
-    Canvas(Modifier.fillMaxWidth().height(132.dp).then(seekable)) {
+    Canvas(Modifier.fillMaxWidth().height(height).then(seekable)) {
         val center = size.height / 2
         drawLine(axis, Offset(0f, center), Offset(size.width, center), 1.dp.toPx())
         val step = size.width / peaks.size.coerceAtLeast(1)
