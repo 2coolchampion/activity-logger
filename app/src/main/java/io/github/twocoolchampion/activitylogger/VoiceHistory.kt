@@ -45,7 +45,7 @@ internal data class TextLog(
     val draft: Boolean,
 ) : JournalEntry
 
-internal class VoiceHistory(context: Context) {
+internal class VoiceHistory(context: Context, private val waveforms: VoiceWaveforms? = null) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
     private val database = VoiceDatabase(context)
@@ -199,6 +199,7 @@ internal class VoiceHistory(context: Context) {
             val audio = audioFile(id)
             val segmentsRemoved = RecordingSegments(audio).cleanUp()
             val audioRemoved = !audio.exists() || audio.delete()
+            waveforms?.remove(audio)
             if (segmentsRemoved && audioRemoved) {
                 db.delete("voice_logs", "id = ? AND state = 'discarded'", arrayOf(id))
             } else {

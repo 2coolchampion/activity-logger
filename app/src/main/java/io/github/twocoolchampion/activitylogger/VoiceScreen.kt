@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -39,7 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,7 +54,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.io.File
-import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -61,6 +61,7 @@ import java.time.format.FormatStyle
 import java.util.Locale
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -74,6 +75,7 @@ internal fun VoiceScreen(
     journalUndo: JournalUndo?,
     playback: VoicePlayback,
     waveformFile: (String) -> File,
+    waveforms: VoiceWaveforms,
     notice: ScreenNotice?,
     onNewNote: (String?) -> Unit,
     onEditNote: (TextLog) -> Unit,
@@ -246,7 +248,7 @@ internal fun VoiceScreen(
                     ) { Text(if (showTrash) "Delete permanently" else "Move to Trash") }
                     JournalList(
                         visibleEntries, previewOrPlayback, showTrash, now, selectedIds.toSet(),
-                        onPlay, waveformFile, playback::seek, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
+                        onPlay, waveformFile, waveforms, playback::seek, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
                     )
                     return@Column
                 }
@@ -345,7 +347,7 @@ internal fun VoiceScreen(
                         } else {
                             JournalList(
                                 visibleEntries, previewOrPlayback, showTrash, now, emptySet(),
-                                onPlay, waveformFile, playback::seek, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
+                                onPlay, waveformFile, waveforms, playback::seek, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
                             )
                         }
                     }
@@ -411,14 +413,29 @@ private fun JournalList(
     selected: Set<String>,
     onPlay: (String) -> Unit,
     waveformFile: (String) -> File,
+    waveforms: VoiceWaveforms,
     onSeek: (Long) -> Unit,
     onEdit: (TextLog) -> Unit,
     onOpenVoice: (VoiceLog) -> Unit,
     onRestore: (String) -> Unit,
     onSelect: (String) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    val canPrewarm = !showTrash && selected.isEmpty() && playing == null
+    LaunchedEffect(listState, entries, canPrewarm) {
+        if (canPrewarm) {
+            val recordings = entries.filterIsInstance<VoiceLog>().associateBy { it.id }
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String } }.collectLatest { keys ->
+                for (key in keys) {
+                    val log = recordings[key] ?: continue
+                    waveforms.load(waveformFile(log.id), log.durationMillis)
+                }
+            }
+        }
+    }
     LazyColumn(
         Modifier.fillMaxWidth().padding(top = 8.dp),
+        state = listState,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(entries, key = { it.id }) { entry ->
@@ -481,21 +498,11 @@ private fun JournalList(
                 }
                 if (preview != null && entry is VoiceLog) {
                     val duration = preview.durationMillis.takeIf { it > 0 } ?: entry.durationMillis
-                    val file = waveformFile(entry.id)
-                    val peaks by produceState(emptyList<Float>(), file, entry.durationMillis) {
-                        value = try {
-                            savedVoiceWaveform(file, entry.durationMillis)
-                        } catch (_: IOException) {
-                            emptyList()
-                        } catch (_: IllegalArgumentException) {
-                            emptyList()
-                        } catch (_: IllegalStateException) {
-                            emptyList()
-                        }
-                    }
                     Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp)) {
-                        Waveform(peaks, preview.positionMillis, duration, onSeek, height = 58.dp,
-                            timelineDescription = "Quick playback timeline")
+                        SavedRecordingWaveform(
+                            waveforms, waveformFile(entry.id), entry.durationMillis, preview.positionMillis, duration,
+                            onSeek, height = 58.dp, timelineDescription = "Quick playback timeline",
+                        )
                     }
                 }
             }

@@ -167,7 +167,8 @@ open class MainActivity : ComponentActivity() {
                     BackHandler(onBack = ::closePlayer)
                     LaunchedEffect(detailLog.id) { playback.open(detailLog.id, history.audioFile(detailLog.id)) }
                     DetailedVoicePlayer(
-                        detailLog, playback, playback.status.collectAsStateWithLifecycle().value,
+                        detailLog, history.audioFile(detailLog.id), journalApp.waveforms,
+                        playback, playback.status.collectAsStateWithLifecycle().value,
                         notice.collectAsStateWithLifecycle().value,
                         onToggle = { playback.toggle(detailLog.id, history.audioFile(detailLog.id)) },
                         onBack = ::closePlayer,
@@ -207,6 +208,7 @@ open class MainActivity : ComponentActivity() {
                     onJournalUndo = ::undoJournalAction,
                     playback = playback,
                     waveformFile = history::audioFile,
+                    waveforms = journalApp.waveforms,
                     notice = notice.collectAsStateWithLifecycle().value,
                     onRecord = {
                         pendingStart = true

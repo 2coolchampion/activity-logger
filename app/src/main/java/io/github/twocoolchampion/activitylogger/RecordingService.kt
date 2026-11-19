@@ -217,9 +217,11 @@ class RecordingService : Service() {
     }
 
     private fun finishRecording(id: String, interrupted: Boolean) {
-        if (session?.id != id) return
+        val capture = session?.takeIf { it.id == id } ?: return
         session = null
         main.post { if (activeId == id) mutableStatus.value = RecordingStatus.Saving }
+        val elapsed = capture.previousMillis +
+            if (recorder == null) 0L else (SystemClock.elapsedRealtime() - capture.startedAt).coerceAtLeast(0L)
         val stopped = runCatching { recorder?.stop() }
             .onFailure { Log.w(TAG, "Recorder could not finalize normally", it) }
             .isSuccess
@@ -227,6 +229,11 @@ class RecordingService : Service() {
         val wasInterrupted = interrupted || !stopped
         val outcome = try {
             if (history.finish(id, wasInterrupted)) {
+                if (!wasInterrupted) {
+                    (application as ActivityLoggerApplication).waveforms.save(
+                        history.audioFile(id), capture.waveform.snapshot(elapsed),
+                    )
+                }
                 RecordingStatus.Saved(id, SystemClock.elapsedRealtime(), wasInterrupted)
             } else {
                 RecordingStatus.Failed("No playable audio was saved. Try a longer recording.")

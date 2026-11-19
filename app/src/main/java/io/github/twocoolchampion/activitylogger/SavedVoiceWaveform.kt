@@ -90,7 +90,7 @@ internal suspend fun savedVoiceWaveform(file: File, durationMillis: Long): List<
     }
 }
 
-internal class VoicePeakBuckets(private val durationUs: Long, bars: Int = 84) {
+internal class VoicePeakBuckets(private val durationUs: Long, bars: Int = VoiceWaveforms.BAR_COUNT) {
     private val peaks = FloatArray(bars)
 
     fun addPcm(buffer: ByteBuffer, startUs: Long, sampleRate: Int, channels: Int, encoding: Int) {

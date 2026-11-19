@@ -20,12 +20,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.io.File
 import kotlinx.coroutines.delay
 
 @Composable
@@ -159,6 +161,25 @@ internal fun Waveform(
 }
 
 @Composable
+internal fun SavedRecordingWaveform(
+    waveforms: VoiceWaveforms,
+    file: File,
+    sourceDuration: Long,
+    position: Long,
+    length: Long,
+    onSeek: (Long) -> Unit,
+    height: Dp = 132.dp,
+    timelineDescription: String = "Playback timeline",
+) {
+    key(file) {
+        val peaks by produceState(waveforms.cached(file).orEmpty(), waveforms, file, sourceDuration) {
+            value = waveforms.load(file, sourceDuration)
+        }
+        Waveform(peaks, position, length, onSeek, height, timelineDescription)
+    }
+}
+
+@Composable
 internal fun PlayPauseIcon(playing: Boolean, description: String? = null) {
     Icon(
         painterResource(if (playing) R.drawable.ic_pause_audio else R.drawable.ic_play_audio),
@@ -176,6 +197,8 @@ private fun PlayPauseButton(playing: Boolean, label: String, onClick: () -> Unit
 @Composable
 internal fun DetailedVoicePlayer(
     log: VoiceLog,
+    file: File,
+    waveforms: VoiceWaveforms,
     playback: VoicePlayback,
     state: PlaybackStatus?,
     notice: ScreenNotice?,
@@ -191,37 +214,21 @@ internal fun DetailedVoicePlayer(
             Text("Voice recording", style = MaterialTheme.typography.headlineSmall)
             notice?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
             val progress = state?.takeIf { it.id == log.id } ?: PlaybackStatus(log.id)
+            val length = progress.durationMillis.takeIf { it > 0 } ?: log.durationMillis
+            SavedRecordingWaveform(waveforms, file, log.durationMillis, progress.positionMillis, length, playback::seek)
             PlayPauseButton(progress.playing, "recording", onToggle)
-            PlaybackTimeline(
-                progress.copy(durationMillis = progress.durationMillis.takeIf { it > 0 } ?: log.durationMillis),
-                playback, showOptionsByDefault = true,
-            )
+            PlaybackOptions(progress.copy(durationMillis = length), playback)
         }
     }
 }
 
 @Composable
-internal fun PlaybackTimeline(
-    state: PlaybackStatus, controls: VoicePlayback, showOptionsByDefault: Boolean = false,
-) {
-    var scrub by remember(state.id) { mutableStateOf<Float?>(null) }
-    var options by rememberSaveable(state.id) { mutableStateOf(showOptionsByDefault) }
+private fun PlaybackOptions(state: PlaybackStatus, controls: VoicePlayback) {
+    var options by rememberSaveable(state.id) { mutableStateOf(true) }
     val length = state.durationMillis
     Column {
-        if (length > 0) {
-            Slider(
-                value = scrub ?: (state.positionMillis.toFloat() / length).coerceIn(0f, 1f),
-                onValueChange = { scrub = it },
-                onValueChangeFinished = {
-                    scrub?.let { controls.seek((it * length).toLong()) }
-                    scrub = null
-                },
-                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Playback position" },
-            )
-        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            val position = scrub?.let { (it * length).toLong() } ?: state.positionMillis
-            Text("${durationLabel(position)} / ${durationLabel(length)}", Modifier.weight(1f))
+            Text("${durationLabel(state.positionMillis)} / ${durationLabel(length)}", Modifier.weight(1f))
             TextButton(
                 onClick = { controls.skip(-5_000) }, enabled = length > 0,
                 modifier = Modifier.semantics { contentDescription = "Skip back 5 seconds" },

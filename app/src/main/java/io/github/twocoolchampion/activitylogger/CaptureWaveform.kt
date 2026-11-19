@@ -17,7 +17,7 @@ internal class CaptureWaveform {
         peaks[index] = maxOf(peaks[index], level.coerceIn(0f, 1f))
     }
 
-    fun snapshot(durationMillis: Long, bars: Int = 84): List<Float> {
+    fun snapshot(durationMillis: Long, bars: Int = VoiceWaveforms.BAR_COUNT): List<Float> {
         val duration = durationMillis.coerceAtLeast(1L)
         val result = FloatArray(bars)
         peaks.forEachIndexed { index, peak ->
