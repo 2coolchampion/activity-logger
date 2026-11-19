@@ -37,9 +37,8 @@ internal class RecordingSegments(private val output: File) {
         }
     }
 
-    fun cleanUp() {
-        directory.deleteRecursively()
-    }
+    fun cleanUp(): Boolean = directory.deleteRecursively()
+
 
     private fun parts(): List<File> = directory.listFiles().orEmpty()
         .filter { it.extension == "m4a" && it.nameWithoutExtension.toIntOrNull() != null }

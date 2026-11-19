@@ -19,6 +19,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -108,23 +119,61 @@ open class MainActivity : ComponentActivity() {
                         text = {
                             Column {
                                 for (choice in JournalAppearance.entries) {
-                                    TextButton(onClick = {
-                                        appearance = choice
-                                        preferences.edit().putString("theme", choice.name).apply()
-                                    }) { Text(if (appearance == choice) "${choice.title} ✓" else choice.title) }
+                                    Row(
+                                        Modifier.fillMaxWidth().selectable(
+                                            selected = appearance == choice,
+                                            role = Role.RadioButton,
+                                            onClick = {
+                                                appearance = choice
+                                                preferences.edit().putString("theme", choice.name).apply()
+                                            },
+                                        ).padding(vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(choice.title, Modifier.weight(1f))
+                                        RadioButton(selected = appearance == choice, onClick = null)
+                                    }
                                 }
-                                TextButton(onClick = {
-                                    showStarters = !showStarters
-                                    preferences.edit().putBoolean("starters", showStarters).apply()
-                                }) { Text(if (showStarters) "Hide note starters" else "Show note starters") }
+                                Row(
+                                    Modifier.fillMaxWidth().toggleable(
+                                        value = showStarters,
+                                        role = Role.Switch,
+                                        onValueChange = { enabled ->
+                                            showStarters = enabled
+                                            preferences.edit().putBoolean("starters", enabled).apply()
+                                        },
+                                    ).padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("Note starters", Modifier.weight(1f))
+                                    Switch(checked = showStarters, onCheckedChange = null)
+                                }
                             }
                         },
                         confirmButton = { TextButton(onClick = { showAppearance = false }) { Text("Done") } },
                     )
                 }
                 val status = RecordingService.status.collectAsStateWithLifecycle().value
-                val preferRecording = recordFromWidget && (status == RecordingStatus.Starting ||
+                val preferRecording = !noteFromWidget && (status is RecordingStatus.Starting ||
                     status is RecordingStatus.Recording || status is RecordingStatus.Paused || status == RecordingStatus.Saving)
+                val entries = history.journalEntries.collectAsStateWithLifecycle().value
+                var detailId by rememberSaveable { mutableStateOf<String?>(null) }
+                val detailLog = entries.filterIsInstance<VoiceLog>().firstOrNull { it.id == detailId && it.trashedAtMillis == null }
+                if (detailLog != null && !preferRecording) {
+                    fun closePlayer() {
+                        playback.resetOptions()
+                        detailId = null
+                    }
+                    BackHandler(onBack = ::closePlayer)
+                    LaunchedEffect(detailLog.id) { playback.open(detailLog.id, history.audioFile(detailLog.id)) }
+                    DetailedVoicePlayer(
+                        detailLog, playback, playback.status.collectAsStateWithLifecycle().value,
+                        notice.collectAsStateWithLifecycle().value,
+                        onToggle = { playback.toggle(detailLog.id, history.audioFile(detailLog.id)) },
+                        onBack = ::closePlayer,
+                    )
+                    return@JournalTheme
+                }
                 LaunchedEffect(status) {
                     val activePreview = playback.status.value?.id?.startsWith("preview:") == true
                     if (status !is RecordingStatus.Paused && activePreview) playback.stop()
@@ -138,7 +187,7 @@ open class MainActivity : ComponentActivity() {
                 VoiceScreen(
                     status = status,
                     saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
-                    entries = history.journalEntries.collectAsStateWithLifecycle().value,
+                    entries = entries,
                     editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
                     savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
                     journalUndo = journalUndo.collectAsStateWithLifecycle().value,
@@ -146,7 +195,15 @@ open class MainActivity : ComponentActivity() {
                     onEditNote = { log -> openNote(existingId = log.id) },
                     onNoteChange = ::changeNote,
                     onFinishNote = ::finishNote,
-                    onDelete = ::deleteLog,
+                    onMoveToTrash = ::deleteLogs,
+                    onDeletePermanently = { ids ->
+                        if (playback.status.value?.id in ids) playback.stop()
+                        runHistoryAction("Couldn’t permanently delete the selected logs.") { history.deletePermanently(ids) }
+                    },
+                    onOpenVoice = { log ->
+                        notice.value = null
+                        detailId = log.id
+                    },
                     onJournalUndo = ::undoJournalAction,
                     playback = playback,
                     notice = notice.collectAsStateWithLifecycle().value,
@@ -163,8 +220,18 @@ open class MainActivity : ComponentActivity() {
                         startService(RecordingService.pauseIntent(this, id, resume))
                     },
                     onPreview = { id -> playback.toggle("preview:$id", history.audioFile(id)) },
+                    onPreviewSeek = { id, position ->
+                        val previewId = "preview:$id"
+                        if (playback.status.value?.id == previewId) playback.seek(position)
+                        else playback.open(previewId, history.audioFile(id), positionMillis = position)
+                    },
+                    onDiscardRecording = { id ->
+                        playback.stop()
+                        startService(RecordingService.cancelIntent(this, id))
+                    },
                     onPlay = { id ->
                         notice.value = null
+                        playback.resetOptions()
                         playback.toggle(id, history.audioFile(id))
                     },
                     onUndo = { saved ->
@@ -222,7 +289,7 @@ open class MainActivity : ComponentActivity() {
         if (!pendingStart || requestingPermissions) return
         pendingStart = false
         when (RecordingService.status.value) {
-            RecordingStatus.Starting, is RecordingStatus.Recording, is RecordingStatus.Paused, RecordingStatus.Saving -> return
+            is RecordingStatus.Starting, is RecordingStatus.Recording, is RecordingStatus.Paused, RecordingStatus.Saving -> return
             else -> Unit
         }
         notice.value = null
@@ -308,7 +375,7 @@ open class MainActivity : ComponentActivity() {
                 noteSession.editor.value = null
                 notice.value = null
                 if (saved && editor.draft) {
-                    journalUndo.value = JournalUndo(editor.id, deleted = false, SystemClock.elapsedRealtime())
+                    journalUndo.value = JournalUndo(setOf(editor.id), deleted = false, SystemClock.elapsedRealtime())
                 }
             } catch (error: Exception) {
                 Log.w("NoteEditor", "Could not finish note", error)
@@ -319,15 +386,17 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun deleteLog(entry: JournalEntry) {
-        if (playback.status.value?.id == entry.id) playback.stop()
+    private fun deleteLogs(ids: Set<String>) {
+        if (playback.status.value?.id in ids) playback.stop()
         lifecycleScope.launch {
             try {
-                withContext(Dispatchers.IO) { history.moveToTrash(entry.id, System.currentTimeMillis()) }
-                journalUndo.value = JournalUndo(entry.id, deleted = true, SystemClock.elapsedRealtime())
+                val moved = withContext(Dispatchers.IO) { history.moveToTrash(ids, System.currentTimeMillis()) }
+                if (moved.isNotEmpty()) {
+                    journalUndo.value = JournalUndo(moved, deleted = true, SystemClock.elapsedRealtime())
+                }
             } catch (error: Exception) {
-                Log.w("VoiceHistory", "Could not move log to Trash", error)
-                notice.value = ScreenNotice("Couldn’t move this log to Trash.")
+                Log.w("VoiceHistory", "Could not move logs to Trash", error)
+                notice.value = ScreenNotice("Couldn’t move the selected logs to Trash.")
             }
         }
     }
@@ -336,8 +405,8 @@ open class MainActivity : ComponentActivity() {
         if (journalUndo.value != action || SystemClock.elapsedRealtime() >= action.deadline) return
         journalUndo.value = null
         runHistoryAction("Couldn’t undo the last action.") {
-            if (action.deleted) history.restore(action.id, System.currentTimeMillis())
-            else history.moveToTrash(action.id, System.currentTimeMillis())
+            if (action.deleted) history.restore(action.ids, System.currentTimeMillis())
+            else history.moveToTrash(action.ids, System.currentTimeMillis())
         }
     }
 
@@ -380,7 +449,7 @@ internal class NoteEditorSession {
     var opening = false
 }
 
-internal data class JournalUndo(val id: String, val deleted: Boolean, val startedAtMillis: Long) {
+internal data class JournalUndo(val ids: Set<String>, val deleted: Boolean, val startedAtMillis: Long) {
     val deadline: Long get() = startedAtMillis + 10_000
 }
 

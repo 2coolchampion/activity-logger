@@ -27,9 +27,11 @@ import kotlinx.coroutines.flow.asStateFlow
 
 internal sealed interface RecordingStatus {
     data object Idle : RecordingStatus
-    data object Starting : RecordingStatus
+    data class Starting(val id: String) : RecordingStatus
     data class Recording(val id: String, val startedAtElapsed: Long, val previousMillis: Long = 0) : RecordingStatus
-    data class Paused(val id: String, val elapsedMillis: Long, val previewReady: Boolean) : RecordingStatus
+    data class Paused(
+        val id: String, val elapsedMillis: Long, val previewReady: Boolean, val waveform: List<Float>,
+    ) : RecordingStatus
     data object Saving : RecordingStatus
     data class Saved(val id: String, val savedAtElapsed: Long, val interrupted: Boolean) : RecordingStatus
     data class Failed(val message: String) : RecordingStatus
@@ -51,6 +53,7 @@ class RecordingService : Service() {
         val segments: RecordingSegments,
         var previousMillis: Long = 0,
         var startedAt: Long = 0,
+        val waveform: CaptureWaveform = CaptureWaveform(),
     )
 
     private val sampleAmplitude = object : Runnable {
@@ -58,6 +61,10 @@ class RecordingService : Service() {
             val microphone = recorder ?: return
             val peak = runCatching { microphone.maxAmplitude }.getOrDefault(0)
             val amplitude = kotlin.math.sqrt(peak.coerceIn(0, 32767) / 32767f)
+            session?.let { capture ->
+                val elapsed = capture.previousMillis + (SystemClock.elapsedRealtime() - capture.startedAt).coerceAtLeast(0)
+                capture.waveform.add(elapsed, amplitude)
+            }
             amplitudeValues.value = (amplitudeValues.value + amplitude).takeLast(84)
             worker.postDelayed(this, 70)
         }
@@ -86,6 +93,9 @@ class RecordingService : Service() {
                     worker.post { finishRecording(id, interrupted = false) }
                 }
             }
+            CANCEL -> activeId?.takeIf { it == intent.getStringExtra(RECORDING_ID) }?.let { id ->
+                worker.post { cancelRecording(id) }
+            }
             PAUSE -> activeId?.takeIf { it == intent.getStringExtra(RECORDING_ID) }?.let { id ->
                 worker.post { pauseRecording(id) }
             }
@@ -101,7 +111,7 @@ class RecordingService : Service() {
         val id = UUID.randomUUID().toString()
         activeId = id
         amplitudeValues.value = emptyList()
-        mutableStatus.value = RecordingStatus.Starting
+        mutableStatus.value = RecordingStatus.Starting(id)
         try {
             val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
@@ -185,11 +195,24 @@ class RecordingService : Service() {
         val ready = runCatching { capture.segments.assemble() }
             .onFailure { Log.w(TAG, "Could not prepare the recording preview", it) }.getOrDefault(false)
         val elapsed = capture.previousMillis
+        val waveform = capture.waveform.snapshot(elapsed)
         main.post {
             if (activeId == id) {
                 notifications.notify(NOTIFICATION_ID, notification(id, ready = true, paused = true))
-                mutableStatus.value = RecordingStatus.Paused(id, elapsed, ready)
+                mutableStatus.value = RecordingStatus.Paused(id, elapsed, ready, waveform)
             }
+        }
+    }
+
+    private fun cancelRecording(id: String) {
+        if (session?.id != id) return
+        session = null
+        releaseRecorder()
+        val result = runCatching { history.discardPending(id) }
+            .onFailure { Log.w(TAG, "Could not discard the recording", it) }
+        main.post {
+            if (result.isSuccess) finishCommand(id, RecordingStatus.Idle)
+            else finishCommand(id, RecordingStatus.Failed("Couldn’t discard the recording. It will be checked when the app opens."))
         }
     }
 
@@ -263,6 +286,7 @@ class RecordingService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val stop = PendingIntent.getService(this, 0, stopIntent(this, id), PendingIntent.FLAG_IMMUTABLE)
+        val cancel = PendingIntent.getService(this, 0, cancelIntent(this, id), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_microphone)
             .setContentTitle(when {
@@ -276,6 +300,7 @@ class RecordingService : Service() {
             .setOnlyAlertOnce(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .addAction(0, getString(R.string.stop_and_save), stop)
+            .addAction(0, "Discard recording", cancel)
             .build()
     }
 
@@ -283,6 +308,7 @@ class RecordingService : Service() {
         private const val TAG = "VoiceRecording"
         private const val START = "start-recording"
         private const val STOP = "stop-recording"
+        private const val CANCEL = "cancel-recording"
         private const val PAUSE = "pause-recording"
         private const val RESUME = "resume-recording"
         private const val RECORDING_ID = "recording-id"
@@ -299,6 +325,11 @@ class RecordingService : Service() {
         internal fun pauseIntent(context: Context, id: String, resume: Boolean) =
             Intent(context, RecordingService::class.java).setAction(if (resume) RESUME else PAUSE)
                 .putExtra(RECORDING_ID, id)
+
+        internal fun cancelIntent(context: Context, id: String) = Intent(context, RecordingService::class.java)
+            .setAction(CANCEL)
+            .setData(Uri.fromParts("activity-logger-recording", id, null))
+            .putExtra(RECORDING_ID, id)
 
         internal fun stopIntent(context: Context, id: String) = Intent(context, RecordingService::class.java)
             .setAction(STOP)

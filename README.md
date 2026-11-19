@@ -8,6 +8,14 @@ Activity Logger captures voice from the widget or app, autosaves typed notes, an
 
 The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the acceptance criteria. The [phone build comparison](docs/development/compare-phone-builds.md) describes the baseline and the Capture and Review alternatives.
 
+## Playback and Trash
+
+While recording, pause to play or scrub the recording you have captured so far. The full-width waveform is the timeline. Resume to keep adding to the same recording, or use **Discard recording** in the app or notification to cancel it.
+
+The play pill on a voice log starts or pauses quick playback. Tap the card itself for the full player with seeking, five-second skips, loop, skip silence, and speed. Tap a note card to edit it.
+
+Long-press any log to select it, then tap other cards and choose **Move to Trash**. Undo restores the batch. In Trash, long-press to select and use **Select all** or choose individual items, then **Delete permanently**. This removes the selected logs from the phone. Historical Drive backups may still contain them.
+
 ## Backup and restore
 
 Each successful backup generation has a manifest, the extra `generation-*.json` file in Drive. It describes the complete journal at that point and refers to note and recording files by Drive ID, size and SHA-256. Unchanged files can be shared across generations. Repeated backups of the same verified state reuse its generation. Changes create a new generation, and earlier generations remain available.

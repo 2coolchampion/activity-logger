@@ -62,6 +62,7 @@ internal class VoiceHistory(context: Context) {
         if (opened && pendingRecovery.isEmpty()) return
         if (!opened) {
             recoverRestore(database.writableDatabase)
+            cleanDiscarded(database.writableDatabase)
             database.writableDatabase.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
                 while (rows.moveToNext()) pendingRecovery.add(rows.getString(0))
             }
@@ -116,31 +117,94 @@ internal class VoiceHistory(context: Context) {
         }
     }
 
-    @Synchronized
     fun moveToTrash(id: String, now: Long) {
+        moveToTrash(setOf(id), now)
+    }
+
+    @Synchronized
+    fun moveToTrash(ids: Set<String>, now: Long): Set<String> = changeTrash(
+        ids, ContentValues().apply { put("trashed_at", now) }, "trashed_at IS NULL", emptyArray(),
+    )
+
+    fun restore(id: String, now: Long) {
+        restore(setOf(id), now)
+    }
+
+    @Synchronized
+    fun restore(ids: Set<String>, now: Long): Set<String> = changeTrash(
+        ids, ContentValues().apply { putNull("trashed_at") }, "trashed_at > ?", arrayOf(trashCutoff(now).toString()),
+    )
+
+    private fun changeTrash(
+        ids: Set<String>, values: ContentValues, condition: String, args: Array<String>,
+    ): Set<String> {
         val db = database.writableDatabase
-        val values = ContentValues().apply { put("trashed_at", now) }
-        val changed = db.update(
-            "voice_logs", values,
-            "id = ? AND state IN ('saved', 'interrupted') AND trashed_at IS NULL",
-            arrayOf(id),
+        val affected = mutableSetOf<String>()
+        db.beginTransaction()
+        try {
+            for (id in ids) {
+                val selection = "id = ? AND $condition"
+                val bindings = arrayOf(id, *args)
+                val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
+                val note = db.update("text_logs", values, selection, bindings)
+                if (voice + note > 0) affected.add(id)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        refresh()
+        return affected
+    }
+
+    @Synchronized
+    fun discardPending(id: String) {
+        val db = database.writableDatabase
+        val marked = db.update(
+            "voice_logs", ContentValues().apply { put("state", "discarded") },
+            "id = ? AND state = 'pending'", arrayOf(id),
         )
-        if (changed == 0) db.update(
-            "text_logs", values,
-            "id = ? AND trashed_at IS NULL",
-            arrayOf(id),
-        )
+        if (marked == 0) return
+        pendingRecovery.remove(id)
+        cleanDiscarded(db)
         refresh()
     }
 
     @Synchronized
-    fun restore(id: String, now: Long) {
+    fun deletePermanently(ids: Set<String>) {
         val db = database.writableDatabase
-        val values = ContentValues().apply { putNull("trashed_at") }
-        val args = arrayOf(id, trashCutoff(now).toString())
-        val changed = db.update("voice_logs", values, "id = ? AND trashed_at > ?", args)
-        if (changed == 0) db.update("text_logs", values, "id = ? AND trashed_at > ?", args)
+        db.beginTransaction()
+        try {
+            val state = ContentValues().apply { put("state", "discarded") }
+            for (id in ids) {
+                val args = arrayOf(id)
+                db.update(
+                    "voice_logs", state, "id = ? AND trashed_at IS NOT NULL AND state IN ('saved', 'interrupted')", args,
+                )
+                db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        cleanDiscarded(db)
         refresh()
+    }
+
+    private fun cleanDiscarded(db: SQLiteDatabase) {
+        val discarded = db.rawQuery("SELECT id FROM voice_logs WHERE state = 'discarded'", null).use { rows ->
+            buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+        }
+        for (id in discarded) {
+            val audio = audioFile(id)
+            val segmentsRemoved = RecordingSegments(audio).cleanUp()
+            val audioRemoved = !audio.exists() || audio.delete()
+            if (segmentsRemoved && audioRemoved) {
+                db.delete("voice_logs", "id = ? AND state = 'discarded'", arrayOf(id))
+            } else {
+                Log.w("VoiceHistory", "Could not remove discarded recording files. Cleanup can retry on launch.")
+            }
+        }
     }
 
     @Synchronized

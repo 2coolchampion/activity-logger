@@ -2,6 +2,7 @@ package io.github.twocoolchampion.activitylogger
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,8 +13,11 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -71,12 +75,16 @@ internal fun VoiceScreen(
     onEditNote: (TextLog) -> Unit,
     onNoteChange: (String) -> Unit,
     onFinishNote: () -> Unit,
-    onDelete: (JournalEntry) -> Unit,
+    onMoveToTrash: (Set<String>) -> Unit,
+    onDeletePermanently: (Set<String>) -> Unit,
+    onOpenVoice: (VoiceLog) -> Unit,
     onJournalUndo: (JournalUndo) -> Unit,
     onRecord: () -> Unit,
     onStop: (String) -> Unit,
     onPause: (String, Boolean) -> Unit,
     onPreview: (String) -> Unit,
+    onPreviewSeek: (String, Long) -> Unit,
+    onDiscardRecording: (String) -> Unit,
     onPlay: (String) -> Unit,
     onUndo: (RecordingStatus.Saved) -> Unit,
     onRestore: (String) -> Unit,
@@ -89,11 +97,20 @@ internal fun VoiceScreen(
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    var selectedIds by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var discardId by rememberSaveable { mutableStateOf<String?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
     val previewOrPlayback by playback.status.collectAsStateWithLifecycle()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val journalVisible = editor == null && status !is RecordingStatus.Recording && status !is RecordingStatus.Paused &&
-        status != RecordingStatus.Starting && status != RecordingStatus.Saving
+    val recordingId = when (status) {
+        is RecordingStatus.Starting -> status.id
+        is RecordingStatus.Recording -> status.id
+        is RecordingStatus.Paused -> status.id
+        else -> null
+    }
+    val journalVisible = editor == null && recordingId == null && status != RecordingStatus.Saving
+    val selecting = journalVisible && selectedIds.isNotEmpty()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val recentVoice = saved?.takeIf { journalUndo == null || it.savedAtElapsed >= journalUndo.startedAtMillis }
     val recentJournal = journalUndo?.takeIf { recentVoice == null }
@@ -103,7 +120,11 @@ internal fun VoiceScreen(
             if (remaining > 0) {
                 val result = withTimeoutOrNull(remaining) {
                     snackbar.showSnackbar(
-                        if (recentJournal.deleted) "Moved to Trash" else "Note saved",
+                        when {
+                            !recentJournal.deleted -> "Note saved"
+                            recentJournal.ids.size == 1 -> "Moved to Trash"
+                            else -> "${recentJournal.ids.size} logs moved to Trash"
+                        },
                         actionLabel = "Undo",
                         duration = SnackbarDuration.Indefinite,
                     )
@@ -133,18 +154,47 @@ internal fun VoiceScreen(
             delay(nextExpiration - now)
         }
     }
-    val restorableEntries = entries.filter { entry ->
-        val trashedAt = entry.trashedAtMillis
-        trashedAt != null && trashedAt > VoiceHistory.trashCutoff(now)
+    val visibleEntries = remember(entries, showTrash, showSearch, query) {
+        if (showTrash) entries.filter { it.trashedAtMillis != null } else entries.filter { entry ->
+            entry.trashedAtMillis == null && (!showSearch || matchesJournalSearch(entry, query))
+        }
     }
-    BackHandler(enabled = showTrash && editor == null) { showTrash = false }
-    BackHandler(enabled = editor != null && !savingNote, onBack = onFinishNote)
+    LaunchedEffect(visibleEntries) {
+        val available = visibleEntries.mapTo(hashSetOf()) { it.id }
+        selectedIds = ArrayList(selectedIds.filter { it in available })
+    }
+    fun toggleSelection(id: String) {
+        keyboard?.hide()
+        selectedIds = ArrayList(if (id in selectedIds) selectedIds - id else selectedIds + id)
+    }
 
-    BackHandler(enabled = showSearch && journalVisible && !showTrash) { showSearch = false; query = "" }
+    BackHandler(enabled = showTrash && journalVisible && !selecting) { showTrash = false }
+    BackHandler(enabled = editor != null && !savingNote, onBack = onFinishNote)
+    BackHandler(enabled = showSearch && journalVisible && !showTrash && !selecting) { showSearch = false; query = "" }
+    BackHandler(enabled = selecting) { selectedIds = arrayListOf() }
+    BackHandler(enabled = editor == null && recordingId != null) { discardId = recordingId }
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
+    if (discardId != null && discardId == recordingId) {
+        AlertDialog(
+            onDismissRequest = { discardId = null },
+            title = { Text("Discard this recording?") },
+            text = { Text("The current recording will be deleted.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    discardId = null
+                    recordingId?.let(onDiscardRecording)
+                }) { Text("Discard") }
+            },
+            dismissButton = {
+                TextButton(onClick = { discardId = null }) {
+                    Text(if (status is RecordingStatus.Paused) "Keep paused" else "Keep recording")
+                }
+            },
+        )
+    }
     ModalNavigationDrawer(
         drawerState = drawer,
-        gesturesEnabled = journalVisible,
+        gesturesEnabled = journalVisible && !selecting,
         drawerContent = {
             ModalDrawerSheet {
                 Text("Activity Logger", Modifier.padding(20.dp), style = MaterialTheme.typography.titleLarge)
@@ -170,6 +220,28 @@ internal fun VoiceScreen(
             ) {
                 if (editor != null) {
                     NoteEditorPanel(editor, savingNote, notice, onNoteChange, onFinishNote)
+                    return@Column
+                }
+                if (selecting) {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { selectedIds = arrayListOf() }) { Text("Cancel") }
+                        Text("${selectedIds.size} selected", Modifier.weight(1f))
+                        if (showTrash) TextButton(onClick = { selectedIds = ArrayList(visibleEntries.map { it.id }) }) {
+                            Text("Select all")
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            val targets = selectedIds.toSet()
+                            selectedIds = arrayListOf()
+                            if (showTrash) onDeletePermanently(targets) else onMoveToTrash(targets)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(if (showTrash) "Delete permanently" else "Move to Trash") }
+                    JournalList(
+                        visibleEntries, previewOrPlayback, showTrash, now, selectedIds.toSet(),
+                        onPlay, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
+                    )
                     return@Column
                 }
                 Row(
@@ -210,13 +282,16 @@ internal fun VoiceScreen(
                 }
 
                 when (status) {
-                    RecordingStatus.Starting -> RecordingMessage("Opening microphone…")
+                    is RecordingStatus.Starting -> {
+                        TextButton(onClick = { discardId = status.id }) { Text("Discard recording") }
+                        RecordingMessage("Opening microphone…")
+                    }
                     is RecordingStatus.Recording -> RecordingPanel(
-                        status.id, status, null, playback, null, onPause, onPreview, onStop,
+                        status.id, status, null, null, onPause, onPreview, onPreviewSeek, onStop, onDiscard = { discardId = status.id },
                     )
                     is RecordingStatus.Paused -> RecordingPanel(
-                        status.id, null, status, playback,
-                        previewOrPlayback?.takeIf { it.id == "preview:${status.id}" }, onPause, onPreview, onStop,
+                        status.id, null, status, previewOrPlayback?.takeIf { it.id == "preview:${status.id}" },
+                        onPause, onPreview, onPreviewSeek, onStop, onDiscard = { discardId = status.id },
                     )
                     RecordingStatus.Saving -> RecordingMessage("Saving voice log…")
                     else -> {
@@ -239,7 +314,6 @@ internal fun VoiceScreen(
                                 }
                             }
                             extras?.invoke()
-                            Text("History", style = MaterialTheme.typography.titleMedium)
                         } else {
                             Text(
                                 "Logs can be restored for 24 hours. Earlier backups may still contain deleted logs.",
@@ -249,11 +323,6 @@ internal fun VoiceScreen(
                             )
                         }
 
-                        val visibleEntries = if (showTrash) restorableEntries else remember(entries, showSearch, query) {
-                            entries.filter { entry ->
-                                entry.trashedAtMillis == null && (!showSearch || matchesJournalSearch(entry, query))
-                            }
-                        }
                         if (visibleEntries.isEmpty()) {
                             Text(
                                 when {
@@ -268,7 +337,10 @@ internal fun VoiceScreen(
                                 TextButton(onClick = onBackup) { Text("Restore from Google Drive") }
                             }
                         } else {
-                            JournalList(visibleEntries, playback, previewOrPlayback, showTrash, onPlay, onEditNote, onDelete, onRestore)
+                            JournalList(
+                                visibleEntries, previewOrPlayback, showTrash, now, emptySet(),
+                                onPlay, onEditNote, onOpenVoice, onRestore, ::toggleSelection,
+                            )
                         }
                     }
                 }
@@ -327,58 +399,80 @@ private fun NoteEditorPanel(
 @Composable
 private fun JournalList(
     entries: List<JournalEntry>,
-    controls: VoicePlayback,
     playing: PlaybackStatus?,
     showTrash: Boolean,
+    now: Long,
+    selected: Set<String>,
     onPlay: (String) -> Unit,
     onEdit: (TextLog) -> Unit,
-    onDelete: (JournalEntry) -> Unit,
+    onOpenVoice: (VoiceLog) -> Unit,
     onRestore: (String) -> Unit,
+    onSelect: (String) -> Unit,
 ) {
-    LazyColumn(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+    LazyColumn(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         items(entries, key = { it.id }) { entry ->
-            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                val date = dateFormat.format(Instant.ofEpochMilli(entry.startedAtMillis).atZone(ZoneId.of(entry.zoneId)))
-                val label = when (entry) {
-                    is TextLog -> "Note"
-                    is VoiceLog -> if (entry.interrupted) "Interrupted recording" else "Voice"
-                }
-                Text("$label · $date", style = MaterialTheme.typography.labelLarge)
-                when (entry) {
-                    is TextLog -> Text(
-                        entry.text,
-                        maxLines = 3,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    is VoiceLog -> Text(
-                        "${durationLabel(entry.durationMillis)} · Saved locally",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+            val selecting = selected.isNotEmpty()
+            val label = when (entry) {
+                is TextLog -> "Note"
+                is VoiceLog -> if (entry.interrupted) "Interrupted recording" else "Voice"
+            }
+            val date = dateFormat.format(Instant.ofEpochMilli(entry.startedAtMillis).atZone(ZoneId.of(entry.zoneId)))
+            Card(
+                Modifier.fillMaxWidth().combinedClickable(
+                    onClickLabel = when {
+                        selecting || showTrash -> "Select log"
+                        entry is TextLog -> "Open note"
+                        else -> "Open audio player"
+                    },
+                    onLongClickLabel = "Select log",
+                    onLongClick = { onSelect(entry.id) },
+                    onClick = {
+                        if (selecting || showTrash) onSelect(entry.id) else when (entry) {
+                            is TextLog -> onEdit(entry)
+                            is VoiceLog -> onOpenVoice(entry)
+                        }
+                    },
+                ),
+            ) {
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (showTrash) {
-                        TextButton(onClick = { onRestore(entry.id) }) { Text("Restore") }
-                    } else {
+                    if (selecting) Checkbox(checked = entry.id in selected, onCheckedChange = null)
+                    Column(Modifier.weight(1f)) {
+                        Text("$label · $date", style = MaterialTheme.typography.labelLarge)
                         when (entry) {
-                            is TextLog -> TextButton(onClick = { onEdit(entry) }) { Text("Open") }
-                            is VoiceLog -> TextButton(onClick = { onPlay(entry.id) }) {
-                                Text(if (playing?.id == entry.id && playing.playing) "Pause" else "Play")
+                            is TextLog -> Text(
+                                entry.text, maxLines = 3,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            is VoiceLog -> if (selecting || showTrash) {
+                                Text(durationLabel(entry.durationMillis), style = MaterialTheme.typography.bodyMedium)
                             }
                         }
-                        TextButton(onClick = { onDelete(entry) }) { Text("Move to Trash") }
+                    }
+                    if (!selecting && showTrash && (entry.trashedAtMillis ?: 0L) > VoiceHistory.trashCutoff(now)) {
+                        TextButton(onClick = { onRestore(entry.id) }) { Text("Restore") }
+                    } else if (!selecting && !showTrash && entry is VoiceLog) {
+                        val preview = playing?.takeIf { it.id == entry.id }
+                        val duration = preview?.durationMillis?.takeIf { it > 0 } ?: entry.durationMillis
+                        FilledTonalButton(onClick = { onPlay(entry.id) }) {
+                            PlayPauseIcon(preview?.playing == true, if (preview?.playing == true) "Pause quick preview" else "Play quick preview")
+                            Text(
+                                if (preview == null) durationLabel(duration) else
+                                    "${durationLabel(preview.positionMillis)} / −${durationLabel((duration - preview.positionMillis).coerceAtLeast(0))}",
+                                Modifier.padding(start = 4.dp),
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
-                if (!showTrash && entry is VoiceLog && playing?.id == entry.id) {
-                    PlaybackTimeline(playing, controls)
-                }
             }
-            HorizontalDivider()
         }
     }
 }

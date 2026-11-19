@@ -63,6 +63,33 @@ class JournalHistoryTest {
     }
 
     @Test
+    fun `batch trash and undo affect only the selected notes`() {
+        val editors = List(3) { index -> NoteEditor.new().copy(text = "Note $index") }
+        editors.forEach { history.saveNote(it, done = true) }
+        val selected = editors.take(2).mapTo(mutableSetOf()) { it.id }
+        val now = 1_800_000_000_000L
+
+        assertEquals(selected, history.moveToTrash(selected + "missing", now))
+        assertEquals(listOf(editors.last().id), history.backupEntries().map { it.id })
+        assertEquals(selected, history.restore(selected, now + 10))
+        assertEquals(editors.map { it.id }.toSet(), history.backupEntries().map { it.id }.toSet())
+    }
+
+    @Test
+    fun `permanent deletion removes expired trashed notes but cannot delete active notes`() {
+        val trashed = NoteEditor.new().copy(text = "Trashed note")
+        val active = NoteEditor.new().copy(text = "Active note")
+        history.saveNote(trashed, done = true)
+        history.saveNote(active, done = true)
+        history.moveToTrash(trashed.id, 100L)
+
+        history.deletePermanently(setOf(trashed.id, active.id))
+
+        assertEquals(active.id, history.journalEntries.value.single().id)
+        assertEquals("Active note", history.backupEntries().single().text)
+    }
+
+    @Test
     fun `schema version one upgrades without changing voice metadata or audio bytes`() {
         val database = context.getDatabasePath("activity-logger.db")
         database.parentFile?.mkdirs()

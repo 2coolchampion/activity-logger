@@ -2,6 +2,10 @@ package io.github.twocoolchampion.activitylogger
 
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,6 +15,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -27,7 +34,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,11 +50,12 @@ internal fun RecordingPanel(
     id: String,
     running: RecordingStatus.Recording?,
     paused: RecordingStatus.Paused?,
-    playback: VoicePlayback,
     playing: PlaybackStatus?,
     onPause: (String, Boolean) -> Unit,
     onPreview: (String) -> Unit,
+    onSeek: (String, Long) -> Unit,
     onStop: (String) -> Unit,
+    onDiscard: () -> Unit,
 ) {
     var elapsed by remember(id, running, paused) {
         mutableLongStateOf(paused?.elapsedMillis ?: (running?.previousMillis ?: 0L))
@@ -57,47 +70,139 @@ internal fun RecordingPanel(
         }
     }
     Column(
-        Modifier.fillMaxSize().padding(top = 16.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(
-            if (paused == null) "Recording" else "Paused",
-            style = MaterialTheme.typography.titleMedium,
-        )
+        Text(if (paused == null) "Recording" else "Paused", style = MaterialTheme.typography.titleMedium)
         Text(durationLabel(elapsed), style = MaterialTheme.typography.headlineLarge)
-        val accent = MaterialTheme.colorScheme.primary
-        val axis = MaterialTheme.colorScheme.outlineVariant
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (paused?.previewReady == true) {
-                TextButton(onClick = { onPreview(id) }) {
-                    Text(if (playing?.playing == true) "Pause preview" else "Play preview")
-                }
+        if (paused?.previewReady == true) {
+            val length = playing?.durationMillis?.takeIf { it > 0 } ?: paused.elapsedMillis
+            Waveform(
+                paused.waveform,
+                position = playing?.positionMillis ?: 0L,
+                length = length,
+                onSeek = { onSeek(id, it) },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                PlayPauseButton(playing?.playing == true, "preview", onClick = { onPreview(id) })
+                Text("${durationLabel(playing?.positionMillis ?: 0L)} / ${durationLabel(length)}")
             }
-            Canvas(Modifier.weight(1f).height(120.dp).semantics { contentDescription = "Microphone level waveform" }) {
-                val center = size.height / 2
-                drawLine(axis, Offset(0f, center), Offset(size.width, center), strokeWidth = 1.dp.toPx())
-                val step = size.width / 84
-                levels.forEachIndexed { index, level ->
-                    val x = size.width - (levels.size - index - 0.5f) * step
-                    val height = (level.coerceIn(0f, 1f) * center * 0.92f).coerceAtLeast(1.dp.toPx())
-                    drawLine(accent, Offset(x, center - height), Offset(x, center + height), 2.dp.toPx())
-                }
-            }
+        } else {
+            Waveform(List((84 - levels.size).coerceAtLeast(0)) { 0f } + levels)
         }
-        if (playing != null) PlaybackTimeline(playing, playback)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { onPause(id, paused != null) }) {
                 Text(if (paused == null) "Pause" else "Resume")
             }
             Button(onClick = { onStop(id) }) { Text("Stop & Save") }
         }
+        TextButton(onClick = onDiscard) { Text("Discard recording") }
     }
 }
 
 @Composable
-internal fun PlaybackTimeline(state: PlaybackStatus, controls: VoicePlayback) {
+private fun Waveform(
+    peaks: List<Float>,
+    position: Long = 0,
+    length: Long = 0,
+    onSeek: ((Long) -> Unit)? = null,
+) {
+    val active = MaterialTheme.colorScheme.primary
+    val idle = MaterialTheme.colorScheme.outline
+    val axis = MaterialTheme.colorScheme.outlineVariant
+    var dragging by remember(length) { mutableStateOf<Float?>(null) }
+    val current = dragging ?: if (length > 0) (position.toFloat() / length).coerceIn(0f, 1f) else 1f
+    val seekable = if (onSeek != null && length > 0) {
+        val seek = androidx.compose.runtime.rememberUpdatedState(onSeek)
+        Modifier
+            .pointerInput(length) {
+                detectTapGestures { point ->
+                    seek.value((point.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f).times(length).toLong())
+                }
+            }
+            .pointerInput(length) {
+                detectHorizontalDragGestures(
+                    onDragStart = { point -> dragging = (point.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                    onDragCancel = { dragging = null },
+                    onDragEnd = {
+                        dragging?.let { seek.value((it * length).toLong()) }
+                        dragging = null
+                    },
+                ) { event, _ ->
+                    event.consume()
+                    dragging = (event.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                }
+            }
+            .semantics {
+                contentDescription = "Recording preview timeline"
+                progressBarRangeInfo = ProgressBarRangeInfo(current, 0f..1f)
+                setProgress { seek.value((it.coerceIn(0f, 1f) * length).toLong()); true }
+            }
+    } else Modifier.semantics { contentDescription = "Live microphone level" }
+    Canvas(Modifier.fillMaxWidth().height(132.dp).then(seekable)) {
+        val center = size.height / 2
+        drawLine(axis, Offset(0f, center), Offset(size.width, center), 1.dp.toPx())
+        val step = size.width / peaks.size.coerceAtLeast(1)
+        peaks.forEachIndexed { index, sample ->
+            val x = (index + 0.5f) * step
+            val height = (sample.coerceIn(0f, 1f) * center * 0.9f).coerceAtLeast(1.dp.toPx())
+            drawLine(if (x / size.width <= current) active else idle, Offset(x, center - height), Offset(x, center + height), 2.dp.toPx())
+        }
+        if (length > 0) {
+            val x = current * size.width
+            drawLine(active, Offset(x, 0f), Offset(x, size.height), 2.dp.toPx())
+        }
+    }
+}
+
+@Composable
+internal fun PlayPauseIcon(playing: Boolean, description: String? = null) {
+    Icon(
+        painterResource(if (playing) R.drawable.ic_pause_audio else R.drawable.ic_play_audio),
+        contentDescription = description,
+    )
+}
+
+@Composable
+private fun PlayPauseButton(playing: Boolean, label: String, onClick: () -> Unit) {
+    FilledIconButton(onClick = onClick) {
+        PlayPauseIcon(playing, "${if (playing) "Pause" else "Play"} $label")
+    }
+}
+
+@Composable
+internal fun DetailedVoicePlayer(
+    log: VoiceLog,
+    playback: VoicePlayback,
+    state: PlaybackStatus?,
+    notice: ScreenNotice?,
+    onToggle: () -> Unit,
+    onBack: () -> Unit,
+) {
+    Scaffold { insets ->
+        Column(
+            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            TextButton(onClick = onBack) { Text("Back") }
+            Text("Voice recording", style = MaterialTheme.typography.headlineSmall)
+            notice?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
+            val progress = state?.takeIf { it.id == log.id } ?: PlaybackStatus(log.id)
+            PlayPauseButton(progress.playing, "recording", onToggle)
+            PlaybackTimeline(
+                progress.copy(durationMillis = progress.durationMillis.takeIf { it > 0 } ?: log.durationMillis),
+                playback, showOptionsByDefault = true,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun PlaybackTimeline(
+    state: PlaybackStatus, controls: VoicePlayback, showOptionsByDefault: Boolean = false,
+) {
     var scrub by remember(state.id) { mutableStateOf<Float?>(null) }
-    var options by rememberSaveable(state.id) { mutableStateOf(false) }
+    var options by rememberSaveable(state.id) { mutableStateOf(showOptionsByDefault) }
     val length = state.durationMillis
     Column {
         if (length > 0) {

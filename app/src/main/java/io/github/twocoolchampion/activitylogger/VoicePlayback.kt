@@ -50,11 +50,16 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
             }
             return
         }
+        open(id, file, autoplay = true)
+    }
+
+    fun open(id: String, file: File, autoplay: Boolean = false, positionMillis: Long = 0) {
+        if (player != null && state.value?.id == id) return
         stop()
         try {
             val opened = ExoPlayer.Builder(app).build()
             player = opened
-            state.value = PlaybackStatus(id)
+            state.value = PlaybackStatus(id, positionMillis = positionMillis, playing = autoplay)
             opened.setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
                 true,
@@ -68,13 +73,19 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
                     if (player === opened) failed()
                 }
             })
-            opened.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)))
+            opened.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)), positionMillis)
+            opened.playWhenReady = autoplay
             opened.prepare()
-            opened.play()
             handler.post(tick)
         } catch (_: RuntimeException) {
             failed()
         }
+    }
+
+    fun resetOptions() {
+        loop(false)
+        skipSilence(false)
+        speed(1f)
     }
 
     fun seek(position: Long) {
@@ -118,7 +129,7 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
         state.value = previous.copy(
             positionMillis = current.currentPosition.coerceAtLeast(0),
             durationMillis = current.duration.coerceAtLeast(0),
-            playing = current.isPlaying || (current.playWhenReady && current.playbackState == Player.STATE_BUFFERING),
+            playing = current.playWhenReady && current.playbackState != Player.STATE_ENDED,
             loop = current.repeatMode == Player.REPEAT_MODE_ONE,
             skipSilence = current.skipSilenceEnabled,
             speed = current.playbackParameters.speed,
