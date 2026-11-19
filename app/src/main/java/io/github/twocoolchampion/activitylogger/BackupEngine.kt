@@ -2,6 +2,7 @@ package io.github.twocoolchampion.activitylogger
 
 import java.io.File
 import java.io.IOException
+import org.json.JSONException
 
 internal data class RemoteBackupFile(
     val id: String,
@@ -9,12 +10,16 @@ internal data class RemoteBackupFile(
     val size: Long = 0,
     val sha256: String? = null,
     val trashed: Boolean = false,
+    val mimeType: String = "",
+    val canAddChildren: Boolean = false,
     val parents: List<String> = emptyList(),
     val properties: Map<String, String> = emptyMap(),
 )
 
 internal interface BackupRemote {
     fun folder(create: Boolean): String?
+    fun backupLocations(): Map<String, String> = folder(create = false)?.let { mapOf(it to "") }.orEmpty()
+    val namespace: String get() = ""
     fun list(parent: String, name: String? = null, role: String? = null): List<RemoteBackupFile>
     fun metadata(id: String): RemoteBackupFile
     fun upload(parent: String, name: String, mime: String, file: File, properties: Map<String, String>): RemoteBackupFile
@@ -23,7 +28,7 @@ internal interface BackupRemote {
     fun finishGeneration(name: String) = Unit
 }
 
-internal data class BackupGeneration(val id: String, val date: Long, val count: Int)
+internal data class BackupGeneration(val id: String, val date: Long, val count: Int, val folderId: String = "", val folderName: String = "")
 internal data class BackupCommit(val generationId: String, val timeMillis: Long)
 
 internal class BackupEngine(
@@ -64,10 +69,20 @@ internal class BackupEngine(
             val latest = remote.list(folder, role = "manifest")
                 .maxWithOrNull(compareBy<RemoteBackupFile>({ it.properties["dateMillis"]?.toLongOrNull() ?: 0 }, { it.id }))
             if (latest != null && latest.properties["snapshot"] == snapshot) {
-                val previous = readManifest(latest, staged)
-                check(previous.snapshotId() == snapshot) { "The existing Drive manifest failed verification." }
-                remote.finishGeneration(latest.name)
-                return@inStagingArea BackupCommit(latest.id, previous.createdAtMillis)
+                val previous = try {
+                    readManifest(latest, staged)
+                } catch (_: IllegalArgumentException) {
+                    null
+                } catch (_: JSONException) {
+                    null
+                } catch (error: DriveResponseException) {
+                    if (error.status !in listOf(404, 410)) throw error
+                    null
+                }
+                if (previous?.snapshotId() == snapshot) {
+                    remote.finishGeneration(latest.name)
+                    return@inStagingArea BackupCommit(latest.id, previous.createdAtMillis)
+                }
             }
             val generation = sha256("${latest?.id.orEmpty()}:$snapshot".byteInputStream())
             val generationName = "generation-$generation.json"
@@ -79,6 +94,7 @@ internal class BackupEngine(
             val checksum = manifest.backupSha256()
             val result = remote.upload(folder, generationName, "application/json", manifest, mapOf(
                 "role" to "manifest",
+                "namespace" to remote.namespace,
                 "sha256" to checksum,
                 "snapshot" to snapshot,
                 "entryCount" to entries.size.toString(),
@@ -91,19 +107,21 @@ internal class BackupEngine(
     }
 
     fun generations(): List<BackupGeneration> {
-        val folder = remote.folder(create = false) ?: return emptyList()
-        return remote.list(folder, role = "manifest")
-            .mapNotNull { file ->
-                val date = file.properties["dateMillis"]?.toLongOrNull() ?: return@mapNotNull null
-                val count = file.properties["entryCount"]?.toIntOrNull() ?: return@mapNotNull null
-                if (date < 0 || count !in 0..BackupArchive.MAX_ENTRIES) return@mapNotNull null
-                BackupGeneration(file.id, date, count)
-            }
-            .sortedByDescending(BackupGeneration::date)
+        return remote.backupLocations().flatMap { (folder, name) ->
+            remote.list(folder, role = "manifest")
+                .filter { it.properties["namespace"].let { owner -> owner == null || owner == remote.namespace } }
+                .mapNotNull { file ->
+                    val date = file.properties["dateMillis"]?.toLongOrNull() ?: return@mapNotNull null
+                    val count = file.properties["entryCount"]?.toIntOrNull() ?: return@mapNotNull null
+                    if (date < 0 || count !in 0..BackupArchive.MAX_ENTRIES) return@mapNotNull null
+                    BackupGeneration(file.id, date, count, folder, name)
+                }
+        }.sortedByDescending(BackupGeneration::date)
     }
 
     fun restore(generation: BackupGeneration, activate: (List<BackupLog>, File) -> Unit) {
-        val folder = remote.folder(create = false) ?: throw IOException("The Activity Logger backup folder is missing.")
+        val folder = generation.folderId.takeIf { it.isNotEmpty() }
+            ?: remote.folder(create = false) ?: throw IOException("The Activity Logger backup folder is missing.")
         inStagingArea { staged ->
             val manifest = remote.metadata(generation.id)
             require(!manifest.trashed && folder in manifest.parents && manifest.properties["role"] == "manifest") {
@@ -116,21 +134,41 @@ internal class BackupEngine(
             val audio = File(staged, "audio")
             check(audio.mkdir()) { "Could not create restore staging storage." }
             val logs = archive.entries.map { entry ->
-                val objectInfo = remote.metadata(entry.payload.id)
-                require(!objectInfo.trashed && folder in objectInfo.parents && objectInfo.properties["role"] == "object") {
-                    "A file referenced by this backup is missing from its backup folder."
-                }
+                val payload = locatePayload(folder, entry)
+
                 if (entry.kind == "voice") {
-                    downloadVerified(entry.payload, File(audio, "${entry.log.id}.m4a"))
+                    downloadVerified(payload, File(audio, "${entry.log.id}.m4a"))
                     entry.log
                 } else {
                     val note = File(staged, "note-payload")
-                    downloadVerified(entry.payload, note)
+                    downloadVerified(payload, note)
                     entry.log.copy(text = note.readBackupText())
                 }
             }
             activate(logs, audio)
         }
+    }
+
+    private fun locatePayload(folder: String, entry: BackupArchiveEntry): BackupObject {
+        val expected = entry.payload
+        val original = try {
+            remote.metadata(expected.id)
+        } catch (error: DriveResponseException) {
+            if (error.status !in listOf(404, 410)) throw error
+            null
+        }
+        if (original != null && !original.trashed && folder in original.parents &&
+            original.properties["role"] == "object" && original.size == expected.size &&
+            (original.sha256 == null || original.sha256 == expected.sha256)
+        ) return expected
+
+        val suffix = if (entry.kind == "voice") "m4a" else "txt"
+        val replacement = remote.list(folder, name = "object-${expected.sha256}.$suffix", role = "object")
+            .firstOrNull { validContent(it, expected.size, expected.sha256) }
+        requireNotNull(replacement) {
+            "A log file is missing or changed. Choose another backup or recover the file from Drive Trash. Local logs were kept."
+        }
+        return expected.copy(id = replacement.id)
     }
 
     private fun readManifest(file: RemoteBackupFile, staging: File): BackupArchive {

@@ -98,7 +98,11 @@ internal object DriveBackup {
         else -> "Google Drive could not complete this operation."
     }
 
-    fun engine(context: Context, state: DriveBackupState, active: () -> Boolean = { true }): BackupEngine {
+    fun engine(context: Context, state: DriveBackupState, active: () -> Boolean = { true }): BackupEngine =
+        BackupEngine(linkedDrive(context, state, active), File(context.cacheDir, "drive-backup"), VoiceHistory.get(context)::audioFile)
+
+    fun linkedDrive(context: Context, state: DriveBackupState, active: () -> Boolean = { true }): DriveTransport {
+        val destination = state.folderId
         val accountId = state.accountId ?: throw DriveReconnectException()
         val result = try {
             Tasks.await(
@@ -108,17 +112,19 @@ internal object DriveBackup {
         } catch (_: ExecutionException) {
             throw DriveReconnectException()
         }
-        val transport = transport(context, result) { active() && state.accountId == accountId }
+        val transport = transport(context, result, destination) {
+            active() && state.accountId == accountId && state.folderId == destination
+        }
         if (transport.account().id != accountId || state.accountId != accountId) throw DriveReconnectException()
-        return BackupEngine(transport, File(context.cacheDir, "drive-backup"), VoiceHistory.get(context)::audioFile)
+        return transport
     }
 
     private fun transport(
-        context: Context, result: AuthorizationResult, active: () -> Boolean = { true },
+        context: Context, result: AuthorizationResult, destination: String? = null, active: () -> Boolean = { true },
     ): DriveTransport {
         if (result.hasResolution() || SCOPE !in result.grantedScopes ||
             result.accessToken.isNullOrEmpty()) throw DriveReconnectException()
-        return DriveTransport(context, checkNotNull(result.accessToken), active)
+        return DriveTransport(context, checkNotNull(result.accessToken), active, destination)
     }
 }
 
@@ -126,15 +132,18 @@ internal class DriveReconnectException : Exception()
 
 internal data class DriveBackupStatus(
     val accountName: String?,
+    val accountEmail: String?,
     val lastBackupMillis: Long,
     val status: String,
     val pendingCount: Int?,
+    val folderName: String?,
 )
 
 internal class DriveBackupState(context: Context) {
     private val prefs = context.getSharedPreferences("drive-backup", Context.MODE_PRIVATE)
 
     val accountId: String? get() = prefs.getString("accountId", null)
+    val folderId: String? get() = prefs.getString("folderId", null)
     val email: String? get() = prefs.getString("email", null)
     val status: String get() = prefs.getString("status", "").orEmpty()
     val lastBackupMillis: Long get() = prefs.getLong("lastMillis", 0)
@@ -150,15 +159,27 @@ internal class DriveBackupState(context: Context) {
         prefs.edit().clear().apply()
     }
 
+    fun setDestination(folder: RemoteBackupFile?) {
+        if (folderId == folder?.id) return
+        check(prefs.edit()
+            .putString("folderId", folder?.id)
+            .putString("folderName", folder?.name)
+            .remove("lastMillis").remove("lastGeneration").remove("fingerprints")
+            .putString("status", "Backup location changed. A backup is queued.")
+            .commit()) { "Could not save the backup location." }
+    }
+
     fun updateStatus(text: String) {
         prefs.edit().putString("status", text).apply()
     }
 
     fun snapshot(logs: List<BackupLog>?): DriveBackupStatus = DriveBackupStatus(
         prefs.getString("accountName", null),
+        email,
         lastBackupMillis,
         status,
         logs?.let { countChanged(fingerprints(it)) },
+        prefs.getString("folderName", null),
     )
 
     fun countChanged(current: Map<String, String>): Int {

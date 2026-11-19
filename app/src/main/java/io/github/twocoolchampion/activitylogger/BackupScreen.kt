@@ -1,5 +1,6 @@
 package io.github.twocoolchampion.activitylogger
 
+import android.accounts.AccountManager
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -16,6 +17,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -33,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.Identity
+import android.net.Uri
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
@@ -53,6 +56,8 @@ internal fun BackupScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf(false) }
     var generations by remember { mutableStateOf<List<BackupGeneration>?>(null) }
     var selection by remember { mutableStateOf<BackupGeneration?>(null) }
+    var switchAccount by remember { mutableStateOf(false) }
+    var folders by remember { mutableStateOf<List<RemoteBackupFile>?>(null) }
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
 
     LaunchedEffect(context) {
@@ -86,6 +91,8 @@ internal fun BackupScreen(onBack: () -> Unit) {
     }
 
     fun authorizationComplete(result: AuthorizationResult) {
+        generations = null
+        folders = null
         runOnIo { DriveBackup.connect(context.applicationContext, result) }
     }
 
@@ -107,11 +114,11 @@ internal fun BackupScreen(onBack: () -> Unit) {
         }
     }
 
-    fun authorize() {
+    fun authorize(email: String? = state.email) {
         working = true
         error = false
         message = null
-        Identity.getAuthorizationClient(context).authorize(DriveBackup.authorizationRequest(state.email))
+        Identity.getAuthorizationClient(context).authorize(DriveBackup.authorizationRequest(email))
             .addOnSuccessListener { result ->
                 val resolution = result.pendingIntent
                 if (result.hasResolution() && resolution != null) {
@@ -125,6 +132,11 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 error = true
                 message = "Could not connect Google Drive. Check Play Services, your Google account, and this build's Android OAuth registration."
             }
+    }
+
+    val accountPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
+        if (result.resultCode == Activity.RESULT_OK && !email.isNullOrBlank()) authorize(email)
     }
 
     Scaffold { insets ->
@@ -141,9 +153,17 @@ internal fun BackupScreen(onBack: () -> Unit) {
             if (account == null) {
                 Text("Connect Google Drive to back up logs or restore a previous backup.")
                 Text("Activity Logger uses a dedicated folder and can access the files it creates there.")
-                Button(onClick = ::authorize, enabled = !working) { Text("Connect Google Drive") }
+                Button(onClick = { authorize() }, enabled = !working) { Text("Connect Google Drive") }
             } else {
                 Text("Connected to $account")
+                status.accountEmail?.takeIf { it != account }?.let { Text(it) }
+                Text("Backup folder · ${status.folderName ?: "Activity Logger Backups"}")
+                OutlinedButton(enabled = !working, onClick = {
+                    runOnIo {
+                        val choices = DriveBackup.linkedDrive(context, state).writableFolders()
+                        scope.launch { folders = choices }
+                    }
+                }) { Text("Change backup folder") }
                 val last = status.lastBackupMillis
                 Text(if (last > 0) "Last verified backup: ${date.format(Date(last))}" else "No verified backup on this device yet.")
                 status.pendingCount?.let { pending -> Text("$pending local changes awaiting backup.") }
@@ -174,11 +194,13 @@ internal fun BackupScreen(onBack: () -> Unit) {
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !working,
                             onClick = { selection = generation },
-                        ) { Text("${date.format(Date(generation.date))} · ${generation.count} logs") }
+                        ) { Text("${date.format(Date(generation.date))} · ${generation.count} logs" +
+                            generation.folderName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()) }
                     }
                 }
 
-                TextButton(enabled = !working, onClick = ::authorize) { Text("Reconnect Google Drive") }
+                TextButton(enabled = !working, onClick = { authorize() }) { Text("Reconnect Google Drive") }
+                TextButton(enabled = !working, onClick = { switchAccount = true }) { Text("Switch Google account") }
                 TextButton(enabled = !working, onClick = {
                     DriveBackup.disconnect(context)
                     status = state.snapshot(null)
@@ -189,6 +211,39 @@ internal fun BackupScreen(onBack: () -> Unit) {
             if (working) Text("Working…")
             message?.let { Text(it, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
             Text("Deleting a local log does not remove it from earlier Drive backups.")
+        }
+    }
+
+    if (switchAccount) {
+        AlertDialog(
+            onDismissRequest = { switchAccount = false },
+            title = { Text("Switch Google account?") },
+            text = { Text("Future backups of your local journal will go to the account you choose. Backups in your previous account will still be there.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    switchAccount = false
+                    accountPicker.launch(AccountManager.newChooseAccountIntent(
+                        null, null, arrayOf("com.google"), null, null, null, null,
+                    ))
+                }) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = { switchAccount = false }) { Text("Cancel") } },
+        )
+    }
+    folders?.let { choices ->
+        FolderPicker(choices, onDismiss = { folders = null }) { folderId, newName ->
+            folders = null
+            runOnIo {
+                synchronized(DriveBackup.lock) {
+                    val folder = if (newName != null || folderId != null) {
+                        val drive = DriveBackup.linkedDrive(context, state)
+                        if (newName != null) drive.createFolder(newName) else drive.destination(checkNotNull(folderId))
+                    } else null
+                    state.setDestination(folder)
+                }
+                DriveBackup.requestSoon(context, forceVerify = true)
+                scope.launch { generations = null }
+            }
         }
     }
 
@@ -209,7 +264,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
                             synchronized(DriveBackup.lock) {
                                 check(state.accountId == accountId) { "The linked Google Drive account changed." }
                                 repository.restoreBackup(logs, audio)
-                                state.complete(BackupCommit(chosen.id, chosen.date), DriveBackupState.fingerprints(logs))
+                                state.updateStatus("Restore verified. Your local journal is ready.")
                             }
                         }
                         scope.launch { message = "Restored and verified ${chosen.count} logs." }
@@ -219,4 +274,46 @@ internal fun BackupScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { selection = null }) { Text("Cancel") } },
         )
     }
+}
+
+
+@Composable
+private fun FolderPicker(
+    choices: List<RemoteBackupFile>,
+    onDismiss: () -> Unit,
+    onChoose: (folderId: String?, newName: String?) -> Unit,
+) {
+    var link by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    val id = driveFolderId(link)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Backup folder") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Choose a Drive folder available to Activity Logger, or create a folder in My Drive.")
+                TextButton(onClick = { onChoose(null, null) }) { Text("Use the default backup folder") }
+                choices.forEach { folder ->
+                    TextButton(onClick = { onChoose(folder.id, null) }) { Text(folder.name) }
+                }
+                OutlinedTextField(link, { link = it }, label = { Text("Folder link or ID") }, singleLine = true)
+                TextButton(enabled = id != null, onClick = { onChoose(id, null) }) { Text("Use this folder") }
+                OutlinedTextField(name, { name = it.take(120) }, label = { Text("New folder name") }, singleLine = true)
+                TextButton(enabled = name.isNotBlank(), onClick = { onChoose(null, name.trim()) }) { Text("Create and use folder") }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+internal fun driveFolderId(input: String): String? {
+    val value = input.trim()
+    if (BackupArchive.remoteId.matches(value)) return value
+    val uri = Uri.parse(value)
+    if (uri.scheme != "https" || uri.host != "drive.google.com" || uri.userInfo != null) return null
+    val segments = uri.pathSegments
+    val folderIndex = segments.indexOf("folders")
+    val folder = if (folderIndex >= 0) segments.getOrNull(folderIndex + 1)
+        else if (uri.path == "/open") uri.getQueryParameter("id") else null
+    return folder?.takeIf(BackupArchive.remoteId::matches)
 }

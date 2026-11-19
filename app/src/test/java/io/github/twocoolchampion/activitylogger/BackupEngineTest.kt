@@ -78,6 +78,54 @@ class BackupEngineTest {
         assertFalse(activated)
     }
 
+    @Test fun manualBackupRecreatesAMissingPayloadAndOlderGenerationCanUseVerifiedReplacement() {
+        val (engine, drive, logs) = fixture()
+        val first = engine.backUp(logs, 500)
+        val original = engine.generations().single()
+        val missing = drive.list("folder", role = "object").single { it.name.endsWith(".m4a") }
+        drive.trash(missing.id)
+        assertThrows(IllegalArgumentException::class.java) {
+            engine.restore(original) { _, _ -> error("Restore must keep the local journal untouched") }
+        }
+
+        val repaired = engine.backUp(logs, 1_000)
+        assertTrue(repaired.generationId != first.generationId)
+        var activated = false
+        engine.restore(original) { restored, audio ->
+            assertEquals(logs.sortedBy(BackupLog::id), restored)
+            assertArrayEquals(sample, File(audio, "voice-log.m4a").readBytes())
+            activated = true
+        }
+        assertTrue(activated)
+    }
+
+    @Test fun generationsFromBothDestinationsRemainIndependentlyRestorable() {
+        val (engine, drive, logs) = fixture()
+        val first = engine.backUp(logs, 500)
+        drive.selectedFolder = "new-folder"
+        val second = engine.backUp(logs, 1_000)
+        val generations = engine.generations()
+        assertEquals(listOf(second.generationId, first.generationId), generations.map { it.id })
+        assertEquals(listOf("new-folder", "folder"), generations.map { it.folderId })
+        for (generation in generations) {
+            engine.restore(generation) { restored, audio ->
+                assertEquals(logs.sortedBy(BackupLog::id), restored)
+                assertArrayEquals(sample, File(audio, "voice-log.m4a").readBytes())
+            }
+        }
+    }
+
+    @Test fun modifiedLatestManifestCanBeReplacedWithoutDeletingIt() {
+        val (engine, drive, logs) = fixture()
+        val first = engine.backUp(logs, 500)
+        drive.bodies[first.generationId] = "{".toByteArray()
+
+        val repaired = engine.backUp(logs, 1_000)
+
+        assertTrue(repaired.generationId != first.generationId)
+        assertEquals(2, engine.generations().size)
+    }
+
     private val sample = byteArrayOf(8, 17, 29, 4)
     private lateinit var engineDrive: InMemoryDrive
 
@@ -99,10 +147,19 @@ class BackupEngineTest {
         val completedRoles = mutableListOf<String>()
         var failNextManifest = false
 
-        override fun folder(create: Boolean) = "folder"
+        var selectedFolder = "folder"
+
+        override fun folder(create: Boolean) = selectedFolder
+
+        override fun backupLocations(): Map<String, String> = mapOf("folder" to "First folder", "new-folder" to "Second folder")
+
+        fun trash(id: String) {
+            val index = files.indexOfFirst { it.id == id }
+            files[index] = files[index].copy(trashed = true)
+        }
 
         override fun list(parent: String, name: String?, role: String?): List<RemoteBackupFile> =
-            files.filter { parent in it.parents && (name == null || name == it.name) &&
+            files.filter { !it.trashed && parent in it.parents && (name == null || name == it.name) &&
                 (role == null || role == it.properties["role"]) }
 
         override fun metadata(id: String): RemoteBackupFile = files.first { it.id == id }

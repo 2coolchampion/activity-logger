@@ -21,9 +21,10 @@ internal class DriveTransport(
     context: Context,
     private val accessToken: String,
     private val active: () -> Boolean,
+    private val destinationId: String? = null,
 ) : BackupRemote {
     private val uploadState = context.getSharedPreferences("drive-upload-sessions", Context.MODE_PRIVATE)
-    private val namespace = context.packageName
+    override val namespace = context.packageName
     private val appName = context.applicationInfo.loadLabel(context.packageManager).toString()
     private var accountId: String? = null
 
@@ -36,25 +37,67 @@ internal class DriveTransport(
     }
 
     override fun folder(create: Boolean): String? {
-        listFiles("mimeType = '$FOLDER' and appProperties has { key='namespace' and value='${escape(namespace)}' }")
-            .minByOrNull(RemoteBackupFile::id)?.let { return it.id }
+        destinationId?.let { return destination(it).id }
+        ownFolders().firstOrNull { it.properties["destination"] != "custom" }?.let { return it.id }
         if (!create) return null
-        val key = uploadKey("folder")
+        return createFolder("$appName Backups", custom = false).id
+    }
+
+    fun destination(id: String): RemoteBackupFile {
+        require(BackupArchive.remoteId.matches(id)) { "Enter a Google Drive folder link or folder ID." }
+        val result = try {
+            metadata(id)
+        } catch (error: DriveResponseException) {
+            if (error.status !in listOf(403, 404)) throw error
+            throw IllegalArgumentException("This folder is unavailable with Activity Logger’s Drive access. Choose an accessible folder or create one here.")
+        }
+        require(!result.trashed && result.mimeType == FOLDER && result.canAddChildren) {
+            "Choose a folder this app can write to."
+        }
+        return result
+    }
+
+    fun writableFolders(): List<RemoteBackupFile> = listFiles("mimeType = '$FOLDER'")
+        .filter { it.canAddChildren }.sortedBy { it.name.lowercase() }
+
+    override fun backupLocations(): Map<String, String> {
+        val known = ownFolders().associate { it.id to it.name }.toMutableMap()
+        val manifestParents = listFiles("appProperties has { key='role' and value='manifest' } and " +
+            "appProperties has { key='namespace' and value='${escape(namespace)}' }").flatMap { it.parents }
+        for (id in (manifestParents + listOfNotNull(destinationId)).distinct()) {
+            if (id in known) continue
+            val info = try { metadata(id) } catch (error: DriveResponseException) {
+                if (error.status !in listOf(403, 404, 410)) throw error
+                null
+            }
+            if (info != null && !info.trashed && info.mimeType == FOLDER) known[id] = info.name
+        }
+        return known
+    }
+
+    private fun ownFolders() = listFiles("mimeType = '$FOLDER' and appProperties has { key='namespace' and value='${escape(namespace)}' }")
+        .sortedBy(RemoteBackupFile::id)
+
+    fun createFolder(name: String, custom: Boolean = true): RemoteBackupFile {
+        require(name.isNotBlank() && name.length <= 120) { "Enter a folder name up to 120 characters." }
+        val key = uploadKey(if (custom) "folder:$name" else "folder")
+        val properties = JSONObject().put("namespace", namespace)
+        if (custom) properties.put("destination", "custom")
         val data = JSONObject().put("id", plannedId(key))
-            .put("name", "$appName Backups")
+            .put("name", name)
             .put("mimeType", FOLDER)
-            .put("appProperties", JSONObject().put("namespace", namespace))
+            .put("appProperties", properties)
         val id = data.getString("id")
         try {
-            val folder = json("$API/files?fields=id", "POST", data)
+            val folder = json("$API/files?fields=$FILE_FIELDS", "POST", data).remoteFile()
             clearUpload(key)
-            return folder.getString("id")
+            return folder
         } catch (error: DriveResponseException) {
             if (error.status != 409) throw error
             val found = metadata(id)
             check(!found.trashed && found.properties["namespace"] == namespace) { "The saved backup folder belongs to a different application." }
             clearUpload(key)
-            return found.id
+            return found
         }
     }
 
@@ -309,6 +352,8 @@ internal class DriveTransport(
             size = optLong("size"),
             sha256 = optString("sha256Checksum").ifBlank { null },
             trashed = optBoolean("trashed"),
+            mimeType = optString("mimeType"),
+            canAddChildren = optJSONObject("capabilities")?.optBoolean("canAddChildren") == true,
             parents = List(rawParents.length()) { rawParents.getString(it) },
             properties = rawProperties.keys().asSequence().associateWith(rawProperties::getString),
         )
@@ -322,7 +367,7 @@ internal class DriveTransport(
         const val API = "https://www.googleapis.com/drive/v3"
         const val UPLOAD = "https://www.googleapis.com/upload/drive/v3"
         const val FOLDER = "application/vnd.google-apps.folder"
-        const val FILE_FIELDS = "id,name,size,sha256Checksum,trashed,parents,appProperties"
+        const val FILE_FIELDS = "id,name,size,sha256Checksum,trashed,parents,appProperties,mimeType,capabilities(canAddChildren)"
         const val CHUNK = 4L * 1024 * 1024
     }
 }
