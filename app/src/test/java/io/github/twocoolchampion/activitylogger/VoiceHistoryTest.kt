@@ -25,11 +25,11 @@ class VoiceHistoryTest {
     fun `only completed voice logs appear in history`() {
         val file = history.begin("voice-1")
         writeAudioSample(file)
-        assertTrue(history.entries.value.isEmpty())
+        assertTrue(history.voiceSnapshot().isEmpty())
 
         assertTrue(history.finish("voice-1", interrupted = false))
 
-        val saved = history.entries.value.single()
+        val saved = history.voiceSnapshot().single()
         assertEquals("voice-1", saved.id)
         assertEquals(2_500L, saved.durationMillis)
         assertFalse(saved.interrupted)
@@ -43,7 +43,7 @@ class VoiceHistoryTest {
 
         assertFalse(history.finish("invalid", interrupted = true))
 
-        assertTrue(history.entries.value.isEmpty())
+        assertTrue(history.voiceSnapshot().isEmpty())
         assertArrayEquals(sample, file.readBytes())
     }
 
@@ -52,20 +52,20 @@ class VoiceHistoryTest {
         val file = history.begin("voice-1")
         writeAudioSample(file)
         assertTrue(history.finish("voice-1", interrupted = false))
-        val original = history.entries.value.single()
+        val original = history.voiceSnapshot().single()
         val deletedAt = 1_800_000_000_000L
 
         history.moveToTrash(original.id, deletedAt)
-        assertEquals(deletedAt, history.entries.value.single().trashedAtMillis)
+        assertEquals(deletedAt, history.voiceSnapshot().single().trashedAtMillis)
         history.restore(original.id, deletedAt + 86_399_999L)
 
-        assertEquals(original, history.entries.value.single())
+        assertEquals(original, history.voiceSnapshot().single())
         assertArrayEquals(sample, file.readBytes())
 
         history.moveToTrash(original.id, deletedAt)
         history.restore(original.id, deletedAt + 86_400_000L)
 
-        assertEquals(deletedAt, history.entries.value.single().trashedAtMillis)
+        assertEquals(deletedAt, history.voiceSnapshot().single().trashedAtMillis)
         assertArrayEquals(sample, file.readBytes())
     }
 
@@ -76,7 +76,7 @@ class VoiceHistoryTest {
 
         assertTrue(history.finish("interrupted", interrupted = true))
 
-        val entry = history.entries.value.single()
+        val entry = history.voiceSnapshot().single()
         assertTrue(entry.interrupted)
         assertNull(entry.trashedAtMillis)
         assertArrayEquals(sample, file.readBytes())
@@ -92,7 +92,7 @@ class VoiceHistoryTest {
         val reopened = VoiceHistory(RuntimeEnvironment.getApplication())
         reopened.open()
 
-        val recovered = reopened.entries.value.single()
+        val recovered = reopened.voiceSnapshot().single()
         assertEquals("pending", recovered.id)
         assertTrue(recovered.interrupted)
         assertArrayEquals(sample, playable.readBytes())
@@ -112,7 +112,7 @@ class VoiceHistoryTest {
         history.discardPending("saved")
         val reopened = VoiceHistory(RuntimeEnvironment.getApplication()).apply { open() }
 
-        assertEquals(listOf("saved"), reopened.entries.value.map { it.id })
+        assertEquals(listOf("saved"), reopened.voiceSnapshot().map { it.id })
         assertFalse(pending.exists())
         assertFalse(segment.exists())
         assertArrayEquals(sample, saved.readBytes())
@@ -130,7 +130,7 @@ class VoiceHistoryTest {
 
         history.deletePermanently(setOf("removed", "retained"))
 
-        assertEquals(listOf("retained"), history.entries.value.map { it.id })
+        assertEquals(listOf("retained"), history.voiceSnapshot().map { it.id })
         assertFalse(removed.exists())
         assertArrayEquals(sample, retained.readBytes())
     }

@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -42,6 +43,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -103,6 +105,7 @@ open class MainActivity : ComponentActivity() {
                 } ?: JournalAppearance.SYSTEM)
             }
             var showStarters by rememberSaveable { mutableStateOf(preferences.getBoolean("starters", true)) }
+            var showHistorySettings by rememberSaveable { mutableStateOf(false) }
             var showAppearance by rememberSaveable { mutableStateOf(false) }
             JournalTheme(appearance) {
                 val lightChrome = MaterialTheme.colorScheme.surface.luminance() > 0.5f
@@ -111,6 +114,14 @@ open class MainActivity : ComponentActivity() {
                         isAppearanceLightStatusBars = lightChrome
                         isAppearanceLightNavigationBars = lightChrome
                     }
+                }
+                if (showHistorySettings) {
+                    AlertDialog(
+                        onDismissRequest = { showHistorySettings = false },
+                        title = { Text("Note history") },
+                        text = { NoteHistorySettings() },
+                        confirmButton = { TextButton(onClick = { showHistorySettings = false }) { Text("Close") } },
+                    )
                 }
                 if (showAppearance) {
                     AlertDialog(
@@ -156,9 +167,15 @@ open class MainActivity : ComponentActivity() {
                 val status = RecordingService.status.collectAsStateWithLifecycle().value
                 val preferRecording = !noteFromWidget && (status is RecordingStatus.Starting ||
                     status is RecordingStatus.Recording || status is RecordingStatus.Paused || status == RecordingStatus.Saving)
-                val entries = history.journalEntries.collectAsStateWithLifecycle().value
                 var detailId by rememberSaveable { mutableStateOf<String?>(null) }
-                val detailLog = entries.filterIsInstance<VoiceLog>().firstOrNull { it.id == detailId && it.trashedAtMillis == null }
+                val feedVersion = history.feedVersion.collectAsStateWithLifecycle().value
+                val loadedDetail by produceState<VoiceLog?>(null, detailId, feedVersion) {
+                    val id = detailId
+                    value = if (id == null) null else withContext(Dispatchers.IO) {
+                        history.feed.voice(id)?.takeIf { it.trashedAtMillis == null }
+                    }
+                }
+                val detailLog = loadedDetail?.takeIf { it.id == detailId }
                 if (detailLog != null && !preferRecording) {
                     fun closePlayer() {
                         playback.resetOptions()
@@ -188,14 +205,15 @@ open class MainActivity : ComponentActivity() {
                 VoiceScreen(
                     status = status,
                     saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
-                    entries = entries,
+                    history = history,
                     editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
                     savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
                     journalUndo = journalUndo.collectAsStateWithLifecycle().value,
                     onNewNote = { seed -> openNote(seed = seed) },
-                    onEditNote = { log -> openNote(existingId = log.id) },
+                    onEditNote = { id -> openNote(existingId = id) },
                     onNoteChange = ::changeNote,
                     onFinishNote = ::finishNote,
+                    loadHistory = ::loadNoteHistory,
                     onMoveToTrash = ::deleteLogs,
                     onDeletePermanently = { ids ->
                         if (playback.status.value?.id in ids) playback.stop()
@@ -251,6 +269,7 @@ open class MainActivity : ComponentActivity() {
                     onSettings = { openAppSettings() },
                     onBackup = { showBackup = true },
                     onAppearance = { showAppearance = true },
+                    onHistorySettings = { showHistorySettings = true },
                     extras = if (showStarters) ({ CaptureTools(onNote = { seed -> openNote(seed = seed) }) }) else null,
                 )
             }
@@ -331,18 +350,15 @@ open class MainActivity : ComponentActivity() {
         noteSession.opening = true
         lifecycleScope.launch {
             try {
-                val savedNote = withContext(Dispatchers.IO) {
-                    history.open()
-                    if (existingId != null) {
-                        history.journalEntries.value.filterIsInstance<TextLog>()
-                            .firstOrNull { it.id == existingId && it.trashedAtMillis == null }
-                    } else if (seed == null) {
-                        history.latestDraft()
-                    } else {
-                        null
-                    }
+                val savedNote = existingId?.let { id ->
+                    withContext(Dispatchers.IO) { history.getNote(id)?.takeIf { it.trashedAtMillis == null } }
                 }
-                noteSession.editor.value = savedNote?.let(NoteEditor::from) ?: NoteEditor.new(seed.orEmpty())
+                if (savedNote == null && existingId != null) {
+                    notice.value = ScreenNotice("This note is no longer available.")
+                } else {
+                    noteSession.lastWrite = null
+                    noteSession.editor.value = savedNote?.let(NoteEditor::from) ?: NoteEditor.new(seed.orEmpty())
+                }
             } catch (error: Exception) {
                 Log.w("NoteEditor", "Could not open note", error)
                 notice.value = ScreenNotice("Couldn’t open the note.")
@@ -352,20 +368,34 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun changeNote(text: String) {
+    private fun changeNote(text: String, formatJson: String, offset: Int?, removedCount: Int?) {
         val editor = noteSession.editor.value ?: return
         if (noteSession.saving.value) return
         if (text.toByteArray().size > MAX_NOTE_UTF8_BYTES) {
             notice.value = ScreenNotice("This note has reached its 512 KB size limit.")
             return
         }
+        if (text == editor.text && formatJson == editor.formatJson) return
         notice.value = null
-        val updated = editor.copy(text = text)
+        val updated = editor.copy(
+            text = text,
+            formatJson = formatJson,
+            editedAtMillis = if (text != editor.text) System.currentTimeMillis() else editor.editedAtMillis,
+            editOffset = offset,
+            editRemovedCount = removedCount,
+        )
         noteSession.editor.value = updated
         val noticeTarget = notice
-        noteAutosave.submit(updated).invokeOnCompletion { error ->
+        val write = noteAutosave.submit(updated)
+        noteSession.lastWrite = write
+        write.invokeOnCompletion { error ->
             if (error != null) noticeTarget.value = ScreenNotice("Couldn’t autosave this edit. Try again before closing.")
         }
+    }
+
+    private suspend fun loadNoteHistory(id: String): List<NoteChange> {
+        noteSession.lastWrite?.await()
+        return withContext(Dispatchers.IO) { history.noteChanges(id) }
     }
 
     private fun finishNote() {
@@ -449,6 +479,7 @@ class WidgetNoteActivity : MainActivity() {
 internal class NoteEditorSession {
     val editor = MutableStateFlow<NoteEditor?>(null)
     val saving = MutableStateFlow(false)
+    var lastWrite: Deferred<Boolean>? = null
     var opening = false
 }
 

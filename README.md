@@ -8,6 +8,12 @@ Activity Logger captures voice from the widget or app, autosaves typed notes, an
 
 The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the acceptance criteria. The [phone build comparison](docs/development/compare-phone-builds.md) describes the baseline and the Capture and Review alternatives.
 
+## Writing and revisiting notes
+
+Home opens on **Today**. Use **Last 2 days** for today and yesterday, or **Show all** for the entire journal. Search covers all dates. The pencil starts a fresh note. Tap an existing row to continue writing. Swipe from the left edge to open the menu.
+
+Use the clock in the editor to inspect a note’s history. Each keyboard edit keeps its input time. A pause of three seconds or a switch between adding, removing and replacing text starts a new group. Tap a group to see individual changes. Formatting stays with the note and leaves its last content-edit time intact. Use **Note history** in the menu to change the pause interval or read the database changelog.
+
 ## Playback and Trash
 
 While recording, pause to play or scrub the recording you have captured so far. The full-width waveform is the timeline. Resume to keep adding to the same recording, or use **Discard recording** in the app or notification to cancel it.
@@ -17,6 +23,8 @@ The play pill on a voice log starts or pauses quick playback. Tap or drag its wa
 Long-press any log to select it, then tap other cards and choose **Move to Trash**. Undo restores the batch. In Trash, long-press to select and use **Select all** or choose individual items, then **Delete permanently**. This removes the selected logs from the phone. Historical Drive backups may still contain them.
 
 ## Backup and restore
+
+The [database changelog](app/src/main/assets/database-changelog.md) records how to read each generation of note and edit-history data. The same changelog is available in the app under **Note history**.
 
 Each successful backup generation has a manifest, the extra `generation-*.json` file in Drive. It describes the complete journal at that point and refers to note and recording files by Drive ID, size and SHA-256. Unchanged files can be shared across generations. Repeated backups of the same verified state reuse its generation. Changes create a new generation, and earlier generations remain available.
 

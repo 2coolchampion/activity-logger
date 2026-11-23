@@ -43,26 +43,40 @@ internal class BackupEngine(
             val availableObjects = remote.list(folder, role = "object").groupBy(RemoteBackupFile::name)
                 .mapValues { (_, files) -> files.sortedBy(RemoteBackupFile::id).toMutableList() }
                 .toMutableMap()
-            val entries = logs.sortedBy(BackupLog::id).map { log ->
-                val kind = if (log.text == null) "voice" else "text"
-                val mime = if (kind == "voice") "audio/mp4" else "text/plain"
-                val file = log.text?.let { File(staged, "note-payload").apply { writeText(it) } } ?: audioFile(log.id)
+            fun storeObject(file: File, extension: String, mime: String): BackupObject {
                 if (!file.isFile || file.length() == 0L) throw IOException("A saved log's content file is unavailable.")
                 val length = file.length()
                 val checksum = file.backupSha256()
-                val extension = if (kind == "voice") "m4a" else "txt"
                 val name = "object-$checksum.$extension"
                 val candidates = availableObjects.getOrPut(name) { mutableListOf() }
-                val objectFile = candidates.firstOrNull {
-                    validContent(it, length, checksum)
-                } ?: remote.upload(folder, name, mime, file, mapOf(
-                    "role" to "object",
-                    "sha256" to checksum,
-                )).also {
-                    check(validContent(it, length, checksum)) { "Drive could not verify an uploaded log file." }
-                    candidates.add(it)
+                val objectFile = candidates.firstOrNull { validContent(it, length, checksum) }
+                    ?: remote.upload(folder, name, mime, file, mapOf("role" to "object", "sha256" to checksum)).also {
+                        check(validContent(it, length, checksum)) { "Drive could not verify an uploaded log file." }
+                        candidates.add(it)
+                    }
+                return BackupObject(objectFile.id, length, checksum)
+            }
+
+            val temporary = File(staged, "note-payload")
+            val entries = logs.sortedBy(BackupLog::id).map { log ->
+                if (log.text == null) {
+                    BackupArchiveEntry(log, "voice", storeObject(audioFile(log.id), "m4a", "audio/mp4"))
+                } else {
+                    require(log.changes.isNotEmpty()) { "A saved note is missing its history." }
+                    val text = log.text.takeIf { it.isNotEmpty() }?.let {
+                        temporary.writeText(it)
+                        storeObject(temporary, "txt", "text/plain")
+                    }
+                    val formatting = log.formatJson.takeIf { it.isNotEmpty() }?.let {
+                        temporary.writeText(it)
+                        storeObject(temporary, "styles.json", "application/json")
+                    }
+                    val chunks = log.changes.chunked(EDITS_PER_CHUNK) {
+                        writeEditChunk(temporary, it)
+                        storeObject(temporary, "edits.jsonl", "application/x-ndjson")
+                    }
+                    BackupArchiveEntry(log, "text", text, formatting, chunks)
                 }
-                BackupArchiveEntry(log, kind, BackupObject(objectFile.id, length, checksum))
             }
 
             val snapshot = BackupArchive(now, entries).snapshotId()
@@ -133,24 +147,41 @@ internal class BackupEngine(
             }
             val audio = File(staged, "audio")
             check(audio.mkdir()) { "Could not create restore staging storage." }
+            val temporary = File(staged, "note-payload")
             val logs = archive.entries.map { entry ->
-                val payload = locatePayload(folder, entry)
-
                 if (entry.kind == "voice") {
+                    val payload = locatePayload(folder, checkNotNull(entry.payload), "m4a")
                     downloadVerified(payload, File(audio, "${entry.log.id}.m4a"))
                     entry.log
                 } else {
-                    val note = File(staged, "note-payload")
-                    downloadVerified(payload, note)
-                    entry.log.copy(text = note.readBackupText())
+                    val text = entry.payload?.let {
+                        require(it.size <= MAX_NOTE_UTF8_BYTES) { "A backed-up note exceeds the supported size." }
+                        downloadVerified(locatePayload(folder, it, "txt"), temporary)
+                        temporary.readUtf8()
+                    }.orEmpty()
+                    if (archive.version == 1) {
+                        require(text.isNotBlank()) { "The backup contains an empty legacy note." }
+                        entry.log.copy(text = text)
+                    } else {
+                        val formatting = entry.formatting?.let {
+                            require(it.size <= BackupArchive.MAX_MANIFEST_BYTES) { "A note's formatting exceeds the supported size." }
+                            downloadVerified(locatePayload(folder, it, "styles.json"), temporary)
+                            temporary.readUtf8()
+                        }.orEmpty()
+                        NoteFormatting.validate(formatting, text)
+                        val changes = entry.editChunks.flatMap {
+                            downloadVerified(locatePayload(folder, it, "edits.jsonl"), temporary)
+                            readEditChunk(temporary)
+                        }
+                        entry.log.copy(text = text, formatJson = formatting, changes = changes).also(::verifyBackupHistory)
+                    }
                 }
             }
             activate(logs, audio)
         }
     }
 
-    private fun locatePayload(folder: String, entry: BackupArchiveEntry): BackupObject {
-        val expected = entry.payload
+    private fun locatePayload(folder: String, expected: BackupObject, suffix: String): BackupObject {
         val original = try {
             remote.metadata(expected.id)
         } catch (error: DriveResponseException) {
@@ -162,7 +193,6 @@ internal class BackupEngine(
             (original.sha256 == null || original.sha256 == expected.sha256)
         ) return expected
 
-        val suffix = if (entry.kind == "voice") "m4a" else "txt"
         val replacement = remote.list(folder, name = "object-${expected.sha256}.$suffix", role = "object")
             .firstOrNull { validContent(it, expected.size, expected.sha256) }
         requireNotNull(replacement) {

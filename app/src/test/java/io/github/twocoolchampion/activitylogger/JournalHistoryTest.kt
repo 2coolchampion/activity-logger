@@ -32,34 +32,35 @@ class JournalHistoryTest {
 
         assertTrue(restarted.saveNote(NoteEditor.from(latest).copy(text = "Walked to the library."), done = true))
         assertNull(restarted.latestDraft())
-        val saved = restarted.journalEntries.value.single() as TextLog
+        val saved = restarted.journalSnapshot().single() as TextLog
         assertEquals(draft.id, saved.id)
         assertEquals(draft.startedAtMillis, saved.startedAtMillis)
         assertEquals("Walked to the library.", saved.text)
     }
 
     @Test
-    fun `empty notes and untouched templates do not enter history`() {
+    fun `unused notes and untouched templates stay out of history but clearing typed text is recorded`() {
         val draft = NoteEditor.new()
         val template = NoteEditor.new("Where:\nWhat I noticed:")
         assertFalse(history.saveNote(draft, done = true))
         assertFalse(history.saveNote(template, done = true))
         history.saveNote(draft.copy(text = "Started typing"), done = false)
-        assertFalse(history.saveNote(draft, done = true))
-        assertTrue(history.journalEntries.value.isEmpty())
+        assertTrue(history.saveNote(draft, done = true))
+        assertEquals("", (history.journalSnapshot().single() as TextLog).text)
+        assertEquals(listOf("insert", "delete"), history.noteChanges(draft.id).map { it.kind })
     }
 
     @Test
     fun `restoring a note from trash keeps its original text and time`() {
         val editor = NoteEditor.new().copy(text = "Recorded a short reminder")
         history.saveNote(editor, done = true)
-        val original = history.journalEntries.value.single()
+        val original = history.journalSnapshot().single()
         val trashedAt = 80_000_000L
         history.moveToTrash(original.id, trashedAt)
         assertTrue(history.backupEntries().isEmpty())
 
         history.restore(original.id, trashedAt + VoiceHistory.TRASH_WINDOW_MILLIS - 1)
-        assertEquals(original, history.journalEntries.value.single())
+        assertEquals(original, history.journalSnapshot().single())
     }
 
     @Test
@@ -85,7 +86,7 @@ class JournalHistoryTest {
 
         history.deletePermanently(setOf(trashed.id, active.id))
 
-        assertEquals(active.id, history.journalEntries.value.single().id)
+        assertEquals(active.id, history.journalSnapshot().single().id)
         assertEquals("Active note", history.backupEntries().single().text)
     }
 
@@ -119,13 +120,13 @@ class JournalHistoryTest {
         history.open()
         history.saveNote(NoteEditor.new().copy(text = "A new note"), done = true)
 
-        val migrated = history.entries.value.first()
+        val migrated = history.voiceSnapshot().first()
         assertEquals("legacy", migrated.id)
         assertEquals(100L, migrated.startedAtMillis)
         assertEquals(1234L, migrated.durationMillis)
-        assertEquals(101L, history.entries.value.last().trashedAtMillis)
-        assertTrue(history.entries.value.last().interrupted)
-        assertEquals(3, history.journalEntries.value.size)
+        assertEquals(101L, history.voiceSnapshot().last().trashedAtMillis)
+        assertTrue(history.voiceSnapshot().last().interrupted)
+        assertEquals(3, history.journalSnapshot().size)
         assertArrayEquals(sample, legacyFile.readBytes())
     }
 
@@ -139,10 +140,10 @@ class JournalHistoryTest {
 
         history.restoreBackup(listOf(voice, note), audioDir)
 
-        assertEquals(listOf(note, voice), history.backupEntries())
+        assertEquals(listOf(note.copy(changes = listOf(NoteChange.baseline(note.text!!, note.updatedAtMillis))), voice), history.backupEntries())
         assertArrayEquals(bytes, history.audioFile("voice").readBytes())
         assertThrows(IllegalStateException::class.java) { history.restoreBackup(listOf(voice), audioDir) }
-        assertEquals(listOf(note, voice), history.backupEntries())
+        assertEquals(listOf(note.copy(changes = listOf(NoteChange.baseline(note.text!!, note.updatedAtMillis))), voice), history.backupEntries())
         assertArrayEquals(bytes, history.audioFile("voice").readBytes())
     }
 
@@ -153,10 +154,10 @@ class JournalHistoryTest {
         val voice = BackupLog("not-downloaded", 15, "UTC", durationMillis = 1000)
 
         assertThrows(IllegalStateException::class.java) { history.restoreBackup(listOf(note, voice), audioDir) }
-        assertTrue(history.journalEntries.value.isEmpty())
+        assertTrue(history.journalSnapshot().isEmpty())
         assertFalse(history.audioFile(voice.id).exists())
 
         history.restoreBackup(listOf(note), audioDir)
-        assertEquals(listOf(note), history.backupEntries())
+        assertEquals(listOf(note.copy(changes = listOf(NoteChange.baseline(note.text!!, note.updatedAtMillis)))), history.backupEntries())
     }
 }

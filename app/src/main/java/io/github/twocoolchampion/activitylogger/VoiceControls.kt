@@ -210,8 +210,10 @@ internal fun DetailedVoicePlayer(
             Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            TextButton(onClick = onBack) { Text("Back") }
-            Text("Voice recording", style = MaterialTheme.typography.headlineSmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                JournalBackButton(onClick = onBack)
+                Text("Voice recording", style = MaterialTheme.typography.headlineSmall)
+            }
             notice?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
             val progress = state?.takeIf { it.id == log.id } ?: PlaybackStatus(log.id)
             val length = progress.durationMillis.takeIf { it > 0 } ?: log.durationMillis

@@ -17,6 +17,10 @@ internal data class NoteEditor(
     val zoneId: String,
     val draft: Boolean,
     val unsavedSeed: String? = null,
+    val formatJson: String = "",
+    val editOffset: Int? = null,
+    val editRemovedCount: Int? = null,
+    val editedAtMillis: Long? = null,
 ) {
     companion object {
         fun new(text: String = "") =
@@ -26,13 +30,19 @@ internal data class NoteEditor(
             )
 
         fun from(note: TextLog) =
-            NoteEditor(note.id, note.text, note.startedAtMillis, note.zoneId, note.draft)
+            NoteEditor(note.id, note.text, note.startedAtMillis, note.zoneId, note.draft, formatJson = note.formatJson)
     }
 }
 
 /** One queue per process keeps captured edits ordered across navigation and activity recreation. */
-internal class NoteAutosave(history: VoiceHistory) {
-    private data class Write(val editor: NoteEditor, val done: Boolean, val completion: CompletableDeferred<Boolean>)
+internal class NoteAutosave(private val history: VoiceHistory) {
+    private data class Write(
+        val editor: NoteEditor,
+        val done: Boolean,
+        val atMillis: Long,
+        val gapMillis: Long,
+        val completion: CompletableDeferred<Boolean>,
+    )
 
     private val writes = Channel<Write>(Channel.UNLIMITED)
 
@@ -40,7 +50,7 @@ internal class NoteAutosave(history: VoiceHistory) {
         CoroutineScope(Dispatchers.IO).launch {
             for (write in writes) {
                 try {
-                    write.completion.complete(history.saveNote(write.editor, write.done))
+                    write.completion.complete(history.saveNote(write.editor, write.done, write.atMillis, write.gapMillis))
                 } catch (error: Exception) {
                     Log.w("NoteAutosave", "Could not store note", error)
                     write.completion.completeExceptionally(error)
@@ -51,7 +61,8 @@ internal class NoteAutosave(history: VoiceHistory) {
 
     fun submit(editor: NoteEditor, done: Boolean = false): Deferred<Boolean> {
         val completion = CompletableDeferred<Boolean>()
-        check(writes.trySend(Write(editor, done, completion)).isSuccess)
+        val time = editor.editedAtMillis ?: System.currentTimeMillis()
+        check(writes.trySend(Write(editor, done, time, history.burstGapMillis(), completion)).isSuccess)
         return completion
     }
 }

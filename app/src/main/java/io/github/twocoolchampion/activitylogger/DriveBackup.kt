@@ -21,6 +21,7 @@ import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Tasks
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -173,12 +174,29 @@ internal class DriveBackupState(context: Context) {
         prefs.edit().putString("status", text).apply()
     }
 
-    fun snapshot(logs: List<BackupLog>?): DriveBackupStatus = DriveBackupStatus(
+    private var cachedVersion: Long? = null
+    private var cachedFingerprints: Map<String, String>? = null
+
+    @Synchronized
+    fun journalStatus(repository: VoiceHistory): DriveBackupStatus {
+        val version = repository.feedVersion.value
+        if (version != cachedVersion) {
+            try {
+                cachedFingerprints = fingerprints(repository.backupEntries())
+                cachedVersion = version
+            } catch (_: Exception) {
+                return snapshot(null)
+            }
+        }
+        return snapshot(cachedFingerprints)
+    }
+
+    fun snapshot(current: Map<String, String>?): DriveBackupStatus = DriveBackupStatus(
         prefs.getString("accountName", null),
         email,
         lastBackupMillis,
         status,
-        logs?.let { countChanged(fingerprints(it)) },
+        current?.let(::countChanged),
         prefs.getString("folderName", null),
     )
 
@@ -200,14 +218,25 @@ internal class DriveBackupState(context: Context) {
 
     companion object {
         fun fingerprints(logs: List<BackupLog>): Map<String, String> = logs.associate { log ->
-            log.id to sha256(JSONObject()
+            val metadata = JSONObject()
                 .put("started", log.startedAtMillis)
                 .put("updated", log.updatedAtMillis)
                 .put("zone", log.zoneId)
                 .put("interrupted", log.interrupted)
                 .put("duration", log.durationMillis ?: JSONObject.NULL)
                 .put("text", log.text ?: JSONObject.NULL)
-                .toString().byteInputStream())
+            if (log.text == null) {
+                log.id to sha256(metadata.toString().byteInputStream())
+            } else {
+                metadata.put("draft", log.draft).put("format", log.formatJson)
+                val digest = MessageDigest.getInstance("SHA-256")
+                digest.update(metadata.toString().toByteArray())
+                for (change in log.changes) {
+                    digest.update(10.toByte())
+                    digest.update(change.backupJson().toString().toByteArray())
+                }
+                log.id to digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            }
         }
     }
 }

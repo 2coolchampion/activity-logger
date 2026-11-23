@@ -9,4 +9,7 @@ internal data class BackupLog(
     val interrupted: Boolean = false,
     val text: String? = null,
     val updatedAtMillis: Long = startedAtMillis,
+    val formatJson: String = "",
+    val changes: List<NoteChange> = emptyList(),
+    val draft: Boolean = false,
 )

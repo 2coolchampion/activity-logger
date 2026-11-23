@@ -1,5 +1,6 @@
 package io.github.twocoolchampion.activitylogger
 
+import android.content.ContextWrapper
 import java.io.File
 import java.io.IOException
 import org.junit.Assert.assertArrayEquals
@@ -12,6 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.junit.rules.TemporaryFolder
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -23,14 +25,14 @@ class BackupEngineTest {
         val (engine, drive, logs) = fixture()
         drive.failNextManifest = true
         assertThrows(IOException::class.java) { engine.backUp(logs, 1_000) }
-        assertEquals(listOf("object", "object"), drive.completedRoles)
+        assertEquals(listOf("object", "object", "object"), drive.completedRoles)
         assertEquals(emptyList<BackupGeneration>(), engine.generations())
 
         val first = engine.backUp(logs, 2_000)
         val repeated = engine.backUp(logs, 3_000)
 
         assertEquals(first, repeated)
-        assertEquals(listOf("object", "object", "manifest"), drive.completedRoles)
+        assertEquals(listOf("object", "object", "object", "manifest"), drive.completedRoles)
         assertEquals(2, engine.generations().single().count)
     }
 
@@ -38,13 +40,14 @@ class BackupEngineTest {
         val (engine, drive, logs) = fixture()
         val first = engine.backUp(logs, 1_000)
         val changed = logs.map { log ->
-            if (log.text == null) log else log.copy(text = "A later note", updatedAtMillis = 1_100)
+            if (log.text == null) log else log.copy(text = "A later note", updatedAtMillis = 1_100,
+                changes = log.changes + NoteChange(2, 2, 1_100, "replace", 0, log.text, "A later note", 3_000L))
         }
         val second = engine.backUp(changed, 1_200)
         val third = engine.backUp(logs, 1_300)
 
         assertEquals(listOf(third.generationId, second.generationId, first.generationId), engine.generations().map { it.id })
-        assertEquals(3, drive.completedRoles.count { it == "object" })
+        assertEquals(5, drive.completedRoles.count { it == "object" })
         assertEquals(3, drive.completedRoles.count { it == "manifest" })
     }
 
@@ -126,6 +129,114 @@ class BackupEngineTest {
         assertEquals(2, engine.generations().size)
     }
 
+    @Test fun legacyAndCurrentGenerationsStayIndependentlyRestorable() {
+        val (engine, drive, _) = fixture()
+        val note = BackupLog("legacy", 40, "UTC", text = "before", updatedAtMillis = 100)
+        val legacy = folder.newFile("legacy.txt").apply { writeText("before") }
+        val payload = drive.upload("folder", "object-${legacy.backupSha256()}.txt", "text/plain",
+            legacy, mapOf("role" to "object"))
+        val manifest = folder.newFile("legacy.json").apply {
+            writeText("""{"format_version":1,"created_at_ms":120,"entries":[{
+                "id":"legacy","kind":"text","created_at_ms":40,"updated_at_ms":100,"zone_id_at_capture":"UTC",
+                "duration_ms":null,"interrupted":false,"payload":{"drive_id":"${payload.id}",
+                "byte_count":6,"sha256":"${legacy.backupSha256()}"}}]}""")
+        }
+        val old = drive.upload("folder", "generation-old.json", "application/json", manifest, mapOf(
+            "role" to "manifest", "sha256" to manifest.backupSha256(), "dateMillis" to "120", "entryCount" to "1",
+        ))
+        val original = drive.bodies.getValue(old.id).copyOf()
+        val changes = listOf(
+            NoteChange(1, 1, 100, "baseline", 0, "", "before", null),
+            NoteChange(2, 2, 200, "delete", 0, "before", "", 3_000L),
+        )
+        val cleared = note.copy(text = "", updatedAtMillis = 200, draft = true, changes = changes)
+        engine.backUp(listOf(cleared), 260)
+        val (recent, earlier) = engine.generations()
+        engine.restore(recent) { rows, _ -> assertEquals(listOf(cleared), rows) }
+        engine.restore(earlier) { rows, _ -> assertEquals(listOf(note), rows) }
+        assertArrayEquals(original, drive.bodies.getValue(old.id))
+    }
+
+    @Test fun databaseBackupRestoresContentFormattingAndLegacyProvenanceInAFreshJournal() {
+        fun freshJournal(name: String): VoiceHistory {
+            val root = folder.newFolder(name)
+            val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
+                override fun getFilesDir() = root
+                override fun getDatabasePath(name: String) = File(root, name)
+            }
+            return VoiceHistory(context)
+        }
+        val source = freshJournal("source")
+        val destination = freshJournal("destination")
+        val drive = InMemoryDrive()
+        val engine = BackupEngine(drive, folder.newFolder("cache"), source::audioFile)
+        val audio = folder.newFolder("source-audio")
+        File(audio, "voice.m4a").writeBytes(sample)
+        source.restoreBackup(listOf(
+            BackupLog("legacy", 10, "UTC", text = "old", updatedAtMillis = 100),
+            BackupLog("voice", 5, "UTC", durationMillis = 2_000),
+        ), audio)
+        val editor = NoteEditor.new().copy(text = "abcd")
+        source.saveNote(editor, false, 400)
+        source.saveNote(editor.copy(text = "abc"), false, 500)
+        source.saveNote(editor.copy(text = "abc", formatJson = """[["b",0,2]]"""), true, 600)
+        val expected = source.backupEntries().sortedBy(BackupLog::id)
+        engine.backUp(expected, 1_000)
+        val generation = engine.generations().single()
+        engine.restore(generation, destination::restoreBackup)
+        assertEquals(expected, destination.backupEntries().sortedBy(BackupLog::id))
+        assertEquals(listOf("baseline"), destination.noteChanges("legacy").map { it.kind })
+        assertEquals(listOf("insert", "delete"), destination.noteChanges(editor.id).map { it.kind })
+        assertEquals(500L, destination.getNote(editor.id)!!.updatedAtMillis)
+        assertArrayEquals(sample, destination.audioFile("voice").readBytes())
+        assertThrows(IllegalStateException::class.java) { engine.restore(generation, destination::restoreBackup) }
+        assertEquals(expected, destination.backupEntries().sortedBy(BackupLog::id))
+    }
+
+    @Test fun invalidEditChainNeverActivatesEvenWithMatchingObjectChecksum() {
+        val (engine, _, logs) = fixture()
+        val invalid = logs.map { log ->
+            if (log.text == null) log else log.copy(changes = listOf(
+                NoteChange(1, 1, 300, "delete", 0, "missing", "", 3_000L),
+            ))
+        }
+        // Simulates a writer with valid file references and a logically inconsistent edit chain.
+        engine.backUp(invalid, 1_000)
+        var activated = false
+        assertThrows(IllegalArgumentException::class.java) {
+            engine.restore(engine.generations().single()) { _, _ -> activated = true }
+        }
+        assertFalse(activated)
+    }
+
+    @Test fun formattingAndEditsWhichUndoEachOtherStillNeedBackup() {
+        val (_, _, logs) = fixture()
+        val plain = logs.last()
+        val formatted = plain.copy(formatJson = """[["b",0,2]]""")
+        val changed = plain.copy(changes = plain.changes + listOf(
+            NoteChange(2, 2, 300, "delete", 0, "A", "", 3_000L),
+            NoteChange(3, 3, 300, "insert", 0, "", "A", 3_000L),
+        ))
+        val state = DriveBackupState(RuntimeEnvironment.getApplication())
+        state.complete(BackupCommit("old", 300), DriveBackupState.fingerprints(listOf(plain)))
+        assertEquals(1, state.countChanged(DriveBackupState.fingerprints(listOf(formatted))))
+        assertEquals(1, state.countChanged(DriveBackupState.fingerprints(listOf(changed))))
+    }
+
+    @Test fun appendingAfterACompleteChunkReusesEarlierEditsAcrossGenerations() {
+        val (engine, drive, _) = fixture()
+        val changes = (1..512).map { index ->
+            NoteChange(index, 1, index.toLong(), "insert", index - 1, "", "a", 3_000L)
+        }
+        val note = BackupLog("many", 0, "UTC", text = "a".repeat(512), updatedAtMillis = 512, changes = changes)
+        engine.backUp(listOf(note), 1_000)
+        val next = note.copy(text = note.text + "b", updatedAtMillis = 513,
+            changes = changes + NoteChange(513, 1, 513, "insert", 512, "", "b", 3_000))
+        engine.backUp(listOf(next), 2_000)
+        assertEquals(2, drive.list("folder", role = "object").count { it.name.endsWith(".edits.jsonl") })
+        engine.restore(engine.generations().first()) { restored, _ -> assertEquals(listOf(next), restored) }
+    }
+
     private val sample = byteArrayOf(8, 17, 29, 4)
     private lateinit var engineDrive: InMemoryDrive
 
@@ -136,7 +247,8 @@ class BackupEngineTest {
         val engine = BackupEngine(drive, folder.newFolder("cache")) { voice }
         val logs = listOf(
             BackupLog("voice-log", 10, "Europe/Budapest", 2_000, true),
-            BackupLog("note-log", 130, "Europe/Budapest", text = "A quiet afternoon ☀", updatedAtMillis = 300),
+            BackupLog("note-log", 130, "Europe/Budapest", text = "A quiet afternoon ☀", updatedAtMillis = 300,
+                changes = listOf(NoteChange(1, 1, 300, "insert", 0, "", "A quiet afternoon ☀", 3_000L))),
         )
         return Triple(engine, drive, logs)
     }

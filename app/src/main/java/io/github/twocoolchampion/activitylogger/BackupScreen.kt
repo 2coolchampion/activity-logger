@@ -63,7 +63,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
     LaunchedEffect(context) {
         while (true) {
             status = withContext(Dispatchers.IO) {
-                state.snapshot(runCatching(repository::backupEntries).getOrNull())
+                state.journalStatus(repository)
             }
             delay(1_250)
         }
@@ -77,7 +77,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
             try {
                 withContext(Dispatchers.IO) { action() }
                 status = withContext(Dispatchers.IO) {
-                    state.snapshot(runCatching(repository::backupEntries).getOrNull())
+                    state.journalStatus(repository)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -145,8 +145,8 @@ internal fun BackupScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                JournalBackButton(enabled = !working, onClick = onBack)
                 Text("Backup and restore", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                TextButton(onClick = onBack, enabled = !working) { Text("Done") }
             }
 
             val account = status.accountName
