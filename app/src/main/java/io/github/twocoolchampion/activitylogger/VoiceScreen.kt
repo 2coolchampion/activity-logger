@@ -469,7 +469,8 @@ private fun PagedJournal(
             val voice = entry.voice
             val preview = playing?.takeIf { !selecting && !showTrash && it.id == entry.id && voice != null }
             val zone = if (voice == null) ZoneId.systemDefault() else ZoneId.of(entry.zone)
-            val date = feedDateFormat.format(Instant.ofEpochMilli(entry.time).atZone(zone))
+            val latest = Instant.ofEpochMilli(entry.time).atZone(zone)
+            val date = feedDateFormat.format(latest)
             val label = when {
                 voice != null -> date
                 entry.lastSaved -> "Last saved $date"
@@ -503,6 +504,10 @@ private fun PagedJournal(
                             Text("Interrupted", style = MaterialTheme.typography.bodySmall)
                         }
                         if (voice == null) {
+                            val started = Instant.ofEpochMilli(entry.startedAt).atZone(ZoneId.of(entry.zone))
+                            if (started.toLocalDate() != latest.toLocalDate()) {
+                                Text("Started ${feedDateFormat.format(started)}", style = MaterialTheme.typography.bodySmall)
+                            }
                             Text(entry.preview, maxLines = 3,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium)

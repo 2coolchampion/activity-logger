@@ -18,7 +18,7 @@ To compare candidate intervals, use individual changes in sequence order. Exclud
 
 Open a generation manifest in the backup folder and check format_version. In v2, each text entry’s payload references its current UTF-8 text file and is null for a cleared note. formatting references its current style file when present. Follow edit_chunks in order. Each reference names a Drive object by drive_id and includes byte_count and sha256 for verification. The same object can appear in more than one backup generation.
 
-Each edit chunk contains one JSON object per line. Read sequence, group_id, at_ms, kind, offset_utf16, removed, inserted and gap_ms. The offset counts UTF-16 code units. The recorded interval is in milliseconds. A legacy baseline has kind “baseline” and a null interval. For the end time of a burst use at_ms on its last sequence. Reading a single generation provides the history of its included notes through that snapshot.
+Each edit chunk contains up to 512 changes and 8 MiB, with one JSON object per line. Read sequence, group_id, at_ms, kind, offset_utf16, removed, inserted and gap_ms. The offset counts UTF-16 code units. The recorded interval is in milliseconds. A legacy baseline has kind “baseline” and a null interval. For the end time of a burst use at_ms on its last sequence. Reading a single generation provides the history of its included notes through that snapshot.
 
 ## 2026-11-18 · Database v2 · Drive backup v1
 

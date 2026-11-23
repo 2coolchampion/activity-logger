@@ -6,6 +6,7 @@ import org.json.JSONObject
 
 /** Complete chunks can be reused when a later generation appends edits to a note. */
 internal const val EDITS_PER_CHUNK = 512
+internal const val MAX_EDIT_CHUNK_BYTES = 8L * 1024 * 1024
 
 internal fun NoteChange.backupJson(): JSONObject = JSONObject()
     .put("sequence", sequence)
@@ -17,11 +18,23 @@ internal fun NoteChange.backupJson(): JSONObject = JSONObject()
     .put("inserted", inserted)
     .put("gap_ms", gapMillis ?: JSONObject.NULL)
 
-internal fun writeEditChunk(file: File, changes: List<NoteChange>) {
-    file.bufferedWriter(Charsets.UTF_8).use { output ->
-        for (change in changes) {
-            output.append(change.backupJson().toString())
-            output.append('\n')
+internal fun <T> writeEditChunks(file: File, changes: List<NoteChange>, store: (File) -> T): List<T> {
+    val lines = changes.asSequence().map { (it.backupJson().toString() + "\n").toByteArray() }.iterator()
+    var pending = if (lines.hasNext()) lines.next() else null
+    return buildList {
+        while (pending != null) {
+            file.outputStream().buffered().use { output ->
+                var size = 0L
+                for (index in 0 until EDITS_PER_CHUNK) {
+                    val line = pending ?: break
+                    check(line.size <= MAX_EDIT_CHUNK_BYTES) { "A note edit exceeds the backup size limit." }
+                    if (size + line.size > MAX_EDIT_CHUNK_BYTES) break
+                    output.write(line)
+                    size += line.size
+                    pending = if (lines.hasNext()) lines.next() else null
+                }
+            }
+            add(store(file))
         }
     }
 }

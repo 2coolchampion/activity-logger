@@ -28,6 +28,7 @@ internal class NativeNoteField(context: Context) : EditText(context) {
     private var appliedStyles = emptySet<NoteStyle>()
     private var editStart = 0
     private var oldCount = 0
+    private var replacedText: String? = null
 
     init {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
@@ -66,14 +67,24 @@ internal class NativeNoteField(context: Context) : EditText(context) {
                 appliedStyles = typingStyles ?: characterStylesAt(start, count)
                 editStart = start
                 oldCount = count
+                replacedText = if (count > 0 && after > 0 && runs.isNotEmpty()) s.substring(start, start + count) else null
             }
 
             override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
-                if (!binding && !rejectedInput) {
+                if (binding || rejectedInput) return
+                val oldPart = replacedText
+                if (oldPart == null) {
                     runs = NoteFormatting.replace(runs, start, before, count, appliedStyles)
-                    // Headings apply to complete paragraphs even when a line break is deleted or inserted.
-                    alignHeadings(s)
+                } else {
+                    // IMEs often replace the entire composing word to append just one letter.
+                    val newPart = s.substring(start, start + count)
+                    if (oldPart == newPart) return
+                    val change = TextDelta.between(oldPart, newPart, null, null)
+                    val at = start + change.offset
+                    val styles = typingStyles ?: characterStylesAt(at, change.removed.length)
+                    runs = NoteFormatting.replace(runs, at, change.removed.length, change.inserted.length, styles)
                 }
+                alignHeadings(s)
             }
 
             override fun afterTextChanged(s: Editable) {
@@ -200,6 +211,13 @@ private class NoteSpan(private val kind: NoteStyle) : MetricAffectingSpan() {
     }
 
     private fun makeStyle(paint: TextPaint, style: Int) {
-        paint.typeface = Typeface.create(paint.typeface, (paint.typeface?.style ?: Typeface.NORMAL) or style)
+        val combined = (paint.typeface?.style ?: Typeface.NORMAL) or style
+        val resolved = when (combined) {
+            Typeface.BOLD_ITALIC -> Typeface.BOLD_ITALIC
+            Typeface.BOLD -> Typeface.BOLD
+            Typeface.ITALIC -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        paint.typeface = Typeface.create(paint.typeface, resolved)
     }
 }

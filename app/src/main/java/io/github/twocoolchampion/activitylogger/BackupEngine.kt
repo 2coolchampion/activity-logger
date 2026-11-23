@@ -72,9 +72,8 @@ internal class BackupEngine(
                         temporary.writeText(it)
                         storeObject(temporary, "styles.json", "application/json")
                     }
-                    val chunks = log.changes.chunked(EDITS_PER_CHUNK) {
-                        writeEditChunk(temporary, it)
-                        storeObject(temporary, "edits.jsonl", "application/x-ndjson")
+                    val chunks = writeEditChunks(temporary, log.changes) {
+                        storeObject(it, "edits.jsonl", "application/x-ndjson")
                     }
                     BackupArchiveEntry(log, "text", text, formatting, chunks)
                 }
@@ -171,6 +170,7 @@ internal class BackupEngine(
                         }.orEmpty()
                         NoteFormatting.validate(formatting, text)
                         val changes = entry.editChunks.flatMap {
+                            require(it.size <= MAX_EDIT_CHUNK_BYTES) { "A backed-up history chunk is too large." }
                             downloadVerified(locatePayload(folder, it, "edits.jsonl"), temporary)
                             readEditChunk(temporary)
                         }

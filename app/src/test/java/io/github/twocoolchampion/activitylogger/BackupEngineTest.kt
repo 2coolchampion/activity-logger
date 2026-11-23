@@ -240,6 +240,24 @@ class BackupEngineTest {
         engine.restore(engine.generations().first()) { restored, _ -> assertEquals(listOf(next), restored) }
     }
 
+    @Test fun largeReplacementsAreSplitIntoRestorableChunks() {
+        val (engine, drive, _) = fixture()
+        val previous = "\u0001".repeat(MAX_NOTE_UTF8_BYTES / 2)
+        val replacement = "\u0002".repeat(MAX_NOTE_UTF8_BYTES / 2)
+        val changes = listOf(
+            NoteChange(1, 1, 1, "insert", 0, "", previous, 3_000),
+            NoteChange(2, 2, 2, "replace", 0, previous, replacement, 3_000),
+            NoteChange(3, 2, 3, "replace", 0, replacement, previous, 3_000),
+            NoteChange(4, 2, 4, "replace", 0, previous, replacement, 3_000),
+        )
+        val note = BackupLog("large", 0, "UTC", text = replacement, updatedAtMillis = 4, changes = changes)
+        engine.backUp(listOf(note), 1_000)
+        val editObjects = drive.list("folder", role = "object").filter { it.name.endsWith(".edits.jsonl") }
+        assertEquals(2, editObjects.size)
+        assertTrue(editObjects.all { it.size <= MAX_EDIT_CHUNK_BYTES })
+        engine.restore(engine.generations().single()) { restored, _ -> assertEquals(listOf(note), restored) }
+    }
+
     private val sample = byteArrayOf(8, 17, 29, 4)
     private lateinit var engineDrive: InMemoryDrive
 

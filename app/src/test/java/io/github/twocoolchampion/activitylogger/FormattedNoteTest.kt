@@ -53,6 +53,33 @@ class FormattedNoteTest {
     }
 
     @Test
+    fun `typing at the start of a paragraph uses that paragraph heading`() {
+        field.bindDocument("Title\nbody", """[["h1",0,6],["h2",6,10]]""")
+        field.setSelection(6)
+        assertEquals(setOf(NoteStyle.H2), field.activeStyles())
+        field.text.insert(6, "A ")
+        field.setSelection(6, 12)
+        assertEquals(setOf(NoteStyle.H2), field.activeStyles())
+        field.applyStyle(null)
+        field.setSelection(6)
+        field.text.insert(6, "B ")
+        field.setSelection(6, 14)
+        assertEquals(emptySet<NoteStyle>(), field.activeStyles())
+    }
+
+    @Test
+    fun `IME replacing an entire composing word leaves its existing emphasis intact`() {
+        field.bindDocument("hel", """[["b",0,1],["i",2,3]]""")
+        field.text.replace(0, 3, "hell")
+        field.setSelection(0, 1)
+        assertEquals(setOf(NoteStyle.BOLD), field.activeStyles())
+        field.setSelection(1, 2)
+        assertEquals(emptySet<NoteStyle>(), field.activeStyles())
+        field.setSelection(2, 4)
+        assertEquals(setOf(NoteStyle.ITALIC), field.activeStyles())
+    }
+
+    @Test
     fun `typing with a caret style records the native range and survives reopening`() {
         field.bindDocument("aa", "")
         field.setSelection(1)
