@@ -27,6 +27,9 @@ internal data class TextDelta(val offset: Int, val removed: String, val inserted
     companion object {
         fun between(before: String, after: String, offsetHint: Int?, removedCount: Int?): TextDelta {
             require(before != after)
+            var start = 0
+            var beforeEnd = before.length
+            var afterEnd = after.length
             if (offsetHint != null && removedCount != null && offsetHint in 0..before.length &&
                 removedCount in 0..before.length - offsetHint
             ) {
@@ -38,19 +41,24 @@ internal data class TextDelta(val offset: Int, val removed: String, val inserted
                     before.regionMatches(0, after, 0, offsetHint) &&
                     before.regionMatches(oldEnd, after, newEnd, before.length - oldEnd)
                 ) {
-                    return TextDelta(offsetHint, before.substring(offsetHint, oldEnd), after.substring(offsetHint, newEnd))
+                    // Constrain the diff to the actual edit, even amid identical letters.
+                    start = offsetHint
+                    beforeEnd = oldEnd
+                    afterEnd = newEnd
                 }
             }
-            val shorter = minOf(before.length, after.length)
-            var start = 0
-            // A native edit offset disambiguates edits within a run of identical characters.
-            val limit = offsetHint?.takeIf { it in 0..shorter } ?: shorter
-            while (start < limit && before[start] == after[start]) start++
+            // Keyboards often replace the whole composing word for a single new letter.
+            while (start < beforeEnd && start < afterEnd && before[start] == after[start]) start++
             if (before.splitsPair(start) || after.splitsPair(start)) start--
-            var tail = 0
-            while (tail < shorter - start && before[before.lastIndex - tail] == after[after.lastIndex - tail]) tail++
-            if (before.splitsPair(before.length - tail) || after.splitsPair(after.length - tail)) tail--
-            return TextDelta(start, before.substring(start, before.length - tail), after.substring(start, after.length - tail))
+            while (beforeEnd > start && afterEnd > start && before[beforeEnd - 1] == after[afterEnd - 1]) {
+                beforeEnd--
+                afterEnd--
+            }
+            if (before.splitsPair(beforeEnd) || after.splitsPair(afterEnd)) {
+                beforeEnd++
+                afterEnd++
+            }
+            return TextDelta(start, before.substring(start, beforeEnd), after.substring(start, afterEnd))
         }
 
         private fun String.splitsPair(index: Int) = index > 0 && index < length &&

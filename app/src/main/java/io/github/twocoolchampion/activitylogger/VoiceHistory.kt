@@ -54,7 +54,10 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
     private var opened = false
     private val pendingRecovery = mutableSetOf<String>()
     val feedVersion = MutableStateFlow(0L)
-    val feed = JournalFeed { open(); database.readableDatabase }
+    val feed = JournalFeed {
+        open()
+        database.readableDatabase
+    }
 
     fun burstGapMillis() = noteHistoryDebounceMillis(context)
 
@@ -271,7 +274,7 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
             if (prior == null && (editor.text.isBlank() || editor.text == editor.unsavedSeed)) return false
             val draft = editor.draft && !done
             val contentChanged = editor.text != prior?.text
-            if (!contentChanged && prior?.formatJson == editor.formatJson && draft == prior.draft) return true
+            if (prior != null && !contentChanged && prior.formatJson == editor.formatJson && draft == prior.draft) return true
             val values = ContentValues().apply {
                 put("format_json", editor.formatJson)
                 put("draft", draft)

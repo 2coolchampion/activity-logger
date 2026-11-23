@@ -24,6 +24,7 @@ internal class NativeNoteField(context: Context) : EditText(context) {
     private var typingStyles: Set<NoteStyle>? = null
     private var mutating = false
     private var binding = false
+    private var rejectedInput = false
     private var appliedStyles = emptySet<NoteStyle>()
     private var editStart = 0
     private var oldCount = 0
@@ -40,9 +41,10 @@ internal class NativeNoteField(context: Context) : EditText(context) {
         isVerticalScrollBarEnabled = true
         setHorizontallyScrolling(false)
         contentDescription = "Note content"
-        // Compose owns instance restoration. Saving large Editables again in the activity Bundle can exceed Binder limits.
+        // The journal restores note content. Saving large Editables again in the activity Bundle can exceed Binder limits.
         isSaveEnabled = false
         filters = arrayOf(InputFilter { source, start, end, dest, dstart, dend ->
+            rejectedInput = false
             val length = dest.length.toLong() - (dend - dstart) + (end - start)
             if (binding || start == end || length * 3L <= MAX_NOTE_UTF8_BYTES) {
                 null
@@ -51,6 +53,7 @@ internal class NativeNoteField(context: Context) : EditText(context) {
                     (dest.substring(0, dstart) + source.subSequence(start, end) + dest.substring(dend)).toByteArray().size.toLong()
                 }
                 if (bytes <= MAX_NOTE_UTF8_BYTES) null else {
+                    rejectedInput = true
                     onLimitReached()
                     dest.subSequence(dstart, dend)
                 }
@@ -58,7 +61,7 @@ internal class NativeNoteField(context: Context) : EditText(context) {
         })
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
-                if (binding) return
+                if (binding || rejectedInput) return
                 mutating = true
                 appliedStyles = typingStyles ?: characterStylesAt(start, count)
                 editStart = start
@@ -66,7 +69,7 @@ internal class NativeNoteField(context: Context) : EditText(context) {
             }
 
             override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
-                if (!binding) {
+                if (!binding && !rejectedInput) {
                     runs = NoteFormatting.replace(runs, start, before, count, appliedStyles)
                     // Headings apply to complete paragraphs even when a line break is deleted or inserted.
                     alignHeadings(s)
@@ -74,7 +77,7 @@ internal class NativeNoteField(context: Context) : EditText(context) {
             }
 
             override fun afterTextChanged(s: Editable) {
-                if (binding) return
+                if (binding || rejectedInput) return
                 paintRuns(s)
                 formatJson = NoteFormatting.encode(runs)
                 mutating = false
@@ -113,9 +116,16 @@ internal class NativeNoteField(context: Context) : EditText(context) {
 
     private val initialized = true
 
+    override fun onTextContextMenuItem(id: Int): Boolean =
+        super.onTextContextMenuItem(if (id == android.R.id.paste) android.R.id.pasteAsPlainText else id)
+
     private fun characterStylesAt(start: Int, count: Int): Set<NoteStyle> {
-        val index = if (count > 0 || start == 0) start else start - 1
-        return runs.filter { it.start <= index && index < it.end }.mapTo(mutableSetOf()) { it.style }
+        val previous = if (count > 0 || start == 0) start else start - 1
+        val paragraph = if (start > 0 && text[start - 1] == '\n') start else previous
+        return runs.filter {
+            val index = if (it.style.heading) paragraph else previous
+            index in it.start until it.end
+        }.mapTo(mutableSetOf()) { it.style }
     }
 
     fun activeStyles(): Set<NoteStyle> {

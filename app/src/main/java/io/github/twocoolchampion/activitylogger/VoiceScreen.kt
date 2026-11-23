@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -248,13 +249,13 @@ internal fun VoiceScreen(
             },
         ) { insets ->
             if (editor != null) {
-                Box(Modifier.fillMaxSize().padding(insets).imePadding()) {
+                Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {
                     NoteEditorPanel(editor, savingNote, notice, onNoteChange, onFinishNote, loadHistory)
                 }
                 return@Scaffold
             }
             Column(
-                modifier = Modifier.fillMaxSize().padding(insets).padding(horizontal = 12.dp)
+                modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).padding(horizontal = 12.dp)
                     .then(if (showSearch) Modifier.imePadding() else Modifier),
             ) {
                 val error = notice?.message ?: (status as? RecordingStatus.Failed)?.message

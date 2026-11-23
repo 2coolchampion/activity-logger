@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.luminance
 import androidx.core.content.ContextCompat
@@ -175,6 +176,7 @@ open class MainActivity : ComponentActivity() {
                         history.feed.voice(id)?.takeIf { it.trashedAtMillis == null }
                     }
                 }
+                val journalUi = rememberSaveableStateHolder()
                 val detailLog = loadedDetail?.takeIf { it.id == detailId }
                 if (detailLog != null && !preferRecording) {
                     fun closePlayer() {
@@ -202,76 +204,78 @@ open class MainActivity : ComponentActivity() {
                     BackupScreen(onBack = { showBackup = false })
                     return@JournalTheme
                 }
-                VoiceScreen(
-                    status = status,
-                    saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
-                    history = history,
-                    editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
-                    savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
-                    journalUndo = journalUndo.collectAsStateWithLifecycle().value,
-                    onNewNote = { seed -> openNote(seed = seed) },
-                    onEditNote = { id -> openNote(existingId = id) },
-                    onNoteChange = ::changeNote,
-                    onFinishNote = ::finishNote,
-                    loadHistory = ::loadNoteHistory,
-                    onMoveToTrash = ::deleteLogs,
-                    onDeletePermanently = { ids ->
-                        if (playback.status.value?.id in ids) playback.stop()
-                        runHistoryAction("Couldn’t permanently delete the selected logs.") { history.deletePermanently(ids) }
-                    },
-                    onOpenVoice = { log ->
-                        notice.value = null
-                        detailId = log.id
-                    },
-                    onJournalUndo = ::undoJournalAction,
-                    playback = playback,
-                    waveformFile = history::audioFile,
-                    waveforms = journalApp.waveforms,
-                    notice = notice.collectAsStateWithLifecycle().value,
-                    onRecord = {
-                        pendingStart = true
-                        startWhenVisible()
-                    },
-                    onStop = { id ->
-                        playback.stop()
-                        startService(RecordingService.stopIntent(this, id))
-                    },
-                    onPause = { id, resume ->
-                        playback.stop()
-                        startService(RecordingService.pauseIntent(this, id, resume))
-                    },
-                    onPreview = { id -> playback.toggle("preview:$id", history.audioFile(id)) },
-                    onPreviewSeek = { id, position ->
-                        val previewId = "preview:$id"
-                        if (playback.status.value?.id == previewId) playback.seek(position)
-                        else playback.open(previewId, history.audioFile(id), positionMillis = position)
-                    },
-                    onDiscardRecording = { id ->
-                        playback.stop()
-                        startService(RecordingService.cancelIntent(this, id))
-                    },
-                    onPlay = { id ->
-                        notice.value = null
-                        playback.resetOptions()
-                        playback.toggle(id, history.audioFile(id))
-                    },
-                    onUndo = { saved ->
-                        if (playback.status.value?.id == saved.id) playback.stop()
-                        runHistoryAction("Couldn’t move this voice log to Trash.") {
-                            VoiceUndo.consume(this, saved.id, VoiceUndo.deadline(saved))
-                        }
-                    },
-                    onRestore = { id ->
-                        runHistoryAction("Couldn’t restore this voice log.") {
-                            history.restore(id, System.currentTimeMillis())
-                        }
-                    },
-                    onSettings = { openAppSettings() },
-                    onBackup = { showBackup = true },
-                    onAppearance = { showAppearance = true },
-                    onHistorySettings = { showHistorySettings = true },
-                    extras = if (showStarters) ({ CaptureTools(onNote = { seed -> openNote(seed = seed) }) }) else null,
-                )
+                journalUi.SaveableStateProvider("journal") {
+                    VoiceScreen(
+                        status = status,
+                        saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
+                        history = history,
+                        editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
+                        savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
+                        journalUndo = journalUndo.collectAsStateWithLifecycle().value,
+                        onNewNote = { seed -> openNote(seed = seed) },
+                        onEditNote = { id -> openNote(existingId = id) },
+                        onNoteChange = ::changeNote,
+                        onFinishNote = ::finishNote,
+                        loadHistory = ::loadNoteHistory,
+                        onMoveToTrash = ::deleteLogs,
+                        onDeletePermanently = { ids ->
+                            if (playback.status.value?.id in ids) playback.stop()
+                            runHistoryAction("Couldn’t permanently delete the selected logs.") { history.deletePermanently(ids) }
+                        },
+                        onOpenVoice = { log ->
+                            notice.value = null
+                            detailId = log.id
+                        },
+                        onJournalUndo = ::undoJournalAction,
+                        playback = playback,
+                        waveformFile = history::audioFile,
+                        waveforms = journalApp.waveforms,
+                        notice = notice.collectAsStateWithLifecycle().value,
+                        onRecord = {
+                            pendingStart = true
+                            startWhenVisible()
+                        },
+                        onStop = { id ->
+                            playback.stop()
+                            startService(RecordingService.stopIntent(this, id))
+                        },
+                        onPause = { id, resume ->
+                            playback.stop()
+                            startService(RecordingService.pauseIntent(this, id, resume))
+                        },
+                        onPreview = { id -> playback.toggle("preview:$id", history.audioFile(id)) },
+                        onPreviewSeek = { id, position ->
+                            val previewId = "preview:$id"
+                            if (playback.status.value?.id == previewId) playback.seek(position)
+                            else playback.open(previewId, history.audioFile(id), positionMillis = position)
+                        },
+                        onDiscardRecording = { id ->
+                            playback.stop()
+                            startService(RecordingService.cancelIntent(this, id))
+                        },
+                        onPlay = { id ->
+                            notice.value = null
+                            playback.resetOptions()
+                            playback.toggle(id, history.audioFile(id))
+                        },
+                        onUndo = { saved ->
+                            if (playback.status.value?.id == saved.id) playback.stop()
+                            runHistoryAction("Couldn’t move this voice log to Trash.") {
+                                VoiceUndo.consume(this, saved.id, VoiceUndo.deadline(saved))
+                            }
+                        },
+                        onRestore = { id ->
+                            runHistoryAction("Couldn’t restore this voice log.") {
+                                history.restore(id, System.currentTimeMillis())
+                            }
+                        },
+                        onSettings = { openAppSettings() },
+                        onBackup = { showBackup = true },
+                        onAppearance = { showAppearance = true },
+                        onHistorySettings = { showHistorySettings = true },
+                        extras = if (showStarters) ({ CaptureTools(onNote = { seed -> openNote(seed = seed) }) }) else null,
+                    )
+                }
             }
         }
     }

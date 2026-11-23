@@ -3,6 +3,7 @@ package io.github.twocoolchampion.activitylogger
 import android.content.ContextWrapper
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -194,14 +195,16 @@ class BackupEngineTest {
     }
 
     @Test fun invalidEditChainNeverActivatesEvenWithMatchingObjectChecksum() {
-        val (engine, _, logs) = fixture()
-        val invalid = logs.map { log ->
-            if (log.text == null) log else log.copy(changes = listOf(
-                NoteChange(1, 1, 300, "delete", 0, "missing", "", 3_000L),
-            ))
-        }
-        // Simulates a writer with valid file references and a logically inconsistent edit chain.
-        engine.backUp(invalid, 1_000)
+        val (engine, drive, logs) = fixture()
+        val committed = engine.backUp(logs, 1_000)
+        // Simulate a structurally valid archive whose checksummed edit refers to nonexistent text.
+        val manifest = JSONObject(drive.bodies.getValue(committed.generationId).decodeToString())
+        val chunk = manifest.getJSONArray("entries").getJSONObject(0).getJSONArray("edit_chunks").getJSONObject(0)
+        val corrupt = JSONObject(drive.bodies.getValue(chunk.getString("drive_id")).decodeToString())
+            .put("offset_utf16", 3).toString().toByteArray()
+        val newObject = drive.replaceBody(chunk.getString("drive_id"), corrupt)
+        chunk.put("sha256", newObject.sha256).put("byte_count", newObject.size)
+        drive.replaceBody(committed.generationId, manifest.toString().toByteArray())
         var activated = false
         assertThrows(IllegalArgumentException::class.java) {
             engine.restore(engine.generations().single()) { _, _ -> activated = true }
@@ -264,6 +267,15 @@ class BackupEngineTest {
         override fun folder(create: Boolean) = selectedFolder
 
         override fun backupLocations(): Map<String, String> = mapOf("folder" to "First folder", "new-folder" to "Second folder")
+
+        fun replaceBody(id: String, bytes: ByteArray): RemoteBackupFile {
+            val index = files.indexOfFirst { it.id == id }
+            val prior = files[index]
+            val checksum = sha256(bytes.inputStream())
+            bodies[id] = bytes
+            return prior.copy(size = bytes.size.toLong(), sha256 = checksum,
+                properties = prior.properties + ("sha256" to checksum)).also { files[index] = it }
+        }
 
         fun trash(id: String) {
             val index = files.indexOfFirst { it.id == id }

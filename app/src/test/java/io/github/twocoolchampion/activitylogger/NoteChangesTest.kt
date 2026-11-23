@@ -1,6 +1,7 @@
 package io.github.twocoolchampion.activitylogger
 
 import android.database.sqlite.SQLiteDatabase
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -80,6 +81,39 @@ class NoteChangesTest {
         assertEquals(1300L, history.getNote(editor.id)!!.updatedAtMillis)
         assertFalse(history.getNote(editor.id)!!.draft)
         assertEquals(listOf("👑"), history.backupEntries().map { it.text })
+    }
+
+    @Test
+    fun `queued captures retain input times including exact interval boundary and backwards clock`() = runBlocking {
+        val queue = NoteAutosave(history)
+        val editor = NoteEditor.new()
+        queue.submit(editor.copy(text = "a", editedAtMillis = 100))
+        queue.submit(editor.copy(text = "ab", editedAtMillis = 3100))
+        val latest = editor.copy(text = "abc", editedAtMillis = 50)
+        queue.submit(latest)
+        queue.submit(latest, done = true).await()
+
+        val changes = history.noteChanges(editor.id)
+        assertEquals(listOf(100L, 3100L, 50L), changes.map { it.atMillis })
+        assertEquals(listOf(1, 2, 3), changes.map { it.groupId })
+        assertEquals(50L, history.getNote(editor.id)!!.updatedAtMillis)
+    }
+
+    @Test
+    fun `a keyboard updating its composing word records the changed letters in one insertion burst`() {
+        val editor = NoteEditor.new().copy(text = "hel world")
+        history.saveNote(editor, false, 10)
+        // The composing range includes "hel", even though only one letter was added.
+        history.saveNote(editor.copy(text = "hell world", editOffset = 0, editRemovedCount = 3), false, 20)
+        history.saveNote(editor.copy(text = "hello world", editOffset = 0, editRemovedCount = 4), false, 30)
+        // The IME replaces a range including unchanged text on either side.
+        history.saveNote(editor.copy(text = "hallo world", editOffset = 0, editRemovedCount = 5), false, 40)
+        val changes = history.noteChanges(editor.id)
+        assertEquals(listOf("insert", "insert", "insert", "replace"), changes.map { it.kind })
+        assertEquals(listOf(1, 1, 1, 4), changes.map { it.groupId })
+        assertEquals(listOf(0, 3, 4, 1), changes.map { it.offset })
+        assertEquals(listOf("hel world", "l", "o", "a"), changes.map { it.inserted })
+        assertEquals("e", changes.last().removed)
     }
 
     @Test

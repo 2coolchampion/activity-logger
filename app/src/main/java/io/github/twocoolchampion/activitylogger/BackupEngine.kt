@@ -62,7 +62,8 @@ internal class BackupEngine(
                 if (log.text == null) {
                     BackupArchiveEntry(log, "voice", storeObject(audioFile(log.id), "m4a", "audio/mp4"))
                 } else {
-                    require(log.changes.isNotEmpty()) { "A saved note is missing its history." }
+                    verifyBackupHistory(log)
+                    NoteFormatting.validate(log.formatJson, log.text)
                     val text = log.text.takeIf { it.isNotEmpty() }?.let {
                         temporary.writeText(it)
                         storeObject(temporary, "txt", "text/plain")
@@ -164,7 +165,7 @@ internal class BackupEngine(
                         entry.log.copy(text = text)
                     } else {
                         val formatting = entry.formatting?.let {
-                            require(it.size <= BackupArchive.MAX_MANIFEST_BYTES) { "A note's formatting exceeds the supported size." }
+                            require(it.size <= MAX_NOTE_UTF8_BYTES) { "A note's formatting exceeds the supported size." }
                             downloadVerified(locatePayload(folder, it, "styles.json"), temporary)
                             temporary.readUtf8()
                         }.orEmpty()

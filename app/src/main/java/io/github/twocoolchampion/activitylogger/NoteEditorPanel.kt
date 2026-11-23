@@ -1,6 +1,5 @@
 package io.github.twocoolchampion.activitylogger
 
-import android.content.Context
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,7 +14,6 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontStyle
@@ -131,7 +129,7 @@ internal fun NoteEditorPanel(
             },
             update = {
                 it.isEnabled = !saving
-                it.setTextColor(foreground)
+                if (it.currentTextColor != foreground) it.setTextColor(foreground)
                 it.bindDocument(editor.text, editor.formatJson)
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
