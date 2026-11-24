@@ -12,7 +12,7 @@ The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the
 
 Home opens on **Today**. Use **Last 2 days** for today and yesterday, or **Show all** for the entire journal. Search covers all dates. The pencil starts a fresh note. Tap an existing row to continue writing. Swipe from the left edge to open the menu.
 
-Use the clock in the editor to inspect a note’s history. Each keyboard edit keeps its input time. A pause of three seconds or a switch between adding, removing and replacing text starts a new group. Tap a group to see individual changes. Formatting stays with the note and leaves its last content-edit time intact. Use **Note history** in the menu to change the pause interval or read the database changelog.
+Use the clock in the editor to inspect a note’s history. Each keyboard edit keeps its input time. A pause of three seconds or a switch between adding, removing and replacing text starts a new group. Tap a group to see individual changes or tap **Replay** to play and scrub through the note. Replay shows the actual edit timestamps and shortens long pauses. Formatting stays with the note and leaves its last content-edit time intact. Use **Note history** in the menu to change the pause interval or read the database changelog.
 
 ## Playback and Trash
 
@@ -29,6 +29,8 @@ The [database changelog](app/src/main/assets/database-changelog.md) records how 
 Each successful backup generation has a manifest, the extra `generation-*.json` file in Drive. It describes the complete journal at that point and refers to note and recording files by Drive ID, size and SHA-256. Unchanged files can be shared across generations. Repeated backups of the same verified state reuse its generation. Changes create a new generation, and earlier generations remain available.
 
 Use **Menu → Backup and restore** to switch accounts, choose an accessible Drive folder, create a folder, or return to the default. The app uses Google's per-file Drive permission. Its folder list shows locations Google has made available to the app. Switching a destination copies future backups of the local journal to the new destination and retains earlier backups in their original location. Restore lists generations from the currently linked account and asks you to select one. An import is activated only after verification, into an empty journal.
+
+Automatic backups use an unmetered connection. **Back up now** offers a one-time choice on a metered connection. **Copy backup diagnostics** includes network status, scheduler state and recent backup outcomes.
 
 If a file is deleted or edited in Drive, **Back up now** can repair the latest backup while you still have the local log. Restore can use an identical verified replacement in the same folder. If the content is unavailable, choose another generation or recover that file from Drive Trash. Drive edits never delete logs on the phone.
 

@@ -2,6 +2,8 @@ package io.github.twocoolchampion.activitylogger
 
 import android.accounts.AccountManager
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +53,8 @@ internal fun BackupScreen(onBack: () -> Unit) {
     val state = remember(context) { DriveBackupState(context.applicationContext) }
     val repository = remember(context) { VoiceHistory.get(context) }
     var status by remember(context) { mutableStateOf(state.snapshot(null)) }
+    var connection by remember(context) { mutableStateOf(BackupConnection.current(context)) }
+    var confirmMetered by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf(false) }
@@ -62,6 +66,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
 
     LaunchedEffect(context) {
         while (true) {
+            connection = BackupConnection.current(context)
             status = withContext(Dispatchers.IO) {
                 state.journalStatus(repository)
             }
@@ -88,6 +93,10 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 working = false
             }
         }
+    }
+
+    fun startBackup(allowMetered: Boolean) {
+        runOnIo { DriveBackup.requestSoon(context, forceVerify = true, allowMetered = allowMetered) }
     }
 
     fun authorizationComplete(result: AuthorizationResult) {
@@ -170,13 +179,26 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 if (status.status.isNotBlank()) Text(status.status)
 
                 Button(enabled = !working, onClick = {
-                    val online = DriveBackup.isUnmetered(context)
-                    state.updateStatus(if (online) "Backup queued." else "Waiting for an unmetered connection.")
-                    status = state.snapshot(null)
-                    DriveBackup.requestSoon(context, forceVerify = true)
+                    connection = BackupConnection.current(context)
+                    if (connection.canUpload(allowMetered = true) && !connection.unmetered) confirmMetered = true
+                    else startBackup(allowMetered = false)
                 }) { Text("Back up now") }
 
-                Text("Automatic and manual backups wait for an unmetered connection.")
+                Text(connection.description)
+                Text("Automatic backups use an unmetered connection.")
+                TextButton(enabled = !working, onClick = {
+                    val pending = status.pendingCount
+                    runOnIo {
+                        val report = BackupDiagnostics(context).report(
+                            state, BackupConnection.current(context), DriveBackup.workSummary(context), pending,
+                        )
+                        scope.launch {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("Activity Logger backup diagnostics", report))
+                            message = "Backup diagnostics copied."
+                        }
+                    }
+                }) { Text("Copy backup diagnostics") }
                 OutlinedButton(enabled = !working, onClick = {
                     runOnIo {
                         val available = DriveBackup.engine(context, state).generations()
@@ -214,6 +236,19 @@ internal fun BackupScreen(onBack: () -> Unit) {
         }
     }
 
+    if (confirmMetered) {
+        AlertDialog(
+            onDismissRequest = { confirmMetered = false },
+            title = { Text("Back up on a metered connection?") },
+            text = { Text("This backup may use mobile data, including for voice recordings.") },
+            confirmButton = {
+                TextButton(onClick = { confirmMetered = false; startBackup(allowMetered = true) }) { Text("Use this connection") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmMetered = false; startBackup(allowMetered = false) }) { Text("Wait for Wi-Fi") }
+            },
+        )
+    }
     if (switchAccount) {
         AlertDialog(
             onDismissRequest = { switchAccount = false },

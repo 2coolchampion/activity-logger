@@ -65,3 +65,16 @@ internal data class TextDelta(val offset: Int, val removed: String, val inserted
             this[index - 1].isHighSurrogate() && this[index].isLowSurrogate()
     }
 }
+
+internal fun NoteChange.applyTo(content: StringBuilder, reverse: Boolean = false) {
+    val expected = if (reverse) inserted else removed
+    val replacement = if (reverse) removed else inserted
+    require(offset in 0..content.length && expected.length <= content.length - offset &&
+        content.isBoundary(offset) && content.isBoundary(offset + expected.length) &&
+        expected.indices.all { expected[it] == content[offset + it] }
+    ) { "A note edit does not match the text it changes." }
+    content.replace(offset, offset + expected.length, replacement)
+}
+
+private fun StringBuilder.isBoundary(offset: Int): Boolean =
+    offset == 0 || offset == length || !(this[offset - 1].isHighSurrogate() && this[offset].isLowSurrogate())

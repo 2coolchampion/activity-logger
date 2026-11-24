@@ -144,6 +144,10 @@ private fun HistoryDialog(editor: NoteEditor, loadHistory: suspend (String) -> L
     var failed by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     var expanded by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showReplay by rememberSaveable { mutableStateOf(false) }
+    fun back() {
+        if (showReplay) showReplay = false else onBack()
+    }
     LaunchedEffect(editor.id, attempt) {
         failed = false
         try {
@@ -158,12 +162,16 @@ private fun HistoryDialog(editor: NoteEditor, loadHistory: suspend (String) -> L
     val date = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withZone(zone) }
     val time = remember { DateTimeFormatter.ofLocalizedTime(FormatStyle.MEDIUM).withZone(zone) }
     val groups = remember(changes) { changes.orEmpty().groupBy { it.groupId }.values.toList().asReversed() }
-    Dialog(onDismissRequest = onBack, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = ::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    JournalBackButton(onClick = onBack)
-                    Text("Note history", style = MaterialTheme.typography.titleLarge)
+                    JournalBackButton(onClick = ::back)
+                    Text(if (showReplay) "Replay note" else "Note history",
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    if (!showReplay && !changes.isNullOrEmpty()) {
+                        TextButton(onClick = { showReplay = true }) { Text("Replay") }
+                    }
                 }
                 Text("Started ${date.format(Instant.ofEpochMilli(editor.startedAtMillis))}",
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
@@ -171,6 +179,7 @@ private fun HistoryDialog(editor: NoteEditor, loadHistory: suspend (String) -> L
                     failed -> TextButton(onClick = { attempt++ }) { Text("Couldn’t load history. Retry") }
                     changes == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     groups.isEmpty() -> Text("No content changes yet.", Modifier.padding(16.dp))
+                    showReplay -> NoteReplayPanel(checkNotNull(changes), date)
                     else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                         groups.forEach { group ->
                             val first = group.first()

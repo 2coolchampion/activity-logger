@@ -79,12 +79,7 @@ internal fun verifyBackupHistory(log: BackupLog) {
             "replace" -> change.inserted.isNotEmpty() && change.removed.isNotEmpty() && change.removed != change.inserted
             else -> false
         } && (change.kind == "baseline" || (change.gapMillis ?: 0) > 0)) { "A note contains an invalid edit." }
-        require(change.offset in 0..content.length &&
-            change.removed.length <= content.length - change.offset &&
-            content.isBoundary(change.offset) && content.isBoundary(change.offset + change.removed.length) &&
-            change.removed.indices.all { change.removed[it] == content[change.offset + it] }
-        ) { "A note edit does not match the text it changes." }
-        content.replace(change.offset, change.offset + change.removed.length, change.inserted)
+        change.applyTo(content)
         require(content.length <= MAX_NOTE_UTF8_BYTES) { "A note history exceeds the supported note size." }
         previousGroup = change.groupId
         previousKind = change.kind
@@ -93,6 +88,3 @@ internal fun verifyBackupHistory(log: BackupLog) {
         "A note's history does not match its saved text or timestamp."
     }
 }
-
-private fun StringBuilder.isBoundary(offset: Int): Boolean =
-    offset == 0 || offset == length || !(this[offset - 1].isHighSurrogate() && this[offset].isLowSurrogate())
