@@ -9,6 +9,14 @@ Activity Logger is an Android app for quickly capturing personal observations as
 
 ---
 
+## Database and backup changes
+
+Update the in-app database changelog at `app/src/main/assets/database-changelog.md` in the same change as any change to the database schema, persisted field meanings, migration, or backup format. Add a dated entry with database and backup format versions, changed fields and units, migration and restore behavior, and any limits on comparing old records with new ones. The app displays this file directly under **Note history → Database changelog**.
+
+Test upgrades and restores on fixtures or copies. Preserve existing journals and prior backup generations, and verify that the app can still read them.
+
+---
+
 ## Agent Skills & Workflows
 
 This repository includes a suite of specialized engineering and productivity skills stored under `.agents/skills/`.
