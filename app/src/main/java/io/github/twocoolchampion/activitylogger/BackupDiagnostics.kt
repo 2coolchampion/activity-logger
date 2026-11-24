@@ -76,6 +76,7 @@ internal enum class BackupEvent(val label: String) {
     WAITING("Waiting for network"),
     STARTED("Started"),
     NO_CHANGES("No changes"),
+    PAUSED("Paused by scheduler"),
     VERIFIED("Verified"),
     FAILED("Failed"),
 }

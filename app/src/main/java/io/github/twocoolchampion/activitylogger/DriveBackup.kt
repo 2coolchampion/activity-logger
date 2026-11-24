@@ -9,6 +9,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
 import androidx.work.PeriodicWorkRequest
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
@@ -20,6 +21,7 @@ import com.google.android.gms.tasks.Tasks
 import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -33,8 +35,7 @@ internal object DriveBackup {
     private const val MANUAL_METERED = "activity-logger-backup-now-metered"
     internal const val VERIFY = "verify"
     internal const val METERED = "metered-allowed"
-    internal const val METERED_ACCOUNT = "metered-account"
-    internal const val METERED_FOLDER = "metered-folder"
+    internal const val DESTINATION_REVISION = "destination-revision"
 
     internal val lock = Any()
     private val unmetered = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()
@@ -65,19 +66,28 @@ internal object DriveBackup {
     ) {
         require(!allowMetered || forceVerify)
         val state = DriveBackupState(context)
-        val account = state.accountId ?: return
+        if (state.accountId == null) return
+        val destinationRevision = state.destinationRevision
         val input = Data.Builder().putBoolean(VERIFY, forceVerify)
         if (allowMetered) {
-            input.putBoolean(METERED, true).putString(METERED_ACCOUNT, account).putString(METERED_FOLDER, state.folderId)
+            input.putBoolean(METERED, true).putString(DESTINATION_REVISION, destinationRevision)
         }
         val name = when {
-            allowMetered -> MANUAL_METERED
+            allowMetered -> "$MANUAL_METERED-$destinationRevision"
             forceVerify -> MANUAL
             else -> IMMEDIATE
         }
         val network = if (allowMetered) Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             else unmetered
+        val work = WorkManager.getInstance(context)
+        var policy = ExistingWorkPolicy.KEEP
         if (forceVerify) {
+            val scheduled = work.getWorkInfosForUniqueWork(name).get(5, TimeUnit.SECONDS)
+            if (scheduled.any { it.state == WorkInfo.State.RUNNING }) return
+            if (scheduled.any { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount > 0 }) {
+                // A manual tap can retry a backed-off request after the connection recovers.
+                policy = ExistingWorkPolicy.REPLACE
+            }
             val connection = BackupConnection.current(context)
             val message = when {
                 connection.canUpload(allowMetered) -> "Backup queued."
@@ -87,11 +97,12 @@ internal object DriveBackup {
             state.updateStatus(message)
             BackupDiagnostics(context).record(BackupEvent.QUEUED, "manual allowMetered=$allowMetered $connection")
         }
-        WorkManager.getInstance(context).enqueueUniqueWork(
-            name, ExistingWorkPolicy.KEEP,
+        work.enqueueUniqueWork(
+            name, policy,
             OneTimeWorkRequest.Builder(DriveBackupWorker::class.java)
                 .setConstraints(network)
                 .setInputData(input.build())
+                .apply { if (allowMetered) addTag(MANUAL_METERED) }
                 .build(),
         ).result.get(5, TimeUnit.SECONDS)
     }
@@ -102,7 +113,7 @@ internal object DriveBackup {
             cancelUniqueWork(PERIODIC)
             cancelUniqueWork(IMMEDIATE)
             cancelUniqueWork(MANUAL)
-            cancelUniqueWork(MANUAL_METERED)
+            cancelAllWorkByTag(MANUAL_METERED)
         }
     }
 
@@ -111,7 +122,8 @@ internal object DriveBackup {
         val work = WorkManager.getInstance(context)
         return listOf(MANUAL to "Manual", MANUAL_METERED to "Manual on metered", IMMEDIATE to "Automatic queued",
             PERIODIC to "Automatic periodic").joinToString("\n") { (name, title) ->
-            val infos = runCatching { work.getWorkInfosForUniqueWork(name).get(2, TimeUnit.SECONDS) }.getOrNull()
+            val request = if (name == MANUAL_METERED) work.getWorkInfosByTag(name) else work.getWorkInfosForUniqueWork(name)
+            val infos = runCatching { request.get(2, TimeUnit.SECONDS) }.getOrNull()
             val states = infos?.let { all ->
                 val active = all.filterNot { it.state.isFinished }
                 (active.ifEmpty { all.takeLast(4) }).joinToString { "${it.state} (attempts ${it.runAttemptCount})" }
@@ -185,12 +197,13 @@ internal class DriveBackupState(context: Context) {
     val accountId: String? get() = prefs.getString("accountId", null)
     val folderId: String? get() = prefs.getString("folderId", null)
     val email: String? get() = prefs.getString("email", null)
+    val destinationRevision: String get() = prefs.getString("destinationRevision", "existing").orEmpty()
     val status: String get() = prefs.getString("status", "").orEmpty()
     val lastBackupMillis: Long get() = prefs.getLong("lastMillis", 0)
 
     fun connect(account: DriveAccount) {
         val editor = prefs.edit()
-        if (accountId != account.id) editor.clear()
+        if (accountId != account.id) editor.clear().putString("destinationRevision", UUID.randomUUID().toString())
         editor.putString("accountName", account.name).putString("accountId", account.id)
             .putString("email", account.email).putString("status", "Connected to Google Drive.").apply()
     }
@@ -202,6 +215,7 @@ internal class DriveBackupState(context: Context) {
     fun setDestination(folder: RemoteBackupFile?) {
         if (folderId == folder?.id) return
         check(prefs.edit()
+            .putString("destinationRevision", UUID.randomUUID().toString())
             .putString("folderId", folder?.id)
             .putString("folderName", folder?.name)
             .remove("lastMillis").remove("lastGeneration").remove("fingerprints")
@@ -286,9 +300,10 @@ class DriveBackupWorker(context: Context, parameters: WorkerParameters) : Worker
         val state = DriveBackupState(applicationContext)
         val linked = state.accountId ?: return Result.success()
         val allowMetered = inputData.getBoolean(DriveBackup.METERED, false)
-        if (allowMetered && (inputData.getString(DriveBackup.METERED_ACCOUNT) != linked ||
-                inputData.getString(DriveBackup.METERED_FOLDER) != state.folderId)
-        ) return Result.success()
+        val destinationRevision = state.destinationRevision
+        if (allowMetered && inputData.getString(DriveBackup.DESTINATION_REVISION) != destinationRevision) {
+            return Result.success()
+        }
         val connection = BackupConnection.current(applicationContext)
         val diagnostics = BackupDiagnostics(applicationContext)
         val source = if (inputData.getBoolean(DriveBackup.VERIFY, false)) "manual" else "automatic"
@@ -329,6 +344,13 @@ class DriveBackupWorker(context: Context, parameters: WorkerParameters) : Worker
             }
             Result.success()
         } catch (error: Exception) {
+            if (isStopped) {
+                if (state.accountId == linked && state.destinationRevision == destinationRevision) {
+                    state.updateStatus("Backup paused. Waiting to retry.")
+                }
+                diagnostics.record(BackupEvent.PAUSED, "$attempt stage=$stage")
+                return Result.retry()
+            }
             if (state.accountId == linked) state.updateStatus(DriveBackup.errorMessage(error))
             diagnostics.record(BackupEvent.FAILED, "$attempt stage=$stage error=${backupErrorCode(error)}")
             when (error) {

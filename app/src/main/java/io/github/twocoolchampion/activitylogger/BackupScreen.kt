@@ -180,7 +180,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
 
                 Button(enabled = !working, onClick = {
                     connection = BackupConnection.current(context)
-                    if (connection.canUpload(allowMetered = true) && !connection.unmetered) confirmMetered = true
+                    if (connection.internet && !connection.unmetered) confirmMetered = true
                     else startBackup(allowMetered = false)
                 }) { Text("Back up now") }
 

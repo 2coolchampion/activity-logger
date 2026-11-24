@@ -29,10 +29,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 
 @Composable
-internal fun NoteReplayPanel(changes: List<NoteChange>, date: DateTimeFormatter) {
+internal fun NoteReplayPanel(changes: List<NoteChange>, zone: ZoneId) {
+    val date = remember(zone) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(zone) }
+    val time = remember(zone) { DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(zone) }
     val replay = remember(changes) { NoteReplay(changes) }
     var position by remember(replay) { mutableLongStateOf(0) }
     var frame by remember(replay) { mutableStateOf(runCatching { replay.seek(0) }.getOrNull()) }
@@ -72,7 +76,10 @@ internal fun NoteReplayPanel(changes: List<NoteChange>, date: DateTimeFormatter)
             },
             style = MaterialTheme.typography.titleSmall,
         )
-        if (change != null) Text(date.format(Instant.ofEpochMilli(change.atMillis)), style = MaterialTheme.typography.bodySmall)
+        if (change != null) {
+            val instant = Instant.ofEpochMilli(change.atMillis)
+            Text("${date.format(instant)} · ${time.format(instant)}", style = MaterialTheme.typography.bodySmall)
+        }
         if (replay.durationMillis > 0) {
             Slider(
                 value = position.toFloat(),
@@ -106,8 +113,8 @@ internal fun NoteReplayPanel(changes: List<NoteChange>, date: DateTimeFormatter)
                 else {
                     val end = change.offset + change.inserted.length
                     append(shown.text, 0, change.offset)
-                    withStyle(removedStyle) { append(change.removed) }
-                    withStyle(addedStyle) { append(change.inserted) }
+                    withStyle(removedStyle) { append(visibleWhitespace(change.removed, removed = true)) }
+                    withStyle(addedStyle) { append(visibleWhitespace(change.inserted, removed = false)) }
                     append(shown.text, end, shown.text.length)
                 }
             }
@@ -126,5 +133,16 @@ internal fun NoteReplayPanel(changes: List<NoteChange>, date: DateTimeFormatter)
         }
         if (text.isEmpty()) Text("Empty note", Modifier.padding(vertical = 16.dp))
         else Text(text, Modifier.verticalScroll(scroll).padding(bottom = 16.dp), onTextLayout = { layout = it })
+    }
+}
+
+
+private fun visibleWhitespace(text: String, removed: Boolean): String = buildString {
+    for (character in text) when (character) {
+        '\n' -> append(if (removed) "↵" else "↵\n")
+        '\r' -> append("␍")
+        '\t' -> append(if (removed) "⇥" else "⇥\t")
+        ' ' -> append("·")
+        else -> append(character)
     }
 }

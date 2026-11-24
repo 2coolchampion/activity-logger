@@ -179,7 +179,7 @@ private fun HistoryDialog(editor: NoteEditor, loadHistory: suspend (String) -> L
                     failed -> TextButton(onClick = { attempt++ }) { Text("Couldn’t load history. Retry") }
                     changes == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
                     groups.isEmpty() -> Text("No content changes yet.", Modifier.padding(16.dp))
-                    showReplay -> NoteReplayPanel(checkNotNull(changes), date)
+                    showReplay -> NoteReplayPanel(checkNotNull(changes), zone)
                     else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
                         groups.forEach { group ->
                             val first = group.first()

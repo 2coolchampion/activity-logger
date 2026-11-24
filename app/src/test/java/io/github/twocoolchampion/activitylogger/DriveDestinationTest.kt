@@ -2,6 +2,7 @@ package io.github.twocoolchampion.activitylogger
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -36,6 +37,24 @@ class DriveDestinationTest {
         assertNull(state.folderId)
         assertEquals(0L, state.lastBackupMillis)
         assertEquals(1, state.countChanged(mapOf("note" to "hash")))
+    }
+
+    @Test fun meteredConsentExpiresWhenChangingAwayAndBackToADestination() {
+        val state = DriveBackupState(RuntimeEnvironment.getApplication())
+        val account = DriveAccount("one", "First", "first@example.com")
+        state.connect(account)
+        val consentRevision = state.destinationRevision
+        state.connect(account)
+        assertEquals(consentRevision, state.destinationRevision)
+
+        state.setDestination(RemoteBackupFile("second", "Second"))
+        state.setDestination(null)
+        assertNotEquals(consentRevision, state.destinationRevision)
+        val nextRevision = state.destinationRevision
+
+        state.disconnect()
+        state.connect(account)
+        assertNotEquals(nextRevision, state.destinationRevision)
     }
 
     @Test fun recognizesFolderLinksAndDoesNotAcceptOtherHosts() {
