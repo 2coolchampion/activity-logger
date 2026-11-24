@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
@@ -42,7 +43,10 @@ import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -56,13 +60,21 @@ internal fun BackupScreen(onBack: () -> Unit) {
     var connection by remember(context) { mutableStateOf(BackupConnection.current(context)) }
     var confirmMetered by remember { mutableStateOf(false) }
     var working by remember { mutableStateOf(false) }
+    var workingMessage by remember { mutableStateOf("Working…") }
     var message by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf(false) }
     var generations by remember { mutableStateOf<List<BackupGeneration>?>(null) }
     var selection by remember { mutableStateOf<BackupGeneration?>(null) }
+    var restoreBlockers by remember { mutableStateOf<RestoreEligibility?>(null) }
+    var failedRemoval by remember { mutableStateOf<FailedRestoreRecording?>(null) }
     var switchAccount by remember { mutableStateOf(false) }
     var folders by remember { mutableStateOf<List<RemoteBackupFile>?>(null) }
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
+    val screenScroll = rememberScrollState()
+
+    LaunchedEffect(working, workingMessage) {
+        if (working && workingMessage != "Working…") screenScroll.scrollTo(0)
+    }
 
     LaunchedEffect(context) {
         while (true) {
@@ -74,8 +86,9 @@ internal fun BackupScreen(onBack: () -> Unit) {
         }
     }
 
-    fun runOnIo(action: () -> Unit) {
+    fun runOnIo(progress: String = "Working…", action: suspend () -> Unit) {
         scope.launch {
+            workingMessage = progress
             working = true
             message = null
             error = false
@@ -86,11 +99,14 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (blocked: RestoreBlockedException) {
+                restoreBlockers = blocked.eligibility
             } catch (failure: Exception) {
                 error = true
                 message = DriveBackup.errorMessage(failure)
             } finally {
                 working = false
+                workingMessage = "Working…"
             }
         }
     }
@@ -150,12 +166,16 @@ internal fun BackupScreen(onBack: () -> Unit) {
 
     Scaffold { insets ->
         Column(
-            modifier = Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(20.dp),
+            modifier = Modifier.fillMaxSize().padding(insets).verticalScroll(screenScroll).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 JournalBackButton(enabled = !working, onClick = onBack)
                 Text("Backup and restore", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+            }
+            if (working) {
+                Text(workingMessage)
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
             val account = status.accountName
@@ -215,7 +235,12 @@ internal fun BackupScreen(onBack: () -> Unit) {
                         OutlinedButton(
                             modifier = Modifier.fillMaxWidth(),
                             enabled = !working,
-                            onClick = { selection = generation },
+                            onClick = {
+                                runOnIo {
+                                    repository.restoreEligibility().requireEmpty()
+                                    scope.launch { selection = generation }
+                                }
+                            },
                         ) { Text("${date.format(Date(generation.date))} · ${generation.count} logs" +
                             generation.folderName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()) }
                     }
@@ -230,7 +255,6 @@ internal fun BackupScreen(onBack: () -> Unit) {
                     message = null
                 }) { Text("Disconnect") }
             }
-            if (working) Text("Working…")
             message?.let { Text(it, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
             Text("Deleting a local log does not remove it from earlier Drive backups.")
         }
@@ -290,17 +314,24 @@ internal fun BackupScreen(onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     selection = null
-                    runOnIo {
-                        check(repository.backupEntries().isEmpty()) {
-                            "Restore requires an empty journal. Your local logs were kept."
-                        }
+                    runOnIo("Verifying and restoring backup…") {
+                        val operation = currentCoroutineContext()
                         val accountId = state.accountId
-                        DriveBackup.engine(context, state).restore(chosen) { logs, audio ->
-                            synchronized(DriveBackup.lock) {
-                                check(state.accountId == accountId) { "The linked Google Drive account changed." }
-                                repository.restoreBackup(logs, audio)
-                                state.updateStatus("Restore verified. Your local journal is ready.")
-                            }
+                        val destinationRevision = state.destinationRevision
+                        repository.restoreFrom(
+                            activateWith = { activate ->
+                                synchronized(DriveBackup.lock) {
+                                    operation.ensureActive()
+                                    check(state.accountId == accountId && state.destinationRevision == destinationRevision) {
+                                        "The linked Google Drive account or backup folder changed."
+                                    }
+                                    activate()
+                                    state.updateStatus("Restore verified. Your local journal is ready.")
+                                }
+                            },
+                        ) { stage ->
+                            operation.ensureActive()
+                            DriveBackup.engine(context, state) { operation.isActive }.restore(chosen, stage)
                         }
                         scope.launch { message = "Restored and verified ${chosen.count} logs." }
                     }
@@ -309,8 +340,62 @@ internal fun BackupScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { selection = null }) { Text("Cancel") } },
         )
     }
-}
 
+    if (failedRemoval == null) restoreBlockers?.let { blockers ->
+        AlertDialog(
+            onDismissRequest = { restoreBlockers = null },
+            title = { Text("Local journal blocks restore") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    blockers.reasons.forEach { Text(it) }
+                    blockers.failedRecordings.forEach { recording ->
+                        HorizontalDivider()
+                        Text(date.format(Date(recording.startedAtMillis)), style = MaterialTheme.typography.titleSmall)
+                        if (recording.hasRetainedData) {
+                            Text("Local audio or recording segments remain and may be recoverable.")
+                        } else {
+                            Text("This failed attempt left an empty entry.")
+                        }
+                        TextButton(onClick = { failedRemoval = recording }) {
+                            Text(if (recording.hasRetainedData) "Delete failed recording" else "Remove empty entry")
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { restoreBlockers = null }) { Text("Close") } },
+        )
+    }
+
+    failedRemoval?.let { recording ->
+        AlertDialog(
+            onDismissRequest = { failedRemoval = null },
+            title = { Text(if (recording.hasRetainedData) "Delete failed recording?" else "Remove empty entry?") },
+            text = {
+                val captured = date.format(Date(recording.startedAtMillis))
+                Text(if (recording.hasRetainedData) {
+                    "This permanently deletes the local audio and segments from the failed recording dated $captured."
+                } else {
+                    "This removes the empty entry for the failed recording dated $captured."
+                })
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    failedRemoval = null
+                    restoreBlockers = null
+                    runOnIo {
+                        repository.removeFailedRecording(recording)
+                        val remaining = repository.restoreEligibility()
+                        scope.launch {
+                            restoreBlockers = remaining.takeIf { it.reasons.isNotEmpty() }
+                            message = "Failed recording removed."
+                        }
+                    }
+                }) { Text(if (recording.hasRetainedData) "Delete recording" else "Remove entry") }
+            },
+            dismissButton = { TextButton(onClick = { failedRemoval = null }) { Text("Cancel") } },
+        )
+    }
+}
 
 @Composable
 private fun FolderPicker(

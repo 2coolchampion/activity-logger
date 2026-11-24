@@ -11,7 +11,7 @@ import java.nio.ByteBuffer
 
 /** Each pause closes a playable segment. The completed track contains only captured audio. */
 internal class RecordingSegments(private val output: File) {
-    private val directory = File(output.parentFile, "${output.name}.segments")
+    val directory = File(output.parentFile, "${output.name}.segments")
 
     fun next(): File {
         check(directory.isDirectory || directory.mkdirs()) { "Could not open recording storage." }
@@ -35,6 +35,13 @@ internal class RecordingSegments(private val output: File) {
         } finally {
             assembled.delete()
         }
+    }
+
+    fun hasRetainedData(): Boolean {
+        if (output.exists() && (!output.isFile || output.length() != 0L)) return true
+        if (!directory.exists()) return false
+        // Treat unreadable paths and unfamiliar file layouts as potentially recoverable.
+        return directory.listFiles()?.any { !it.isFile || it.length() != 0L } ?: true
     }
 
     fun cleanUp(): Boolean = directory.deleteRecursively()

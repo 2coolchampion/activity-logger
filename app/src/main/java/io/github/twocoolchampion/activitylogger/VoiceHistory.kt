@@ -13,7 +13,10 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
 import java.time.ZoneId
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 
 // Keep individual rows below Android's CursorWindow limit, including multibyte text.
@@ -50,6 +53,8 @@ internal data class TextLog(
 internal class VoiceHistory(private val context: Context, private val waveforms: VoiceWaveforms? = null) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
+    private val stagedRecordings = File(restoreStage, "recordings")
+    private var restoreInProgress = false
     private val database = VoiceDatabase(context)
     private var opened = false
     private val pendingRecovery = mutableSetOf<String>()
@@ -213,6 +218,76 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
     }
 
     @Synchronized
+    fun restoreEligibility(): RestoreEligibility {
+        open()
+        return restoreEligibility(database.readableDatabase)
+    }
+
+    private fun restoreEligibility(db: SQLiteDatabase): RestoreEligibility {
+        var active = 0
+        var trashed = 0
+        db.rawQuery(
+            "SELECT trashed_at IS NOT NULL, COUNT(*) FROM text_logs GROUP BY trashed_at IS NOT NULL",
+            null,
+        ).use { rows ->
+            while (rows.moveToNext()) {
+                if (rows.getInt(0) == 0) active = rows.getInt(1) else trashed = rows.getInt(1)
+            }
+        }
+
+        val failed = mutableListOf<FailedRestoreRecording>()
+        val unmatched = files.listFiles()?.toMutableSet()
+        var pending = 0
+        var cleanup = false
+        db.rawQuery("SELECT id, started_at, state, trashed_at FROM voice_logs", null).use { rows ->
+            while (rows.moveToNext()) {
+                val id = rows.getString(0)
+                val audio = audioFile(id)
+                val segments = RecordingSegments(audio)
+                unmatched?.remove(audio)
+                unmatched?.remove(segments.directory)
+                when (rows.getString(2)) {
+                    "saved", "interrupted" -> if (rows.isNull(3)) active++ else trashed++
+                    "pending" -> pending++
+                    "failed" -> failed.add(FailedRestoreRecording(id, rows.getLong(1), segments.hasRetainedData()))
+                    else -> cleanup = true
+                }
+            }
+        }
+        val unmatchedFiles = files.exists() && (unmatched == null || unmatched.isNotEmpty())
+        return RestoreEligibility(
+            activeLogs = active,
+            trashedLogs = trashed,
+            pendingRecordings = pending,
+            failedRecordings = failed.sortedByDescending { it.startedAtMillis },
+            incompleteCleanup = cleanup,
+            unrecognizedFiles = unmatchedFiles,
+        )
+    }
+
+    /** Called only after confirmation. A stale empty-row confirmation cannot authorize removing newly discovered audio. */
+    @Synchronized
+    fun removeFailedRecording(recording: FailedRestoreRecording) {
+        open()
+        require(SAFE_ID.matches(recording.id))
+        val audio = audioFile(recording.id)
+        check(recording.hasRetainedData || !RecordingSegments(audio).hasRetainedData()) {
+            "This failed recording has audio files. Review it again before deleting."
+        }
+        val db = database.writableDatabase
+        val marked = db.update(
+            "voice_logs", ContentValues().apply { put("state", "discarded") },
+            "id = ? AND started_at = ? AND state = 'failed'", arrayOf(recording.id, recording.startedAtMillis.toString()),
+        )
+        check(marked == 1) { "This failed recording changed. Review it again before removing it." }
+        cleanDiscarded(db)
+        refresh()
+        val remaining = db.rawQuery("SELECT 1 FROM voice_logs WHERE id = ?", arrayOf(recording.id))
+            .use { it.moveToFirst() }
+        check(!remaining) { "Some recording files could not be deleted. Restart Activity Logger and check again." }
+    }
+
+    @Synchronized
     fun latestDraft(): TextLog? {
         open()
         return queryNote("WHERE draft = 1 AND trashed_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT 1")
@@ -239,20 +314,24 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
     @Synchronized
     fun noteChanges(id: String): List<NoteChange> {
         open()
-        return database.readableDatabase.rawQuery(
+        return readNoteChanges(id) { it.toList() }
+    }
+
+    /** The change sequence is valid for the duration of [read]. */
+    private fun <T> readNoteChanges(id: String, read: (Sequence<NoteChange>) -> T): T =
+        database.readableDatabase.rawQuery(
             """SELECT sequence, group_id, at_ms, kind, offset, removed, inserted, gap_ms
                FROM note_changes WHERE note_id = ? ORDER BY sequence""",
             arrayOf(id),
         ).use { rows ->
-            buildList {
-                while (rows.moveToNext()) add(NoteChange(
+            read(generateSequence {
+                if (!rows.moveToNext()) null else NoteChange(
                     rows.getInt(0), rows.getInt(1), rows.getLong(2), rows.getString(3),
                     rows.getInt(4), rows.getString(5), rows.getString(6),
                     if (rows.isNull(7)) null else rows.getLong(7),
-                ))
-            }
+                )
+            })
         }
-    }
 
     @Synchronized
     fun saveNote(
@@ -336,92 +415,173 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
     }
 
     @Synchronized
-    fun backupEntries(): List<BackupLog> {
+    fun backupEntries(): List<BackupLog> =
+        journalSnapshot().filter { it.trashedAtMillis == null }.map { entry ->
+            val log = entry.toBackupLog()
+            if (entry is TextLog) log.copy(changes = noteChanges(entry.id)) else log
+        }
+
+    @Synchronized
+    fun backupFingerprints(fingerprint: (BackupLog, Sequence<NoteChange>) -> String): Map<String, String> {
         open()
-        return journalSnapshot().filter { it.trashedAtMillis == null }.map { entry ->
-            when (entry) {
-                is VoiceLog -> BackupLog(
-                    id = entry.id, startedAtMillis = entry.startedAtMillis, zoneId = entry.zoneId,
-                    durationMillis = entry.durationMillis, interrupted = entry.interrupted,
-                )
-                is TextLog -> BackupLog(
-                    id = entry.id, startedAtMillis = entry.startedAtMillis, zoneId = entry.zoneId,
-                    text = entry.text, updatedAtMillis = entry.updatedAtMillis,
-                    formatJson = entry.formatJson, changes = noteChanges(entry.id), draft = entry.draft,
-                )
+        return buildMap {
+            for (entry in voiceSnapshot()) {
+                if (entry.trashedAtMillis == null) put(entry.id, fingerprint(entry.toBackupLog(), emptySequence()))
             }
+            database.readableDatabase.rawQuery(
+                "SELECT $NOTE_COLUMNS FROM text_logs WHERE trashed_at IS NULL", null,
+            ).use { rows ->
+                while (rows.moveToNext()) {
+                    val entry = rows.toNote()
+                    put(entry.id, readNoteChanges(entry.id) { fingerprint(entry.toBackupLog(), it) })
+                }
+            }
+        }
+    }
+
+    private fun JournalEntry.toBackupLog(): BackupLog = when (this) {
+        is VoiceLog -> BackupLog(
+            id = id, startedAtMillis = startedAtMillis, zoneId = zoneId,
+            durationMillis = durationMillis, interrupted = interrupted,
+        )
+        is TextLog -> BackupLog(
+            id = id, startedAtMillis = startedAtMillis, zoneId = zoneId,
+            text = text, updatedAtMillis = updatedAtMillis, formatJson = formatJson, draft = draft,
+        )
+    }
+
+    /**
+     * Downloads run outside the journal monitor. [activateWith] runs the commit callback synchronously
+     * and can guard it with the caller's Drive lock. The Drive lock is acquired before the journal monitor.
+     */
+    fun restoreFrom(
+        activateWith: (() -> Unit) -> Unit = { it() },
+        prepare: (File) -> StagedJournal,
+    ) {
+        reserveRestoreStage()
+        try {
+            val journal = prepare(restoreStage)
+            syncStagedRecordings(journal)
+            activateWith { activateRestore(journal) }
+        } finally {
+            releaseRestoreStage()
         }
     }
 
     @Synchronized
-    fun restoreBackup(logs: List<BackupLog>, stagedAudio: File) {
+    private fun reserveRestoreStage() {
+        check(!restoreInProgress) { "A journal restore is already running." }
         open()
         val db = database.writableDatabase
-        check(!hasLocalRows(db) && (!files.exists() || files.list()?.isEmpty() == true)) {
-            "Restore requires an empty journal. Existing local files and logs were kept."
-        }
-        require(logs.all { SAFE_ID.matches(it.id) } && logs.distinctBy { it.id }.size == logs.size) {
-            "The backup has invalid or duplicate log identifiers."
-        }
-        if (logs.isEmpty()) return
+        recoverRestore(db)
+        restoreEligibility(db).requireEmpty()
+        check(stagedRecordings.mkdirs()) { "Could not stage the restore." }
+        restoreInProgress = true
+    }
 
-        val incoming = File(restoreStage, "recordings")
-        check(incoming.mkdirs()) { "Could not stage the restore." }
-        try {
-            for (entry in logs) {
-                if (entry.text == null) {
-                    require(entry.durationMillis != null && entry.durationMillis > 0) { "A recording has invalid metadata." }
-                    val source = File(stagedAudio, "${entry.id}.m4a")
-                    check(source.isFile && source.length() > 0) { "A recording is missing from the restore." }
-                    val destination = File(incoming, source.name)
-                    FileOutputStream(destination).use { output ->
-                        source.inputStream().use { input -> input.copyTo(output) }
-                        output.fd.sync()
-                    }
-                } else {
-                    require((entry.changes.isNotEmpty() || entry.text.isNotBlank()) && entry.durationMillis == null) { "A note has invalid metadata." }
-                    require(entry.formatJson.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "Note formatting exceeds the size limit." }
-                    require(entry.text.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "A note exceeds the size limit." }
-                }
+    private fun syncStagedRecordings(journal: StagedJournal) {
+        val ids = mutableSetOf<String>()
+        val expected = mutableSetOf<String>()
+        for (entry in journal.logs) {
+            val log = entry.metadata
+            require(SAFE_ID.matches(log.id) && ids.add(log.id)) {
+                "The backup has invalid or duplicate log identifiers."
             }
+            if (entry.note == null) {
+                require(log.durationMillis != null && log.durationMillis > 0) { "A recording has invalid metadata." }
+                expected.add("${log.id}.m4a")
+            } else {
+                require(log.durationMillis == null) { "A note has invalid metadata." }
+            }
+        }
+        val recordings = requireNotNull(stagedRecordings.listFiles()) { "The staged recordings are unavailable." }
+        check(recordings.size == expected.size && recordings.all {
+            it.name in expected && it.isFile && it.length() > 0
+        }) { "The staged recordings do not match the backup." }
+        for (file in recordings) {
+            RandomAccessFile(file, "rw").use { it.fd.sync() }
+        }
+    }
 
+    private fun markRestorePromotion() {
+        // The matching marker moves with the audio directory. Either file alone is ambiguous.
+        val identifier = UUID.randomUUID().toString().toByteArray()
+        for (parent in listOf(restoreStage, stagedRecordings)) {
+            FileOutputStream(File(parent, RESTORE_PROMOTION_MARKER)).use { output ->
+                output.write(identifier)
+                output.fd.sync()
+            }
+            syncRestoreDirectory(parent)
+        }
+        syncRestoreDirectory(context.filesDir)
+    }
+
+    @Synchronized
+    private fun activateRestore(journal: StagedJournal) {
+        val db = database.writableDatabase
+        try {
             db.beginTransaction()
             try {
-                check(!hasLocalRows(db)) { "Restore requires an empty journal." }
-                for (entry in logs) insertRestoredLog(db, entry)
+                restoreEligibility(db).requireEmpty()
+                if (journal.logs.isEmpty()) return
+                for (entry in journal.logs) insertRestoredLog(db, entry)
+                markRestorePromotion()
                 if (files.exists()) check(files.delete()) { "The recordings directory is in use." }
-                check(incoming.renameTo(files)) { "Could not activate the restored recordings." }
+                check(stagedRecordings.renameTo(files)) { "Could not activate the restored recordings." }
+                // Persist the rename in both directories before SQLite commits the recording rows.
+                syncRestoreDirectory(restoreStage)
+                syncRestoreDirectory(context.filesDir)
                 db.setTransactionSuccessful()
             } finally {
                 db.endTransaction()
             }
-        } finally {
-            recoverRestore(db)
+        } catch (failure: Throwable) {
+            // Roll back a promoted folder before releasing the monitor and letting capture resume.
+            try {
+                recoverRestore(db)
+            } catch (cleanup: Throwable) {
+                opened = false
+                failure.addSuppressed(cleanup)
+            }
+            throw failure
         }
         refresh()
     }
 
-    private fun insertRestoredLog(db: SQLiteDatabase, entry: BackupLog) {
-        val values = ContentValues().apply {
-            put("id", entry.id)
-            put("started_at", entry.startedAtMillis)
-            put("zone_id", entry.zoneId)
+    @Synchronized
+    private fun releaseRestoreStage() {
+        try {
+            recoverRestore(database.writableDatabase)
+        } finally {
+            restoreInProgress = false
         }
-        val text = entry.text
-        if (text == null) {
-            values.put("duration", entry.durationMillis)
-            values.put("state", if (entry.interrupted) "interrupted" else "saved")
+    }
+
+    private fun insertRestoredLog(db: SQLiteDatabase, entry: StagedLog) {
+        val log = entry.metadata
+        val values = ContentValues().apply {
+            put("id", log.id)
+            put("started_at", log.startedAtMillis)
+            put("zone_id", log.zoneId)
+        }
+        val note = entry.note
+        if (note == null) {
+            values.put("duration", log.durationMillis)
+            values.put("state", if (log.interrupted) "interrupted" else "saved")
             db.insertOrThrow("voice_logs", null, values)
         } else {
-            values.put("text", text)
-            values.put("updated_at", entry.updatedAtMillis)
-            val changes = entry.changes.ifEmpty { listOf(NoteChange.baseline(text, entry.updatedAtMillis)) }
-            values.put("draft", entry.draft)
-            values.put("format_json", entry.formatJson)
-            values.put("legacy_updated_at", changes.last().kind == "baseline")
+            values.put("text", note.text())
+            values.put("updated_at", log.updatedAtMillis)
+            values.put("draft", log.draft)
+            values.put("format_json", note.formatJson())
+            values.put("legacy_updated_at", note.legacyUpdatedAt)
             db.insertOrThrow("text_logs", null, values)
-            changes.forEach { insertChange(db, entry.id, it) }
+            note.forEachChange { change -> insertChange(db, log.id, change) }
         }
+    }
+
+    private fun syncRestoreDirectory(directory: File) {
+        FileChannel.open(directory.toPath(), StandardOpenOption.READ).use { it.force(true) }
     }
 
     private fun hasLocalRows(db: SQLiteDatabase): Boolean =
@@ -430,12 +590,21 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
 
     private fun recoverRestore(db: SQLiteDatabase) {
         if (!restoreStage.exists()) return
-        // After an interrupted transaction, reclaim only the imported folder, before capture can restart.
-        // The staged folder is gone only if it was promoted. Existing journals never enter this path.
-        val incoming = File(restoreStage, "recordings")
-        if (!incoming.exists() && files.exists() && !hasLocalRows(db)) {
-            check(files.renameTo(incoming)) { "Could not roll back the interrupted restore." }
+        val journalMarker = File(files, RESTORE_PROMOTION_MARKER)
+        val pendingMarker = File(restoreStage, RESTORE_PROMOTION_MARKER)
+        if (!stagedRecordings.exists() && pendingMarker.length() == 36L &&
+            journalMarker.length() == 36L && pendingMarker.readText() == journalMarker.readText()
+        ) {
+            if (hasLocalRows(db)) {
+                check(journalMarker.delete()) { "Could not clear the recording restore marker." }
+                syncRestoreDirectory(files)
+            } else {
+                check(files.renameTo(stagedRecordings)) { "Could not roll back the interrupted restore." }
+                syncRestoreDirectory(restoreStage)
+                syncRestoreDirectory(context.filesDir)
+            }
         }
+        // Unmarked local recordings are preserved, including ambiguous staging left by older builds.
         check(restoreStage.deleteRecursively()) { "Could not clear the completed restore staging area." }
     }
 
@@ -610,6 +779,7 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
     }
 
     companion object {
+        private const val RESTORE_PROMOTION_MARKER = ".restore-promotion"
         private const val NOTE_COLUMNS = "id, started_at, zone_id, trashed_at, text, updated_at, draft, format_json, legacy_updated_at"
         private val SAFE_ID = Regex("[A-Za-z0-9_-]{1,128}")
         const val TRASH_WINDOW_MILLIS = 24 * 60 * 60 * 1_000L

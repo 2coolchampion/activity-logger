@@ -12,9 +12,12 @@ android {
         applicationId = "io.github.twocoolchampion.activitylogger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.5.1"
+        versionCode = 9
+        versionName = "0.5.2"
+        testInstrumentationRunner = "io.github.twocoolchampion.activitylogger.RestoreProbeInstrumentation"
     }
+
+    sourceSets.named("androidTest") { assets.srcDir("src/test/resources") }
 
     buildTypes {
         create("phoneTest") {

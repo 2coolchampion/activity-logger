@@ -39,41 +39,54 @@ internal fun <T> writeEditChunks(file: File, changes: List<NoteChange>, store: (
     }
 }
 
-internal fun readEditChunk(file: File): List<NoteChange> =
-    InputStreamReader(file.inputStream(), Charsets.UTF_8.newDecoder()).buffered().use { input ->
-        buildList {
-            input.lineSequence().forEach { line ->
-                require(size < EDITS_PER_CHUNK) { "A note history chunk has too many edits." }
-                val row = JSONObject(line)
-                add(NoteChange(
-                    sequence = row.getInt("sequence"),
-                    groupId = row.getInt("group_id"),
-                    atMillis = row.getLong("at_ms"),
-                    kind = row.getString("kind"),
-                    offset = row.getInt("offset_utf16"),
-                    removed = row.getString("removed"),
-                    inserted = row.getString("inserted"),
-                    gapMillis = if (row.get("gap_ms") == JSONObject.NULL) null else row.getLong("gap_ms"),
-                ))
-            }
-            require(isNotEmpty()) { "A note history chunk is empty." }
+internal fun visitEditChunk(file: File, visit: (String, NoteChange) -> Unit) {
+    var count = 0
+    visitBackupEdits(file) { line, change ->
+        require(++count <= EDITS_PER_CHUNK) { "A note history chunk has too many edits." }
+        visit(line, change)
+    }
+    require(count > 0) { "A note history chunk is empty." }
+}
+
+internal fun visitBackupEdits(file: File, visit: (String, NoteChange) -> Unit) {
+    InputStreamReader(file.inputStream(), Charsets.UTF_8.newDecoder()).buffered().useLines { lines ->
+        lines.forEach { line ->
+            val row = JSONObject(line)
+            visit(line, NoteChange(
+                sequence = row.getInt("sequence"),
+                groupId = row.getInt("group_id"),
+                atMillis = row.getLong("at_ms"),
+                kind = row.getString("kind"),
+                offset = row.getInt("offset_utf16"),
+                removed = row.getString("removed"),
+                inserted = row.getString("inserted"),
+                gapMillis = if (row.get("gap_ms") == JSONObject.NULL) null else row.getLong("gap_ms"),
+            ))
         }
     }
+}
 
-/** Replay once before activating the restore to catch a missing or inconsistent edit chain. */
 internal fun verifyBackupHistory(log: BackupLog) {
-    val content = StringBuilder()
-    var previousGroup = 0
-    var previousKind = ""
-    require(log.changes.isNotEmpty()) { "A note has no edit history." }
-    for ((index, change) in log.changes.withIndex()) {
-        val sequence = index + 1
+    val verifier = BackupHistoryVerifier()
+    log.changes.forEach(verifier::append)
+    verifier.finish(checkNotNull(log.text), log.updatedAtMillis)
+}
+
+/** Replay from the baseline without retaining the edit objects. */
+internal class BackupHistoryVerifier {
+    private val content = StringBuilder()
+    private var nextSequence = 1
+    private var previousGroup = 0
+    private var previousKind = ""
+    private var previousTime = 0L
+
+    fun append(change: NoteChange) {
         val groupContinues = change.kind == previousKind && change.groupId == previousGroup && previousGroup > 0
-        require(change.sequence == sequence && (groupContinues || change.groupId == sequence) && change.atMillis >= 0) {
+        require(change.sequence == nextSequence && (groupContinues || change.groupId == nextSequence) && change.atMillis >= 0) {
             "A note has an invalid edit sequence."
         }
         require(when (change.kind) {
-            "baseline" -> index == 0 && change.removed.isEmpty() && change.gapMillis == null
+            "baseline" -> nextSequence == 1 && change.removed.isEmpty() && change.gapMillis == null
             "insert" -> change.inserted.isNotEmpty() && change.removed.isEmpty()
             "delete" -> change.inserted.isEmpty() && change.removed.isNotEmpty()
             "replace" -> change.inserted.isNotEmpty() && change.removed.isNotEmpty() && change.removed != change.inserted
@@ -83,8 +96,16 @@ internal fun verifyBackupHistory(log: BackupLog) {
         require(content.length <= MAX_NOTE_UTF8_BYTES) { "A note history exceeds the supported note size." }
         previousGroup = change.groupId
         previousKind = change.kind
+        previousTime = change.atMillis
+        nextSequence++
     }
-    require(content.toString() == log.text && log.changes.last().atMillis == log.updatedAtMillis) {
-        "A note's history does not match its saved text or timestamp."
+
+    /** Return whether the note still has its legacy saved timestamp. */
+    fun finish(expectedText: String, updatedAtMillis: Long): Boolean {
+        require(nextSequence > 1) { "A note has no edit history." }
+        require(expectedText.contentEquals(content) && previousTime == updatedAtMillis) {
+            "A note's history does not match its saved text or timestamp."
+        }
+        return previousKind == "baseline"
     }
 }

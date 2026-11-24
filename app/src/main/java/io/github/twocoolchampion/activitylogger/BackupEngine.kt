@@ -35,6 +35,7 @@ internal class BackupEngine(
     private val remote: BackupRemote,
     private val stagingRoot: File,
     private val audioFile: (String) -> File,
+    private val verifyRecording: (File) -> Unit = ::verifyRestoredRecording,
 ) {
     fun backUp(logs: List<BackupLog>, now: Long = System.currentTimeMillis()): BackupCommit {
         require(logs.size <= BackupArchive.MAX_ENTRIES) { "There are too many entries for one backup." }
@@ -123,7 +124,7 @@ internal class BackupEngine(
     fun generations(): List<BackupGeneration> {
         return remote.backupLocations().flatMap { (folder, name) ->
             remote.list(folder, role = "manifest")
-                .filter { it.properties["namespace"].let { owner -> owner == null || owner == remote.namespace } }
+                .filter(::belongsToThisApp)
                 .mapNotNull { file ->
                     val date = file.properties["dateMillis"]?.toLongOrNull() ?: return@mapNotNull null
                     val count = file.properties["entryCount"]?.toIntOrNull() ?: return@mapNotNull null
@@ -133,73 +134,112 @@ internal class BackupEngine(
         }.sortedByDescending(BackupGeneration::date)
     }
 
-    fun restore(generation: BackupGeneration, activate: (List<BackupLog>, File) -> Unit) {
+    fun restore(generation: BackupGeneration, stage: File): StagedJournal {
         val folder = generation.folderId.takeIf { it.isNotEmpty() }
             ?: remote.folder(create = false) ?: throw IOException("The Activity Logger backup folder is missing.")
-        inStagingArea { staged ->
-            val manifest = remote.metadata(generation.id)
-            require(!manifest.trashed && folder in manifest.parents && manifest.properties["role"] == "manifest") {
-                "This backup generation is outside Activity Logger's backup folder."
+        val manifest = remote.metadata(generation.id)
+        require(!manifest.trashed && folder in manifest.parents && manifest.properties["role"] == "manifest" &&
+            belongsToThisApp(manifest)) {
+            "This backup generation is outside Activity Logger's backup folder."
+        }
+        val archive = readManifest(manifest, stage)
+        require(archive.entries.size == generation.count && archive.createdAtMillis == generation.date) {
+            "The contents of this backup do not match the selected generation."
+        }
+
+        val audio = File(stage, "recordings")
+        val notes = File(stage, "notes")
+        check(audio.isDirectory || audio.mkdir()) { "Could not create restore storage for recordings." }
+        check(notes.mkdir()) { "Could not create restore storage for notes." }
+        val chunkFile = File(stage, "edit-chunk")
+        val logs = archive.entries.map { entry ->
+            if (entry.kind == "voice") {
+                val recording = File(audio, "${entry.log.id}.m4a")
+                downloadRestorePayload(folder, checkNotNull(entry.payload), "m4a", recording)
+                verifyRecording(recording)
+                StagedLog(entry.log)
+            } else {
+                StagedLog(entry.log, restoreNote(entry, archive.version, folder, notes, chunkFile))
             }
-            val archive = readManifest(manifest, staged)
-            require(archive.entries.size == generation.count && archive.createdAtMillis == generation.date) {
-                "The contents of this backup do not match the selected generation."
+        }
+        return StagedJournal(logs)
+    }
+
+    private fun restoreNote(
+        entry: BackupArchiveEntry,
+        version: Int,
+        folder: String,
+        notes: File,
+        chunkFile: File,
+    ): StagedNote {
+        val id = entry.log.id
+        val contentFile = entry.payload?.let {
+            require(it.size <= MAX_NOTE_UTF8_BYTES) { "A backed-up note exceeds the supported size." }
+            File(notes, "$id.txt").also { file -> downloadRestorePayload(folder, it, "txt", file) }
+        }
+        val text = contentFile?.readUtf8().orEmpty()
+        val historyFile = File(notes, "$id.edits.jsonl")
+        if (version == 1) {
+            require(text.isNotBlank()) { "The backup contains an empty legacy note." }
+            historyFile.writeText(NoteChange.baseline(text, entry.log.updatedAtMillis).backupJson().toString() + "\n")
+            return StagedNote(contentFile, null, historyFile, legacyUpdatedAt = true)
+        }
+
+        val formattingFile = entry.formatting?.let {
+            require(it.size <= MAX_NOTE_UTF8_BYTES) { "A note's formatting exceeds the supported size." }
+            File(notes, "$id.styles.json").also { file ->
+                downloadRestorePayload(folder, it, "styles.json", file)
             }
-            val audio = File(staged, "audio")
-            check(audio.mkdir()) { "Could not create restore staging storage." }
-            val temporary = File(staged, "note-payload")
-            val logs = archive.entries.map { entry ->
-                if (entry.kind == "voice") {
-                    val payload = locatePayload(folder, checkNotNull(entry.payload), "m4a")
-                    downloadVerified(payload, File(audio, "${entry.log.id}.m4a"))
-                    entry.log
-                } else {
-                    val text = entry.payload?.let {
-                        require(it.size <= MAX_NOTE_UTF8_BYTES) { "A backed-up note exceeds the supported size." }
-                        downloadVerified(locatePayload(folder, it, "txt"), temporary)
-                        temporary.readUtf8()
-                    }.orEmpty()
-                    if (archive.version == 1) {
-                        require(text.isNotBlank()) { "The backup contains an empty legacy note." }
-                        entry.log.copy(text = text)
-                    } else {
-                        val formatting = entry.formatting?.let {
-                            require(it.size <= MAX_NOTE_UTF8_BYTES) { "A note's formatting exceeds the supported size." }
-                            downloadVerified(locatePayload(folder, it, "styles.json"), temporary)
-                            temporary.readUtf8()
-                        }.orEmpty()
-                        NoteFormatting.validate(formatting, text)
-                        val changes = entry.editChunks.flatMap {
-                            require(it.size <= MAX_EDIT_CHUNK_BYTES) { "A backed-up history chunk is too large." }
-                            downloadVerified(locatePayload(folder, it, "edits.jsonl"), temporary)
-                            readEditChunk(temporary)
-                        }
-                        entry.log.copy(text = text, formatJson = formatting, changes = changes).also(::verifyBackupHistory)
-                    }
+        }
+        NoteFormatting.validate(formattingFile?.readUtf8().orEmpty(), text)
+
+        val verifier = BackupHistoryVerifier()
+        historyFile.bufferedWriter().use { output ->
+            entry.editChunks.forEach { reference ->
+                require(reference.size <= MAX_EDIT_CHUNK_BYTES) { "A backed-up history chunk is too large." }
+                downloadRestorePayload(folder, reference, "edits.jsonl", chunkFile)
+                visitEditChunk(chunkFile) { line, change ->
+                    verifier.append(change)
+                    output.appendLine(line)
                 }
             }
-            activate(logs, audio)
+        }
+        return StagedNote(contentFile, formattingFile, historyFile, verifier.finish(text, entry.log.updatedAtMillis))
+    }
+
+    private fun belongsToThisApp(file: RemoteBackupFile): Boolean =
+        file.properties["namespace"].let { owner -> owner == null || owner == remote.namespace }
+
+    private fun downloadRestorePayload(folder: String, expected: BackupObject, suffix: String, local: File) {
+        fun downloadCandidate(candidate: RemoteBackupFile): Boolean {
+            if (candidate.trashed || folder !in candidate.parents || candidate.properties["role"] != "object" ||
+                candidate.size != expected.size || (candidate.sha256 != null && candidate.sha256 != expected.sha256)
+            ) return false
+
+            // Verify the bytes in the restore destination so a successful candidate is downloaded only once.
+            return ignoreMissingObject {
+                remote.download(candidate.id, local, expected.size)
+                local.matchesBackupObject(expected)
+            } == true
+        }
+
+        val original = ignoreMissingObject { remote.metadata(expected.id) }
+        if (original != null && downloadCandidate(original)) return
+
+        val replacementName = "object-${expected.sha256}.$suffix"
+        val recovered = remote.list(folder, name = replacementName, role = "object").any {
+            it.id != expected.id && downloadCandidate(it)
+        }
+        require(recovered) {
+            "A log file is missing or changed. Choose another backup or recover the file from Drive Trash. Local logs were kept."
         }
     }
 
-    private fun locatePayload(folder: String, expected: BackupObject, suffix: String): BackupObject {
-        val original = try {
-            remote.metadata(expected.id)
-        } catch (error: DriveResponseException) {
-            if (error.status !in listOf(404, 410)) throw error
-            null
-        }
-        if (original != null && !original.trashed && folder in original.parents &&
-            original.properties["role"] == "object" && original.size == expected.size &&
-            (original.sha256 == null || original.sha256 == expected.sha256)
-        ) return expected
-
-        val replacement = remote.list(folder, name = "object-${expected.sha256}.$suffix", role = "object")
-            .firstOrNull { validContent(it, expected.size, expected.sha256) }
-        requireNotNull(replacement) {
-            "A log file is missing or changed. Choose another backup or recover the file from Drive Trash. Local logs were kept."
-        }
-        return expected.copy(id = replacement.id)
+    private inline fun <T> ignoreMissingObject(action: () -> T): T? = try {
+        action()
+    } catch (error: DriveResponseException) {
+        if (error.status != 404 && error.status != 410) throw error
+        null
     }
 
     private fun readManifest(file: RemoteBackupFile, staging: File): BackupArchive {
@@ -213,10 +253,13 @@ internal class BackupEngine(
 
     private fun downloadVerified(expected: BackupObject, local: File) {
         remote.download(expected.id, local, expected.size)
-        require(local.length() == expected.size && local.backupSha256() == expected.sha256) {
+        require(local.matchesBackupObject(expected)) {
             "A backup file failed its integrity check. Local data was kept."
         }
     }
+
+    private fun File.matchesBackupObject(expected: BackupObject): Boolean =
+        length() == expected.size && backupSha256() == expected.sha256
 
     private fun validContent(file: RemoteBackupFile, length: Long, checksum: String): Boolean {
         if (file.trashed || file.size != length) return false

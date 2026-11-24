@@ -1,3 +1,7 @@
+## 2026-11-24 · Database v3 · Drive backups v1 and v2
+
+Activity Logger 0.5.2 checks the local journal before downloading a Drive backup and rechecks before activating it. Restore stages one copy of the audio, verifies that Android can open an audio track, and reads note edits from staged files. Existing journals and Drive generations use the same formats. Fields, units, and history semantics follow the entries below.
+
 ## 2026-11-23 · Database v3 · Drive backup v2
 
 Text history starts when this version is installed on a device. The date above identifies the schema change. A phone can upgrade or restore an older note on a later date.

@@ -235,7 +235,7 @@ internal class DriveBackupState(context: Context) {
         val version = repository.feedVersion.value
         if (version != cachedVersion) {
             try {
-                cachedFingerprints = fingerprints(repository.backupEntries())
+                cachedFingerprints = repository.backupFingerprints(::fingerprint)
                 cachedVersion = version
             } catch (_: Exception) {
                 return snapshot(null)
@@ -271,6 +271,10 @@ internal class DriveBackupState(context: Context) {
 
     companion object {
         fun fingerprints(logs: List<BackupLog>): Map<String, String> = logs.associate { log ->
+            log.id to fingerprint(log, log.changes.asSequence())
+        }
+
+        private fun fingerprint(log: BackupLog, changes: Sequence<NoteChange>): String {
             val metadata = JSONObject()
                 .put("started", log.startedAtMillis)
                 .put("updated", log.updatedAtMillis)
@@ -278,18 +282,16 @@ internal class DriveBackupState(context: Context) {
                 .put("interrupted", log.interrupted)
                 .put("duration", log.durationMillis ?: JSONObject.NULL)
                 .put("text", log.text ?: JSONObject.NULL)
-            if (log.text == null) {
-                log.id to sha256(metadata.toString().byteInputStream())
-            } else {
-                metadata.put("draft", log.draft).put("format", log.formatJson)
-                val digest = MessageDigest.getInstance("SHA-256")
-                digest.update(metadata.toString().toByteArray())
-                for (change in log.changes) {
-                    digest.update(10.toByte())
-                    digest.update(change.backupJson().toString().toByteArray())
-                }
-                log.id to digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            if (log.text == null) return sha256(metadata.toString().byteInputStream())
+
+            metadata.put("draft", log.draft).put("format", log.formatJson)
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(metadata.toString().toByteArray())
+            for (change in changes) {
+                digest.update(10.toByte())
+                digest.update(change.backupJson().toString().toByteArray())
             }
+            return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
         }
     }
 }
