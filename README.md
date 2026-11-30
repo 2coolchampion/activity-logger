@@ -8,6 +8,8 @@ Activity Logger captures voice from the widget or app, autosaves typed notes, an
 
 The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the acceptance criteria. The [phone build comparison](docs/development/compare-phone-builds.md) describes the baseline and the Capture and Review alternatives.
 
+The [agent access pilot](agent-access/README.md) provides a read-only MCP for shared Activity Logger notes.
+
 ## Writing and revisiting notes
 
 Home opens on **Today**. Use **Last 2 days** for today and yesterday, or **Show all** for the entire journal. Search covers all dates. The pencil starts a fresh note. Tap an existing row to continue writing. Swipe from the left edge to open the menu.
