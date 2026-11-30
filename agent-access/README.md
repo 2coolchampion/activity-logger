@@ -25,10 +25,11 @@ For a manual test, use `npx wrangler d1 migrations apply NOTES --local` and `npx
 
 ## Deploy to a Cloudflare account
 
-1. Run `npx wrangler login`. Create a D1 database and a KV namespace and copy their IDs into the existing binding entries in a local `wrangler.deploy.json` copied from `wrangler.jsonc`.
-2. Set `PUBLIC_ORIGIN` to the exact HTTPS Worker origin with no trailing slash. Use the same origin for discovery, registration, and tool calls.
+1. Run `npx wrangler login`, `npx wrangler d1 create activity-logger-shared-notes`, and `npx wrangler kv namespace create activity-logger-agent-access-oauth-kv`. Copy `wrangler.jsonc` to `wrangler.deploy.json` and fill in the D1 `database_id` and KV `id` from Wrangler's output.
+2. Set `PUBLIC_ORIGIN` to the exact HTTPS Worker origin with no trailing slash. For `workers.dev`, use `https://activity-logger-agent-access.<account-subdomain>.workers.dev`. This origin serves discovery, sign-in, and tool calls.
 3. Run `npx wrangler d1 migrations apply NOTES --remote --config wrangler.deploy.json`. For a pilot database, load the fictional notes with `npx wrangler d1 execute NOTES --remote --config wrangler.deploy.json --file fixtures/sample-notes.sql`.
-4. Run `npx wrangler deploy --config wrangler.deploy.json`, then `npx wrangler secret put OWNER_ACCESS_CODE --config wrangler.deploy.json` to add your generated code. The note endpoint requires the configured secret before it can serve reads.
+4. Generate the owner access code with `openssl rand -hex 32` and save it in your password manager. Put `OWNER_ACCESS_CODE=<your code>` in a temporary file with permissions `0600`. Deploy with `npx wrangler deploy --config wrangler.deploy.json --secrets-file <path-to-secret-file>` and remove the temporary secret file. Use the owner code when granting access to a client.
+5. Check `/health` on the deployed origin, then connect a harness to `/mcp` and try the fixture check below.
 
 The Worker advertises client ID metadata documents for automatic OAuth setup. If an intended client needs dynamic registration, set `ENABLE_DCR` to `true` in the deployment variables. For a live smoke test using only the fixture database with dynamic registration enabled, run `npm test` with `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` set in your shell.
 
@@ -39,3 +40,11 @@ In Antigravity, add an MCP server with `serverUrl` set to the HTTPS Worker URL e
 In OpenCode V2, run `opencode mcp add activity-logger --url <MCP URL>` in the project you want to use. Select it in `/mcps` or run `opencode mcp auth activity-logger` to authorize. From a remote host such as a Codespace, OpenCode may ask you to paste the full OAuth callback URL into its sign-in dialog. You can then use the same OpenCode instance from its web interface or pair the Android app to it. Stopping a Codespace stops its OpenCode process. The Worker is hosted independently. [OpenCode MCP setup](https://opencode.ai/docs/mcp-servers/)
 
 For the fixture check, ask the agent to list notes created on November 28, 2026 UTC and read the newest one. The list should contain `sample-b`, `sample-a`, and `sample-start` in that order. The newest note suggests selecting several notes to share in one step.
+
+## Cloudflare preview verification
+
+On November 30, 2026, the pilot ran on a 60-minute Cloudflare preview with six fictional notes in D1. The checked-in workflow test passed against the public HTTPS endpoint, covering dynamic client registration, PKCE, consent, refresh, revocation, and both note tools on current and legacy MCP versions.
+
+OpenCode v2.4.3 signed in using its published client metadata and returned the expected three IDs and the full text of `sample-b`. A scripted model provider drove the two tool calls after OpenCode's hosted free provider returned a usage-limit error. A separate sign-in submitted the full callback URL through OpenCode's web API and reached connected status, exercising the flow for a browser on a different machine. Testing from the OpenCode Android app or an actual GitHub Codespace is still pending.
+
+The final preview deployment rotated the owner code and disabled dynamic registration. The previous grant received HTTP 401. OpenCode signed in again with its published client metadata and completed both tool calls with the new grant.
