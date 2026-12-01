@@ -9,6 +9,7 @@ import OAuthProvider, {
 } from '@cloudflare/workers-oauth-provider';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { createNotesServer } from './notes';
+import { manageShares } from './sharing';
 
 interface Env {
   NOTES: D1Database;
@@ -32,6 +33,13 @@ export default {
 
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
+    if (url.pathname === '/sharing/notes' || url.pathname.startsWith('/sharing/notes/')) {
+      const code = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+      if (!code || !matchesOwnerCode(code, env.OWNER_ACCESS_CODE)) {
+        return new Response('Enter the owner access code.', { status: 401, headers: { 'Cache-Control': 'no-store' } });
+      }
+      return manageShares(request, url, env.NOTES);
+    }
     if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !accessCode.test(env.OWNER_ACCESS_CODE ?? '')) {
       return new Response('The owner access code has not been configured.', { status: 503 });
     }
@@ -107,8 +115,7 @@ async function consent(request: Request, env: Env) {
 
     const code = form.get('code');
     const expected = env.OWNER_ACCESS_CODE!;
-    if (form.get('decision') !== 'approve' || typeof code !== 'string' || !accessCode.test(code)
-      || !crypto.subtle.timingSafeEqual(encoder.encode(code), encoder.encode(expected))) {
+    if (form.get('decision') !== 'approve' || typeof code !== 'string' || !matchesOwnerCode(code, expected)) {
       return new Response('Incorrect owner access code. Return to the sign-in page to retry.', {
         status: 403,
         headers: { 'Cache-Control': 'no-store' },
@@ -137,6 +144,11 @@ async function consent(request: Request, env: Env) {
     }
     throw error;
   }
+}
+
+function matchesOwnerCode(code: string, expected?: string) {
+  return expected !== undefined && accessCode.test(expected) && accessCode.test(code)
+    && crypto.subtle.timingSafeEqual(encoder.encode(code), encoder.encode(expected));
 }
 
 async function ownerId(code: string) {

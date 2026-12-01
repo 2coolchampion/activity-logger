@@ -85,6 +85,7 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
     }));
     try {
       await checkNotes(client);
+      if (mode !== 'legacy') await checkOwnerSharing(client, origin, ownerCode, tokens.access_token);
     } finally {
       await client.close();
     }
@@ -102,6 +103,52 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
   assert.equal(revoke.status, 200);
   assert.equal((await fetch(resource, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 401);
 });
+
+async function checkOwnerSharing(client, origin, ownerCode, readToken) {
+  const endpoint = `${origin}/sharing/notes`;
+  const start = `phone-workflow-${randomBytes(8).toString('hex')}`;
+  const id = `${start}-test`;
+  const otherId = `${start}-other`;
+  const note = {
+    id, created_at_ms: Date.parse('2001-02-03T08:11:12Z'), capture_zone: 'Europe/Zagreb',
+    edited_at_ms: null, legacy_saved_at_ms: Date.parse('2001-02-03T09:00:00Z'), body: 'Fictional feedback 🙂',
+  };
+  const ownerRequest = (url, init) => fetch(url, { ...init, headers: { ...init?.headers, Authorization: `Bearer ${ownerCode}` } });
+  const upload = (authorization, notes) => fetch(endpoint, { method: 'PUT', headers: {
+    'Content-Type': 'application/json', Authorization: `Bearer ${authorization}`,
+  }, body: JSON.stringify({ notes }) });
+  const get = (note_id) => client.callTool({ name: 'get_shared_note', arguments: { note_id } });
+  assert.equal((await fetch(endpoint)).status, 401);
+  assert.equal((await upload(readToken, [note])).status, 401);
+  assert.equal((await ownerRequest(`${endpoint}/sample-b`, { method: 'DELETE' })).status, 404);
+  try {
+    assert.equal((await upload(ownerCode, [note, { ...note, id: otherId, body: '' }])).status, 400);
+    assert.equal((await get(id)).isError, true);
+    assert.equal((await upload(ownerCode, [note, { ...note, id: otherId }])).status, 204);
+    assert.equal((await upload(ownerCode, [note])).status, 204);
+    const shared = await json(await ownerRequest(`${endpoint}?after=${start}`));
+    assert.deepEqual(shared.notes.filter((item) => item.id.startsWith(start)).map((item) => item.id), [otherId, id]);
+    const listed = await client.callTool({ name: 'list_shared_notes', arguments: {
+      from: '2001-02-03T00:00:00Z', to: '2001-02-04T00:00:00Z',
+    } });
+    assert.ok(listed.structuredContent.notes.some((item) => item.id === id));
+    const original = (await get(id)).structuredContent.note;
+    assert.equal(original.text, note.body);
+    assert.equal(original.edited_at, null);
+    assert.equal(original.legacy_saved_at, '2001-02-03T09:00:00.000Z');
+    const update = { ...note, body: 'Edited fictional feedback', edited_at_ms: note.legacy_saved_at_ms, legacy_saved_at_ms: null };
+    assert.equal((await upload(ownerCode, [update])).status, 204);
+    const updated = (await get(id)).structuredContent.note;
+    assert.equal(updated.text, update.body);
+    assert.equal(updated.edited_at, '2001-02-03T09:00:00.000Z');
+    assert.equal(updated.legacy_saved_at, null);
+  } finally {
+    for (const noteId of [id, otherId]) {
+      assert.equal((await ownerRequest(`${endpoint}/${noteId}`, { method: 'DELETE' })).status, 204);
+    }
+  }
+  assert.equal((await get(id)).isError, true);
+}
 
 async function checkNotes(client) {
   const { tools } = await client.listTools();

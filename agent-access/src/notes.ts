@@ -1,7 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 
-const noteId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const noteId = z.string().regex(/^[A-Za-z0-9_-]{1,134}$/);
 const offsetTimestamp = z.iso.datetime({ offset: true })
   .refine((value) => !/\.\d{4}/.test(value) && Number.isFinite(Date.parse(value)));
 const timeField = z.enum(['created_at', 'edited_at']);

@@ -85,6 +85,7 @@ internal fun VoiceScreen(
     status: RecordingStatus,
     saved: RecordingStatus.Saved?,
     history: VoiceHistory,
+    noteSharing: NoteSharing,
     editor: NoteEditor?,
     savingNote: Boolean,
     journalUndo: JournalUndo?,
@@ -121,7 +122,11 @@ internal fun VoiceScreen(
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var range by rememberSaveable { mutableStateOf(FeedRange.TODAY) }
-    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var selection by remember { mutableStateOf(emptyMap<String, Boolean>()) }
+    val selectedIds = selection.keys
+    val selectedNotes = selection.filterValues { it }.keys
+    var shareIds by remember { mutableStateOf<Set<String>?>(null) }
+    var showSharedNotes by remember { mutableStateOf(false) }
     val feedVersion by history.feedVersion.collectAsStateWithLifecycle()
     var discardId by rememberSaveable { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -170,11 +175,11 @@ internal fun VoiceScreen(
         }
         if (result == SnackbarResult.ActionPerformed) onUndo(saved)
     }
-    LaunchedEffect(feedVersion) { selectedIds = emptySet() }
+    LaunchedEffect(feedVersion) { selection = emptyMap() }
     LaunchedEffect(journalVisible) { if (!journalVisible && !drawer.isClosed) drawer.close() }
-    fun toggleSelection(id: String) {
+    fun toggleSelection(row: FeedRow) {
         keyboard?.hide()
-        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+        selection = if (row.id in selection) selection - row.id else selection + (row.id to (row.voice == null))
     }
     fun closeSearch() {
         keyboard?.hide()
@@ -185,9 +190,17 @@ internal fun VoiceScreen(
     BackHandler(enabled = showTrash && journalVisible && !selecting) { showTrash = false }
     BackHandler(enabled = editor != null, onBack = { if (!savingNote) onFinishNote() })
     BackHandler(enabled = showSearch && journalVisible && !showTrash && !selecting, onBack = ::closeSearch)
-    BackHandler(enabled = selecting) { selectedIds = emptySet() }
+    BackHandler(enabled = selecting) { selection = emptyMap() }
     BackHandler(enabled = editor == null && recordingId != null) { discardId = recordingId }
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
+    shareIds?.let { ids ->
+        ShareNotesDialog(ids, history, noteSharing, onDismiss = { shareIds = null }, onShared = { count ->
+            shareIds = null
+            selection = emptyMap()
+            scope.launch { snackbar.showSnackbar(if (count == 1) "Note shared" else "$count notes shared") }
+        })
+    }
+    if (showSharedNotes) SharedNotesDialog(noteSharing, onDismiss = { showSharedNotes = false })
     if (discardId != null && discardId == recordingId) {
         AlertDialog(
             onDismissRequest = { discardId = null },
@@ -215,6 +228,9 @@ internal fun VoiceScreen(
                 if (onBackup != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onBackup() }
                 }) { Text("Backup and restore") }
+                TextButton(onClick = {
+                    scope.launch { drawer.close(); showSharedNotes = true }
+                }) { Text("Shared notes") }
                 TextButton(onClick = {
                     scope.launch { drawer.close(); onAppearance() }
                 }) { Text("Appearance and previews") }
@@ -285,13 +301,13 @@ internal fun VoiceScreen(
                     else -> {
                         if (selecting) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                JournalBackButton { selectedIds = emptySet() }
+                                JournalBackButton { selection = emptyMap() }
                                 Text("${selectedIds.size} selected", Modifier.weight(1f))
                                 if (showTrash) TextButton(onClick = {
                                     scope.launch {
                                         try {
                                             val ids = withContext(Dispatchers.IO) { history.feed.trashIds() }
-                                            if (showTrash && selectedIds.isNotEmpty()) selectedIds = ids
+                                            if (showTrash && selection.isNotEmpty()) selection = ids.associateWith { false }
                                         } catch (error: CancellationException) {
                                             throw error
                                         } catch (_: Exception) {
@@ -300,11 +316,17 @@ internal fun VoiceScreen(
                                     }
                                 }) { Text("Select all") }
                             }
-                            Button(onClick = {
-                                val targets = selectedIds
-                                selectedIds = emptySet()
-                                if (showTrash) onDeletePermanently(targets) else onMoveToTrash(targets)
-                            }) { Text(if (showTrash) "Delete permanently" else "Move to Trash") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Button(onClick = {
+                                    val targets = selectedIds
+                                    selection = emptyMap()
+                                    if (showTrash) onDeletePermanently(targets) else onMoveToTrash(targets)
+                                }) { Text(if (showTrash) "Delete permanently" else "Move to Trash") }
+                                if (!showTrash && selectedNotes.isNotEmpty()) TextButton(onClick = {
+                                    if (selectedNotes.size <= MAX_SHARED_NOTES_PER_BATCH) shareIds = selectedNotes
+                                    else scope.launch { snackbar.showSnackbar("Select up to $MAX_SHARED_NOTES_PER_BATCH notes to share.") }
+                                }) { Text("Share with agents") }
+                            }
                         } else if (showTrash) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 JournalBackButton { showTrash = false }
@@ -395,7 +417,7 @@ private fun PagedJournal(
     onEdit: (String) -> Unit,
     onOpenVoice: (VoiceLog) -> Unit,
     onRestore: (String) -> Unit,
-    onSelect: (String) -> Unit,
+    onSelect: (FeedRow) -> Unit,
     onBackup: (() -> Unit)?,
 ) {
     val entries = remember { mutableStateListOf<FeedRow>() }
@@ -484,9 +506,9 @@ private fun PagedJournal(
                         else -> "Open audio player"
                     },
                     onLongClickLabel = "Select log",
-                    onLongClick = { onSelect(entry.id) },
+                    onLongClick = { onSelect(entry) },
                     onClick = {
-                        if (selecting || showTrash) onSelect(entry.id)
+                        if (selecting || showTrash) onSelect(entry)
                         else if (voice == null) onEdit(entry.id)
                         else onOpenVoice(voice)
                     },

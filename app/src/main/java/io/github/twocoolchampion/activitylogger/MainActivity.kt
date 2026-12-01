@@ -209,6 +209,7 @@ open class MainActivity : ComponentActivity() {
                         status = status,
                         saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
                         history = history,
+                        noteSharing = journalApp.noteSharing,
                         editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
                         savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
                         journalUndo = journalUndo.collectAsStateWithLifecycle().value,

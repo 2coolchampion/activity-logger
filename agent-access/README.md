@@ -1,6 +1,6 @@
 # Activity Logger agent access
 
-The first milestone is an authenticated MCP lookup of fictional activity-log notes. The Android baseline is `v0.5.2-test.1`, which uses SQLite v3 and supports Drive backup formats v1 and v2. The phone owns the journal. A later Android sharing action will copy selected saved text notes to the shared collection. This milestone uses fixture data in that collection.
+Activity Logger 0.6.0 publishes selected saved text notes as copies. The phone owns the journal and handles Drive backup and restore. Long-press one or more text notes and choose **Share with agents**. The first request in an app session asks for the owner access code. Repeating the action replaces the shared copy with the current saved text. Use **Menu → Shared notes → Stop sharing** to remove a published copy, including after its local original has been deleted.
 
 Cloudflare Workers hosts the MCP endpoint. D1 stores the shared copies, and Workers KV stores OAuth grants. The service uses the official MCP TypeScript SDK and Cloudflare's OAuth provider. MCP tool definitions and queries live separately from the Worker entry point so another host can reuse them. Antigravity can call the endpoint directly. OpenCode can run on a computer or in a Codespace you start on demand, with its web interface or Android app connected to that instance.
 
@@ -11,6 +11,8 @@ Cloudflare Workers hosts the MCP endpoint. D1 stores the shared copies, and Work
 
 The browser consent page asks for an owner access code and offers `notes:read`. Clients receive their own OAuth tokens. Access tokens last 15 minutes, and refresh grants last up to seven days. Changing the owner access code makes grants issued under the old code unusable for note reads. Store the code as a Worker secret and use it in the consent page.
 
+Android uses the owner code over HTTPS for the separate `/sharing/notes` route. The route publishes and removes `phone-` copies. MCP OAuth access tokens grant note reads through `/mcp`.
+
 ## Test locally
 
 ```sh
@@ -19,7 +21,7 @@ npm run check
 npm test
 ```
 
-The test starts a Wrangler Worker with disposable local data and an owner code. It covers OAuth discovery, PKCE, consent, refresh and revocation. An official MCP client then runs both tools using the July 2026 protocol and its legacy fallback. A separate local smoke test verified OpenCode V2 sign-in and both tool calls with a scripted test provider.
+The test starts a Wrangler Worker with disposable local data and an owner code. It covers OAuth discovery, PKCE, consent, refresh and revocation. An official MCP client runs both tools using the July 2026 protocol and its legacy fallback. The test publishes, updates and removes synthetic phone notes and verifies their MCP visibility. A separate local smoke test verified OpenCode V2 sign-in and both tool calls with a scripted test provider.
 
 For a manual test, use `npx wrangler d1 migrations apply NOTES --local` and `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql` on a fresh local database. Generate an owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The MCP URL is `http://127.0.0.1:8787/mcp`. A remote client needs the live HTTPS Worker URL.
 

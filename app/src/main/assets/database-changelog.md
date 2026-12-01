@@ -1,3 +1,7 @@
+## 2026-12-01 · Database v3 · Drive backups v1 and v2
+
+Activity Logger 0.6.0 can copy the saved text of selected notes to the shared-notes service. The copy keeps the local ID with a `phone-` prefix, the capture time zone, and millisecond creation and edit timestamps. Older notes with only a recorded save timestamp keep that value as a legacy save time. Journal backup and restore use the local data, and sharing a restored note requires selecting it again.
+
 ## 2026-11-24 · Database v3 · Drive backups v1 and v2
 
 Activity Logger 0.5.2 checks the local journal before downloading a Drive backup and rechecks before activating it. Restore stages one copy of the audio, verifies that Android can open an audio track, and reads note edits from staged files. Existing journals and Drive generations use the same formats. Fields, units, and history semantics follow the entries below.

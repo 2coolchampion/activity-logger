@@ -8,13 +8,15 @@ Activity Logger captures voice from the widget or app, autosaves typed notes, an
 
 The [MVP planning specification](docs/planning/mvp-planning-spec.md) records the acceptance criteria. The [phone build comparison](docs/development/compare-phone-builds.md) describes the baseline and the Capture and Review alternatives.
 
-The [agent access pilot](agent-access/README.md) provides a read-only MCP for shared Activity Logger notes.
+The [agent access service](agent-access/README.md) provides a read-only MCP for shared Activity Logger notes.
 
 ## Writing and revisiting notes
 
 Home opens on **Today**. Use **Last 2 days** for today and yesterday, or **Show all** for the entire journal. Search covers all dates. The pencil starts a fresh note. Tap an existing row to continue writing. Swipe from the left edge to open the menu.
 
 Use the clock in the editor to inspect a note’s history. Each keyboard edit keeps its input time. A pause of three seconds or a switch between adding, removing and replacing text starts a new group. Tap a group to see individual changes or tap **Replay** to play and scrub through the note. Replay shows the actual edit timestamps and shortens long pauses. Formatting stays with the note and leaves its last content-edit time intact. Use **Note history** in the menu to change the pause interval or read the database changelog.
+
+Long-press a saved text note and select any other notes you want to share. Tap **Share with agents**, review the selected text previews and enter the owner access code if prompted. Agents can read a copy of the saved text and its timestamps. Share again to publish edits. A published copy stays available even if the local note moves to Trash. Use **Menu → Shared notes → Stop sharing** to remove a copy from agent access.
 
 ## Playback and Trash
 

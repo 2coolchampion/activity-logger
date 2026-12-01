@@ -8,4 +8,5 @@ class ActivityLoggerApplication : Application() {
     internal val voiceHistory by lazy { VoiceHistory(this, waveforms) }
     internal val noteEditorSession = NoteEditorSession()
     internal val noteAutosave by lazy { NoteAutosave(voiceHistory) }
+    internal val noteSharing = NoteSharing()
 }
