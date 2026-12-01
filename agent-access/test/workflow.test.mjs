@@ -27,18 +27,23 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
   const issuer = await json(await fetch(`${origin}/.well-known/oauth-authorization-server`));
   assert.equal(issuer.client_id_metadata_document_supported, true);
   const redirectUri = 'http://127.0.0.1:49152/callback';
-  const registration = await json(await fetch(issuer.registration_endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      client_name: 'Activity Logger workflow test', redirect_uris: [redirectUri],
-      token_endpoint_auth_method: 'none',
-    }),
-  }));
+  if (!process.env.WORKFLOW_ORIGIN) assert.ok(issuer.registration_endpoint);
+  let clientId = 'https://opencode.ai/oauth/opencode/client.json';
+  if (issuer.registration_endpoint) {
+    const registration = await json(await fetch(issuer.registration_endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'Activity Logger workflow test', redirect_uris: [redirectUri],
+        token_endpoint_auth_method: 'none',
+      }),
+    }));
+    clientId = registration.client_id;
+  }
   const verifier = randomBytes(32).toString('base64url');
   const authorize = new URL(issuer.authorization_endpoint);
   authorize.search = new URLSearchParams({
-    client_id: registration.client_id, redirect_uri: redirectUri, resource, response_type: 'code',
+    client_id: clientId, redirect_uri: redirectUri, resource, response_type: 'code',
     scope: 'notes:read offline_access', state: 'test-state', code_challenge_method: 'S256',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
   });
@@ -62,7 +67,7 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
   assert.equal(callback.searchParams.get('state'), 'test-state');
   assert.equal(callback.searchParams.get('iss'), origin);
   const tokenRequest = new URLSearchParams({
-    grant_type: 'authorization_code', client_id: registration.client_id, redirect_uri: redirectUri,
+    grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
     code: callback.searchParams.get('code'), code_verifier: verifier, resource,
   });
   const wrongAudience = new URLSearchParams(tokenRequest);
@@ -85,12 +90,12 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
 
   const refreshed = await json(await fetch(issuer.token_endpoint, {
     method: 'POST', body: new URLSearchParams({
-      grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: registration.client_id, resource,
+      grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: clientId, resource,
     }),
   }));
   assert.ok(refreshed.access_token && refreshed.refresh_token);
   const revoke = await fetch(issuer.revocation_endpoint, {
-    method: 'POST', body: new URLSearchParams({ token: refreshed.refresh_token, client_id: registration.client_id }),
+    method: 'POST', body: new URLSearchParams({ token: refreshed.refresh_token, client_id: clientId }),
   });
   assert.equal(revoke.status, 200);
   assert.equal((await fetch(resource, { headers: { Authorization: `Bearer ${refreshed.access_token}` } })).status, 401);
