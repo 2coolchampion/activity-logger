@@ -60,7 +60,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: true
-      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platforms;android-36 build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
       - run: ./gradlew :app:assemblePhoneTest :app:lintPhoneTest :app:testPhoneTestUnitTest
       - uses: actions/upload-artifact@v4
         with:
@@ -81,7 +84,10 @@ jobs:
         with:
           name: phone-preview-candidate
           path: candidate
-      - run: sdkmanager "build-tools;36.0.0"
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: build-tools;36.0.0
+          log-accepted-android-sdk-licenses: false
       - name: Check the package and next version code
         id: version
         env:
