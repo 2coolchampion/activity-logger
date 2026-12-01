@@ -95,7 +95,7 @@ Build an **Android-only, low-friction, voice-and-text personal logging applicati
 2. App creates or identifies a **user-visible, dedicated backup folder**. Phone keeps the authoritative active copy.
 3. Background backup detects finalized audio/text changes and uploads new or changed items on **unmetered network/Wi-Fi** using a retry-safe queue.
 4. For each completed **backup generation**, upload required object files first, then publish a versioned manifest referencing exactly the successfully uploaded objects, plus checksums.
-5. Show **last successfully committed backup**, pending files/changes, authentication/network errors, and a **Back up now** action. The manual action can show if Wi-Fi policy prevents immediate upload and should define whether the user can explicitly override it.
+5. Show **last successfully committed backup**, pending files/changes, authentication/network errors, and a **Back up now** action. The manual action offers a one-time opt-in on a metered connection and shows whether Android has validated internet access.
 6. Preserve old backup generations; pruning is not automatic in MVP.
 
 **Acceptance:** Failed partial upload never marks a generation complete. Reattempts cannot corrupt files or silently create logical duplicates. Going offline while recording does not block local saves. Successful backup health must reflect an actual committed restorable manifest, not simply a successful API request.
