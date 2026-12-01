@@ -12,12 +12,13 @@ The working loop is a conversation with a coding agent, a tested build on GitHub
 
 ## Branches, builds, and review
 
-1. Start from the current `main` on GitHub. Work on a feature branch for a change that needs testing or review. Push commits that the next agent should be able to pick up. A commit in a cloud workspace reaches GitHub when it is pushed.
-2. Build and verify an exact commit. Make a separate tag for each APK offered for phone testing, such as `v0.6.0-test.1`. Tags name the tested source; a GitHub prerelease pairs that tag with the downloadable APK and notes. Multiple prereleases can come from the same feature branch.
-3. Give the owner the prerelease link and a short phone test. They install it over the existing app and report what actually happened. Put resulting fixes on the feature branch and use a new version code, tag, and asset for the next build.
-4. Merge changes into `main` when they are ready for use as the shared development baseline. Keep a separate release branch when an older release needs its own fixes. The [older test tags](https://github.com/2coolchampion/activity-logger/tags) preserve the earlier builds and comparison experiments.
+1. Start from the current `main` on GitHub, create a short-lived `feat/`, `fix/`, or `docs/` branch, and open a PR against `main`. Include the issue number in the branch name when it helps discovery. Link the issue in the PR and use `Closes #<number>` when the PR completes an implementation ticket. Push the work so another agent can continue from GitHub.
+2. Resolve failed [PR checks](../../.github/workflows/ci.yml) and record the results on the PR. For phone review, publish a prerelease for the exact PR head using the steps below. Give the owner the release link and a short test. Put feedback and fixes on the PR. Use a higher version code and a new preview for each installable revision.
+3. Keep the PR open for the owner's phone test when requested. Merge through the PR after review, then delete the task branch. Enable **Automatically delete head branches** under GitHub **Settings → General → Pull Requests** to have GitHub do that after merge. Preserve the prerelease tags and assets so the tested commits and APKs remain reproducible. Archived comparisons and versions are available under the [older test tags](https://github.com/2coolchampion/activity-logger/tags).
 
 Treat the release tag as the source for reproducing an installed APK. Treat `main` as the starting point for the next task. A Cloudflare deployment is a separate operation. When a change needs a Worker deploy alongside an Android build, verify the live Worker can serve both the installed client and the new one and record what was deployed.
+
+Use the [scope guide](agent-workflow.md) to choose between a single PR and a multi-session plan. GitHub issues carry the design and proof between sessions. Start large work from a Wayfinder map, resolve one decision at a time, and hand the first ready vertical slice to a fresh implementation session. [Cloud sync Wayfinder](https://github.com/2coolchampion/activity-logger/issues/2)
 
 ## Set up a fresh environment
 
@@ -44,6 +45,25 @@ Codex Cloud is one tested setup. In the original environment, `/workspace/.activ
 
 ## Publish a phone test on GitHub
 
+### GitHub Actions preview
+
+Once the [preview workflow](../../.github/workflows/phone-preview.yml) is on `main` and signing is configured, request it for an open PR whose source branch is in this repository. The PR checks run automatically. The agent can request a preview after the checks pass using an authenticated GitHub connection with Actions write access.
+
+1. Bump `versionCode` in [app/build.gradle.kts](../../app/build.gradle.kts) above the last signed APK, including previews from other PRs. All builds installed on the same device share that sequence. Use release notes to find the last published value. The workflow rejects a version code already used in a published release carrying that metadata.
+2. Get the exact PR head and request the workflow from `main`.
+
+   ```sh
+   pr_head_sha="$(gh pr view "$pr_number" --json headRefOid --jq .headRefOid)"
+   gh workflow run phone-preview.yml --ref main \
+     -f "pr_number=$pr_number" -f "commit=$pr_head_sha"
+   ```
+
+3. Use the link from the workflow run summary. The build job runs Gradle on the PR head with an ephemeral key. A separate job uses the established signing key to sign the APK and checks the package, certificate, version, tag commit, and downloaded checksum. The published `pr-<number>-preview-<versionCode>` tags and prereleases identify the exact tested source and APK. Link the release, commit, test instructions, and any pending checks on the PR.
+
+The repo owner sets up a GitHub Actions environment named `phone-preview` with a deployment branch rule allowing only `main` as a branch. Add `PHONE_PREVIEW_KEYSTORE_B64`, `PHONE_PREVIEW_KEYSTORE_PASSWORD`, and `PHONE_PREVIEW_KEY_PASSWORD` as environment secrets and `PHONE_PREVIEW_KEY_ALIAS` as an environment variable. Use the established key from secure storage. Keep it confined to that environment and keep the original private copy. If the repository plan cannot restrict the environment to `main`, use the manual publishing path below.
+
+### Manual publishing
+
 1. Pick the version and bump `versionCode` in [app/build.gradle.kts](../../app/build.gradle.kts) above the last build installed on the phone. Activity Logger's application ID is `io.github.twocoolchampion.activitylogger`. Build the signed `phoneTest` APK from the commit you will tag.
 
    ```sh
@@ -51,7 +71,7 @@ Codex Cloud is one tested setup. In the original environment, `/workspace/.activ
    ```
 
 2. Use `apksigner verify --print-certs` on `app/build/outputs/apk/phoneTest/app-phoneTest.apk` and the previous phone release. The certificate SHA-256 must match for an in-place update. The established fingerprint is `c64d4713c22fd6c42e31afd109890f0f06e283a090c006216d1f7164862cf742`. Check the package and version code with `aapt2 dump badging`. Save the APK SHA-256 so the download can be matched to the tested file.
-3. Push the exact source commit and tag. Publish a GitHub prerelease and attach the verified APK as an asset. Include the commit, versions, checksum, signing fingerprint, checks run, and phone test instructions in the release notes. The filename should make the build easy to identify, for example `ActivityLogger-0.6.0-test.1.apk`.
+3. Push the exact source commit and tag. Publish a GitHub prerelease and attach the verified APK as an asset. Include the commit, version name, checksum, signing fingerprint, checks run, and phone test instructions in the release notes. Put `Android version code: <number>` on a line by itself in the release notes so automated previews respect the same version sequence. The filename should make the build easy to identify, for example `ActivityLogger-0.6.0-test.1.apk`.
 4. Verify the tag resolves to the intended commit on GitHub. Check that the release is a published prerelease and the APK is present under **Assets**. Download the asset back and compare the checksum before sending the direct release link. A workspace-only APK, a Git tag, or a release draft is an intermediate result. If publishing is blocked, report the exact missing operation alongside the workspace build.
 
 After the build and signature checks, you can publish from the repository root with the GitHub CLI. Set `activity_tag`, `activity_apk`, and `activity_notes` to the new tag, verified APK, and release-notes file. Run this from the tested commit on its feature branch.

@@ -1,0 +1,175 @@
+name: Publish phone preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open pull request number
+        required: true
+        type: number
+      commit:
+        description: Exact pull request head SHA to build
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: phone-preview
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: read
+    steps:
+      - name: Confirm the PR head and checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]*$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
+          jq -e --arg sha "$COMMIT" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and .base.ref == "main" and
+            .head.repo.full_name == $repo and .head.sha == $sha
+          ' <<< "$pr" >/dev/null
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -X GET \
+            -f event=pull_request -f head_sha="$COMMIT" -F per_page=20)"
+          if ! jq -e --argjson pr "$PR" '
+            any(.workflow_runs[]; .conclusion == "success" and
+              any(.pull_requests[]; .number == $pr))
+          ' <<< "$runs" >/dev/null; then
+            echo "Wait for PR checks on this commit to pass."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
+      - run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - run: ./gradlew :app:assemblePhoneTest :app:lintPhoneTest :app:testPhoneTestUnitTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: phone-preview-candidate
+          path: app/build/outputs/apk/phoneTest/app-phoneTest.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: phone-preview
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: phone-preview-candidate
+          path: candidate
+      - run: sdkmanager "build-tools;36.0.0"
+      - name: Check the package and next version code
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging candidate/app-phoneTest.apk)"
+          version_code="$(sed -n "s/^package: name='io.github.twocoolchampion.activitylogger' versionCode='\([0-9]*\)'.*/\1/p" <<< "$badging")"
+          [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
+          last_code="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -s '
+            [10, (.[][] | select(.draft == false) | (.body // "")
+              | split("\n")[] | select(test("^Android version code: [0-9]+$"))
+              | sub("^Android version code: "; "") | tonumber)] | max
+          ')"
+          if (( version_code <= last_code )); then
+            echo "Increase versionCode above $last_code and request a preview for the new commit."
+            exit 1
+          fi
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+      - name: Sign and verify the phone APK
+        env:
+          KEYSTORE_B64: ${{ secrets.PHONE_PREVIEW_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.PHONE_PREVIEW_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.PHONE_PREVIEW_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ vars.PHONE_PREVIEW_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_B64:?Set PHONE_PREVIEW_KEYSTORE_B64 in the phone-preview environment}"
+          : "${KEYSTORE_PASSWORD:?Set PHONE_PREVIEW_KEYSTORE_PASSWORD}"
+          : "${KEY_PASSWORD:?Set PHONE_PREVIEW_KEY_PASSWORD}"
+          : "${KEY_ALIAS:?Set PHONE_PREVIEW_KEY_ALIAS}"
+          umask 077
+          keystore="$(mktemp)"
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keystore"
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out ActivityLogger-phone-preview.apk candidate/app-phoneTest.apk
+          certificate="$("$signer" verify --print-certs ActivityLogger-phone-preview.apk)"
+          grep -Fxq 'Signer #1 certificate SHA-256 digest: c64d4713c22fd6c42e31afd109890f0f06e283a090c006216d1f7164862cf742' <<< "$certificate"
+          if grep -Fq 'Signer #2 certificate' <<< "$certificate"; then
+            echo "Expected exactly one APK signer."
+            exit 1
+          fi
+      - name: Publish and confirm the prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          COMMIT: ${{ inputs.commit }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
+          jq -e --arg sha "$COMMIT" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and .base.ref == "main" and
+            .head.repo.full_name == $repo and .head.sha == $sha
+          ' <<< "$pr" >/dev/null
+
+          tag="pr-$PR-preview-$VERSION_CODE"
+          apk="ActivityLogger-$tag.apk"
+          mv ActivityLogger-phone-preview.apk "$apk"
+          checksum="$(sha256sum "$apk" | cut -d ' ' -f 1)"
+          cat > preview-notes.md <<EOF_NOTES
+          Phone preview for PR #$PR
+
+          Commit: $COMMIT
+          Android version code: $VERSION_CODE
+          APK SHA-256: $checksum
+
+          PR checks and the phoneTest build, lint, and unit tests passed.
+          Install the APK over the existing Activity Logger app and leave feedback on the PR.
+          EOF_NOTES
+
+          # A previous attempt may have created the tag before its asset upload failed.
+          if ! gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --silent; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" \
+              -f sha="$COMMIT" --silent
+          fi
+          actual_commit="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)"
+          [[ "$actual_commit" == "$COMMIT" ]]
+
+          gh release create "$tag" "$apk" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --prerelease --latest=false --title "Activity Logger preview · PR #$PR · $VERSION_CODE" \
+            --notes-file preview-notes.md
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$apk" --dir verified
+          printf '%s  %s\n' "$checksum" "verified/$apk" | sha256sum --check
+          url="$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,isPrerelease,isDraft \
+            --jq 'select(.isPrerelease and (.isDraft | not)) | .url')"
+          [[ -n "$url" ]]
+          printf '[Download the signed phone preview](%s) for PR #%s.\n' "$url" "$PR" >> "$GITHUB_STEP_SUMMARY"
