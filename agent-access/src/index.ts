@@ -85,7 +85,10 @@ async function consent(request: Request, env: Env) {
       const pending = await oauth.beginConsent(authorization);
       pending.headers.set('Content-Type', 'text/html; charset=utf-8');
       pending.headers.set('Cache-Control', 'no-store');
-      pending.headers.set('Content-Security-Policy', "default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+      // Chromium applies form-action to redirects after a form submission.
+      const callbackOrigin = new URL(authorization.redirectUri).origin;
+      pending.headers.set('Content-Security-Policy',
+        `default-src 'none'; form-action 'self' ${callbackOrigin}; frame-ancestors 'none'`);
       return new Response(consentPage(details, pending.handle), { headers: pending.headers });
     }
 

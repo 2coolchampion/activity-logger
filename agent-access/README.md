@@ -39,6 +39,8 @@ In Antigravity, add an MCP server with `serverUrl` set to the HTTPS Worker URL e
 
 In OpenCode V2, run `opencode mcp add activity-logger --url <MCP URL>` in the project you want to use. Select it in `/mcps` or run `opencode mcp auth activity-logger` to authorize. From a remote host such as a Codespace, OpenCode may ask you to paste the full OAuth callback URL into its sign-in dialog. You can then use the same OpenCode instance from its web interface or pair the Android app to it. Stopping a Codespace stops its OpenCode process. The Worker is hosted independently. [OpenCode MCP setup](https://opencode.ai/docs/mcp-servers/)
 
+After selecting **Allow read access**, your browser opens OpenCode's callback URL. If the browser is on a different device from OpenCode and the loopback page fails to load, copy the full URL from the address bar into OpenCode's sign-in dialog. If Activity Logger says the sign-in request could not be verified, start a fresh sign-in in OpenCode. A submitted approval is single-use.
+
 For the fixture check, ask the agent to list notes created on November 28, 2026 UTC and read the newest one. The list should contain `sample-b`, `sample-a`, and `sample-start` in that order. The newest note suggests selecting several notes to share in one step.
 
 ## Cloudflare preview verification

@@ -50,6 +50,8 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
   const page = await fetch(authorize);
   const body = await page.text();
   assert.equal(page.status, 200, body);
+  assert.equal(page.headers.get('content-security-policy'),
+    `default-src 'none'; form-action 'self' ${new URL(redirectUri).origin}; frame-ancestors 'none'`);
   const cookie = page.headers.getSetCookie().map((entry) => entry.split(';')[0]).join('; ');
   const handle = body.match(/name="handle" value="([^"]+)"/)?.[1];
   assert.ok(cookie && handle);
