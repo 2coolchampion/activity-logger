@@ -1,0 +1,39 @@
+## 2026-12-01 · Database v3 · Drive backups v1 and v2
+
+Activity Logger 0.6.0 can copy the saved text of selected notes to the shared-notes service. The copy keeps the local ID with a `phone-` prefix, the capture time zone, and millisecond creation and edit timestamps. Older notes with only a recorded save timestamp keep that value as a legacy save time. Journal backup and restore use the local data, and sharing a restored note requires selecting it again.
+
+## 2026-11-24 · Database v3 · Drive backups v1 and v2
+
+Activity Logger 0.5.2 checks the local journal before downloading a Drive backup and rechecks before activating it. Restore stages one copy of the audio, verifies that Android can open an audio track, and reads note edits from staged files. Existing journals and Drive generations use the same formats. Fields, units, and history semantics follow the entries below.
+
+## 2026-11-23 · Database v3 · Drive backup v2
+
+Text history starts when this version is installed on a device. The date above identifies the schema change. A phone can upgrade or restore an older note on a later date.
+
+Each note keeps its original ID, creation time and capture time zone. Existing notes begin with a baseline containing their full saved text and its recorded save time. A baseline means “this text was available.” Earlier composing times, pauses and deletions are unknown.
+
+New edits record the phone’s time when its editor reports a text change. A keyboard may deliver several letters at once, for example when pasting or accepting a suggestion. Formatting is stored with the current note. Reading, closing and formatting a note leave its content-edit time alone.
+
+## Understanding a writing burst
+
+The default pause is three seconds. Consecutive changes of the same kind within the interval form a burst. Reaching the interval starts a new burst on the next change. Inserting, deleting or replacing text begins a separate burst when the kind changes. A burst ends at its last text change, including when the phone is locked or the app is closed during the pause.
+
+In the database, note_changes stores one row per recorded change. Within a note, sequence gives replay order. group_id is the sequence of the first change in the burst. at_ms is the input time in Unix milliseconds. kind identifies a baseline, insertion, deletion or replacement. offset is a zero-based UTF-16 position in the preceding text. Apply the change by replacing removed at that position with inserted. A baseline starts the replay from an empty string. gap_ms records the configured pause interval at that edit. It is empty for a baseline. In text_logs, legacy_updated_at marks an updated_at value inherited from the older save behavior. The latest formatting is stored in format_json. Each entry in its JSON array is [style, start, end], with a zero-based UTF-16 start and exclusive end. The style codes are h1, h2, b, i, u and s. An empty formatting string represents plain text.
+
+To compare candidate intervals, use individual changes in sequence order. Exclude baselines, subtract adjacent input times within each note and count how many typing bursts each interval would produce. Keep insertions, deletions and replacements distinct. Device clock adjustments can affect elapsed times.
+
+## Reading a Drive backup
+
+Open a generation manifest in the backup folder and check format_version. In v2, each text entry’s payload references its current UTF-8 text file and is null for a cleared note. formatting references its current style file when present. Follow edit_chunks in order. Each reference names a Drive object by drive_id and includes byte_count and sha256 for verification. The same object can appear in more than one backup generation.
+
+Each edit chunk contains up to 512 changes and 8 MiB, with one JSON object per line. Read sequence, group_id, at_ms, kind, offset_utf16, removed, inserted and gap_ms. The offset counts UTF-16 code units. The recorded interval is in milliseconds. A legacy baseline has kind “baseline” and a null interval. For the end time of a burst use at_ms on its last sequence. Reading a single generation provides the history of its included notes through that snapshot.
+
+## 2026-11-18 · Database v2 · Drive backup v1
+
+Text notes first appeared in database v2. A note stored its current plain text, creation time, capture time zone and most recent save time. Reopening a note and pressing Done could refresh that save time even when the wording stayed the same. Each Drive backup generation preserved the text available when it was backed up.
+
+Restoring a v1 generation in the newer app creates a baseline from its saved text. The original Drive generation remains available for future restores. Two older generations can show different wording, but the time spent writing between them is unknown.
+
+## 2026-11-18 · Database v1
+
+The initial database stored voice recordings and their capture metadata. Text-note records began with database v2.
