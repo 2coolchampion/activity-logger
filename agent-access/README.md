@@ -36,3 +36,52 @@ For a manual fixture test, apply the migrations with `npx wrangler d1 migrations
 3. For a schema change, run `npx wrangler d1 migrations apply NOTES --remote --config wrangler.deploy.json`. Deploy with `npx wrangler deploy --config wrangler.deploy.json`. The existing Worker keeps `OWNER_ACCESS_CODE` in its secrets. Verify `/health` and the workflow with a disposable note, then stop sharing that note.
 
 For a separate environment, create its own D1 database and KV namespace and use that environment's HTTPS origin. Set `OWNER_ACCESS_CODE` as a Worker secret using a new 64-character lowercase hex code. Dynamic client registration is off by default. Set `ENABLE_DCR` to `true` only for an environment that needs it. Keep fixture imports in the disposable environment.
+
+## Run the synthetic sync proof
+
+The fixture Worker uses a separate entry point and D1 binding in `wrangler.fixture.jsonc`. It accepts only the four synthetic walk texts and requires distinct credentials for Android and the second client. Its `/v1/fixture` routes are separate from shared copies and MCP.
+
+### Automated Android restart and recovery
+
+Use a disposable emulator with an empty fixture, Node.js 22 or later, `openssl`, and the Android tools in the development handbook. From the repository root, set `ANDROID_SERIAL` to that emulator and run the connected checks. Then run the staged proof from `agent-access/`.
+
+```sh
+export ANDROID_SERIAL=emulator-5554
+./gradlew :app:connectedDebugAndroidTest
+cd agent-access
+npm ci
+node --test test/android-fixture-probe.mjs
+```
+
+The staged proof starts a new local Worker and disposable D1, puts an HTTPS relay in front of it with a generated certificate, and uses `adb reverse`. The probe starts fresh Android processes, opens the regular text editor in the fixture, checks the pending state while its transport is disconnected, and checks both recovery clipboard actions. The second client reads through the API and checks the feed before Android retries. `npm test` also exercises an actual socket drop after commit, a later replay, a same-ID payload mismatch, and repeated delivery of a feed page over the relay.
+
+### Provision a private HTTPS fixture for phone review
+
+In the owner-approved Cloudflare account, create a **dedicated** D1 database for the fixture. Copy `wrangler.fixture.jsonc` to `wrangler.fixture.deploy.json` and fill in the isolated Worker name and D1 database name and ID under `SYNC`. Use a Workers HTTPS hostname for this fixture. Use two independent random 64-character lowercase hex keys from private storage. Put them into the fixture Worker's secret store as `FIXTURE_KEY_A` and `FIXTURE_KEY_B`. Keep the Android key and second-client key in separate client contexts.
+
+With the fixture config selected, apply its migrations and deploy it. Provision the secrets with `wrangler secret put` against that same config. An unauthenticated `GET /v1/fixture` must return HTTP 401 before phone review.
+
+```sh
+npx wrangler d1 migrations apply SYNC --remote --config wrangler.fixture.deploy.json
+npx wrangler deploy --config wrangler.fixture.deploy.json
+npx wrangler secret put FIXTURE_KEY_A --config wrangler.fixture.deploy.json
+npx wrangler secret put FIXTURE_KEY_B --config wrangler.fixture.deploy.json
+```
+
+### Read or edit from the second client
+
+Set `FIXTURE_ORIGIN` and `FIXTURE_KEY_B` from private storage in the second client's environment. From `agent-access/`, use the first feed page to find the note ID. Each page contains at most one accepted change. Pass its `cursor` to the next `feed` command, and repeat the same cursor to observe the same page.
+
+```sh
+node fixtures/sync-client.mjs feed
+node fixtures/sync-client.mjs read "$note_id"
+node fixtures/sync-client.mjs feed "$cursor"
+```
+
+To prepare an independent offline edit, save the accepted revision and disconnect the second client. Prepare the replacement from that local copy. Reconnect B and send the same saved operation file if the reply is lost. Set `note_id` to the ID from the first feed page.
+
+```sh
+node fixtures/sync-client.mjs read "$note_id" > accepted.json
+node fixtures/sync-client.mjs edit 'Walked 15 minutes.' < accepted.json > operation.json
+node fixtures/sync-client.mjs send < operation.json
+```

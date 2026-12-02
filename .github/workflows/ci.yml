@@ -42,3 +42,45 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm test
+
+  android-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: agent-access/package-lock.json
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
+        with:
+          packages: platforms;android-36 build-tools;36.0.0 emulator system-images;android-30;default;x86_64
+          log-accepted-android-sdk-licenses: false
+      - run: npm ci --prefix agent-access
+      - name: Run connected tests and the synthetic sync proof
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          printf 'no\n' | avdmanager create avd --name activity-logger-fixture --package 'system-images;android-30;default;x86_64'
+          emulator_log="$RUNNER_TEMP/activity-logger-emulator.log"
+          "$ANDROID_HOME/emulator/emulator" -avd activity-logger-fixture \
+            -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -port 5554 > "$emulator_log" 2>&1 &
+          emulator_pid=$!
+          trap 'status=$?; kill "$emulator_pid" 2>/dev/null || true; if (( status )); then tail -100 "$emulator_log"; fi' EXIT
+          export ANDROID_SERIAL=emulator-5554
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r" | rg -qx 1; do sleep 2; done'
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+          ./gradlew :app:connectedDebugAndroidTest
+          cd agent-access
+          node --test test/android-fixture-probe.mjs

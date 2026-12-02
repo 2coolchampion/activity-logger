@@ -3,3 +3,4 @@
 /.dev.vars*
 /.env*
 /wrangler.deploy.json
+/wrangler.fixture.deploy.json

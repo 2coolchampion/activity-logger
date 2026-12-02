@@ -45,6 +45,7 @@ internal fun NoteEditorPanel(
     onChange: (String, String, Int?, Int?) -> Unit,
     onDone: () -> Unit,
     loadHistory: suspend (String) -> List<NoteChange>,
+    plainTextOnly: Boolean = false,
 ) = key(editor.id) {
     var field by remember { mutableStateOf<NativeNoteField?>(null) }
     var selectedStyles by remember { mutableStateOf(emptySet<NoteStyle>()) }
@@ -56,51 +57,56 @@ internal fun NoteEditorPanel(
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             JournalBackButton(enabled = !saving, onClick = onDone)
-            Box {
-                val heading = when {
-                    NoteStyle.H1 in selectedStyles -> "H1"
-                    NoteStyle.H2 in selectedStyles -> "H2"
-                    else -> "Normal"
-                }
-                TextButton(enabled = !saving, onClick = { showHeadings = true },
-                    modifier = Modifier.semantics { contentDescription = "Paragraph style, $heading" }) { Text(heading) }
-                DropdownMenu(expanded = showHeadings, onDismissRequest = { showHeadings = false }) {
-                    listOf(null, NoteStyle.H1, NoteStyle.H2).forEach { style ->
-                        DropdownMenuItem(text = { Text(style?.label ?: "Normal") }, onClick = {
-                            field?.applyStyle(style)
-                            showHeadings = false
-                        })
+            if (plainTextOnly) {
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = onDone, enabled = !saving) { Text("Done") }
+            } else {
+                Box {
+                    val heading = when {
+                        NoteStyle.H1 in selectedStyles -> "H1"
+                        NoteStyle.H2 in selectedStyles -> "H2"
+                        else -> "Normal"
                     }
-                }
-            }
-            val inlineStyles = listOf(NoteStyle.BOLD to "B", NoteStyle.ITALIC to "I",
-                NoteStyle.UNDERLINE to "U", NoteStyle.STRIKE to "S")
-            inlineStyles.forEach { (style, label) ->
-                val active = style in selectedStyles
-                Box(
-                    Modifier.weight(1f, fill = false).widthIn(max = 48.dp).fillMaxWidth().height(48.dp)
-                        .clickable(enabled = !saving, role = Role.Button) { field?.applyStyle(style) }
-                        .semantics { contentDescription = style.label; selected = active },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
-                    ) {
-                        Text(label, Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            fontWeight = if (style == NoteStyle.BOLD) FontWeight.Bold else null,
-                            fontStyle = if (style == NoteStyle.ITALIC) FontStyle.Italic else null,
-                            textDecoration = when (style) {
-                                NoteStyle.UNDERLINE -> TextDecoration.Underline
-                                NoteStyle.STRIKE -> TextDecoration.LineThrough
-                                else -> null
+                    TextButton(enabled = !saving, onClick = { showHeadings = true },
+                        modifier = Modifier.semantics { contentDescription = "Paragraph style, $heading" }) { Text(heading) }
+                    DropdownMenu(expanded = showHeadings, onDismissRequest = { showHeadings = false }) {
+                        listOf(null, NoteStyle.H1, NoteStyle.H2).forEach { style ->
+                            DropdownMenuItem(text = { Text(style?.label ?: "Normal") }, onClick = {
+                                field?.applyStyle(style)
+                                showHeadings = false
                             })
+                        }
                     }
                 }
-            }
-            Spacer(Modifier.weight(.15f))
-            IconButton(onClick = { showHistory = true }, enabled = !saving) {
-                Icon(painterResource(R.drawable.ic_note_history), contentDescription = "Note history")
+                val inlineStyles = listOf(NoteStyle.BOLD to "B", NoteStyle.ITALIC to "I",
+                    NoteStyle.UNDERLINE to "U", NoteStyle.STRIKE to "S")
+                inlineStyles.forEach { (style, label) ->
+                    val active = style in selectedStyles
+                    Box(
+                        Modifier.weight(1f, fill = false).widthIn(max = 48.dp).fillMaxWidth().height(48.dp)
+                            .clickable(enabled = !saving, role = Role.Button) { field?.applyStyle(style) }
+                            .semantics { contentDescription = style.label; selected = active },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surface,
+                        ) {
+                            Text(label, Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                fontWeight = if (style == NoteStyle.BOLD) FontWeight.Bold else null,
+                                fontStyle = if (style == NoteStyle.ITALIC) FontStyle.Italic else null,
+                                textDecoration = when (style) {
+                                    NoteStyle.UNDERLINE -> TextDecoration.Underline
+                                    NoteStyle.STRIKE -> TextDecoration.LineThrough
+                                    else -> null
+                                })
+                        }
+                    }
+                }
+                Spacer(Modifier.weight(.15f))
+                IconButton(onClick = { showHistory = true }, enabled = !saving) {
+                    Icon(painterResource(R.drawable.ic_note_history), contentDescription = "Note history")
+                }
             }
         }
         if (notice != null || sizeWarning) {
