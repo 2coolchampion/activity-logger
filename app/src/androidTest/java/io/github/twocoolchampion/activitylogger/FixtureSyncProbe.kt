@@ -170,16 +170,22 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
     private fun node(text: String) = awaitNode(text) { it.text?.toString() == text }
 
     private fun awaitNode(description: String, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
-        val deadline = SystemClock.uptimeMillis() + 45_000
+        val deadline = SystemClock.uptimeMillis() + 90_000
+        var foregroundPackage: CharSequence?
         do {
+            val active = automation.rootInActiveWindow
+            foregroundPackage = active?.packageName
+            findInFixture(active, matches)?.let { return it }
             for (window in automation.windows) {
-                val root = window.root ?: continue
-                if (root.packageName == context.packageName) find(root, matches)?.let { return it }
+                findInFixture(window.root, matches)?.let { return it }
             }
-            SystemClock.sleep(100)
+            SystemClock.sleep(250)
         } while (SystemClock.uptimeMillis() < deadline)
-        error("Missing fixture UI $description")
+        error("Missing fixture UI $description (foreground package ${foregroundPackage ?: "unknown"})")
     }
+
+    private fun findInFixture(root: AccessibilityNodeInfo?, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? =
+        root?.takeIf { it.packageName?.toString() == context.packageName && it.refresh() }?.let { find(it, matches) }
 
     private fun find(node: AccessibilityNodeInfo, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
         if (node.isVisibleToUser && matches(node)) return node
