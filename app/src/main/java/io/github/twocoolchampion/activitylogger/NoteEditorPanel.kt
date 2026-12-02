@@ -46,6 +46,7 @@ internal fun NoteEditorPanel(
     onDone: () -> Unit,
     loadHistory: suspend (String) -> List<NoteChange>,
     plainTextOnly: Boolean = false,
+    onBack: () -> Unit = onDone,
 ) = key(editor.id) {
     var field by remember { mutableStateOf<NativeNoteField?>(null) }
     var selectedStyles by remember { mutableStateOf(emptySet<NoteStyle>()) }
@@ -56,7 +57,7 @@ internal fun NoteEditorPanel(
     val foreground = MaterialTheme.colorScheme.onSurface.toArgb()
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            JournalBackButton(enabled = !saving, onClick = onDone)
+            JournalBackButton(enabled = !saving, onClick = onBack)
             if (plainTextOnly) {
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDone, enabled = !saving) { Text("Done") }

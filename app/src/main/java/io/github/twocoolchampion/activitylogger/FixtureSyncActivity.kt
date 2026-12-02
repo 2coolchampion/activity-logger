@@ -144,7 +144,15 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
         }
     }
 
-    BackHandler(enabled = editing != null, onBack = ::save)
+    fun leaveEditor() {
+        if (saving) return
+        if (editing?.editor?.text in fixtureTexts) save() else {
+            editing = null
+            notice = null
+        }
+    }
+
+    BackHandler(enabled = editing != null, onBack = ::leaveEditor)
     Scaffold { insets ->
         val opened = editing
         if (opened != null) {
@@ -153,7 +161,7 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
                     onChange = { text, _, _, _ ->
                         editing = opened.copy(editor = opened.editor.copy(text = text))
                         notice = null
-                    }, onDone = ::save, loadHistory = { emptyList() }, plainTextOnly = true,
+                    }, onDone = ::save, loadHistory = { emptyList() }, plainTextOnly = true, onBack = ::leaveEditor,
                 )
             }
         } else {

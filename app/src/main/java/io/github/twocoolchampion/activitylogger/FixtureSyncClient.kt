@@ -31,10 +31,11 @@ internal class FixtureConnection private constructor(val origin: String, val key
 
         fun parse(origin: String, key: String): FixtureConnection? {
             val uri = runCatching { URI(origin.trim()) }.getOrNull() ?: return null
+            val credential = key.trim()
             if (uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null ||
                 uri.path !in listOf("", "/") || uri.query != null || uri.fragment != null ||
-                !Regex("[a-f0-9]{64}").matches(key)) return null
-            return FixtureConnection(uri.toString().removeSuffix("/"), key)
+                !Regex("[a-f0-9]{64}").matches(credential)) return null
+            return FixtureConnection(uri.toString().removeSuffix("/"), credential)
         }
 
         private fun connectionFile(context: Context) = AtomicFile(File(context.noBackupFilesDir, "synthetic-sync-connection.json"))
