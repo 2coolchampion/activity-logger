@@ -21,3 +21,17 @@ Test upgrades and restores on fixtures or copies. Preserve existing journals and
 When the owner expects a phone build, verify the published GitHub prerelease has the signed APK and points to the exact tested commit. When another agent needs to continue, push the source and put the commands, decisions, and remaining checks in the repository, pull request, or release notes. The handbook specifies how to verify each handoff.
 
 For specialized workflows, use the [skills index](.agents/skills/INDEX.md) and read the matching skill when it applies.
+
+## Agent skills
+
+### Issue tracker
+
+Activity Logger uses GitHub Issues. See [Issue tracker](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+The five triage roles use the matching GitHub label names. See [Triage labels](docs/agents/triage-labels.md).
+
+### Domain docs
+
+Activity Logger uses a single domain context. See [Domain docs](docs/agents/domain.md).
