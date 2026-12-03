@@ -34,9 +34,10 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                 click("Close preview details")
                 val edited = MigrationFixture.FORMATTED_TEXT + "!"
                 setEditorText(MigrationFixture.FORMATTED_TEXT, edited)
+                editorText(edited)
                 node("Verified checkpoint ${original.checkpointId.take(12)} · 2 saved notes")
                 check(preview(journal) == original)
-                click("Done")
+                click("Back")
                 noteCard(edited)
                 check(journal.history.getNote(MigrationFixture.FORMATTED_ID)?.text == edited)
                 check(preview(journal) == original)
@@ -54,10 +55,12 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                 check(sourceState(journal) == beforeFailure)
                 discard(journal)
                 check(sourceState(journal) == beforeFailure)
+                openEditor(edited)
+                click("Back")
                 play(journal)
 
                 openMenu("Trash")
-                node(MigrationFixture.TRASHED_TEXT)
+                node(MigrationFixture.TRASHED_TEXT) { it.text?.contains(MigrationFixture.TRASHED_TEXT) == true }
                 click("Restore")
                 node("No logs in Trash.")
                 check(journal.history.getNote(MigrationFixture.TRASHED_ID)?.trashedAtMillis == null)
@@ -207,10 +210,18 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     }
 
     private fun setEditorText(original: String, replacement: String) {
-        check(noteCard(original).performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not open the fixture note" }
-        val editor = node("normal editor") { it.isEditable && it.text?.toString() == original }
+        val editor = openEditor(original)
         val input = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, replacement) }
         check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input)) { "The normal note editor could not save the fixture edit" }
+    }
+
+    private fun openEditor(text: String): AccessibilityNodeInfo {
+        check(noteCard(text).performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not open the fixture note" }
+        return editorText(text)
+    }
+
+    private fun editorText(text: String): AccessibilityNodeInfo = node("normal editor with $text") {
+        it.isEditable && it.text?.toString() == text
     }
 
     private fun noteCard(text: String): AccessibilityNodeInfo = node("journal card for $text", activeWindowOnly = true) { card ->
