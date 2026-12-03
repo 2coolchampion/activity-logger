@@ -37,7 +37,7 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                 node("Verified checkpoint ${original.checkpointId.take(12)} · 2 saved notes")
                 check(preview(journal) == original)
                 click("Done")
-                node(edited)
+                noteCard(edited)
                 check(journal.history.getNote(MigrationFixture.FORMATTED_ID)?.text == edited)
                 check(preview(journal) == original)
                 click("Fresh preview")
@@ -207,10 +207,16 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     }
 
     private fun setEditorText(original: String, replacement: String) {
-        click(original)
+        check(noteCard(original).performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Could not open the fixture note" }
         val editor = node("normal editor") { it.isEditable && it.text?.toString() == original }
         val input = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, replacement) }
         check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input)) { "The normal note editor could not save the fixture edit" }
+    }
+
+    private fun noteCard(text: String): AccessibilityNodeInfo = node("journal card for $text", activeWindowOnly = true) { card ->
+        card.isEnabled && card.actionList.any {
+            it.id == AccessibilityNodeInfo.ACTION_CLICK && it.label?.toString() == "Open note"
+        } && find(card) { it.text?.contains(text) == true } != null
     }
 
     private fun play(journal: MigrationFixtureJournal) {
@@ -234,13 +240,18 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
         check(target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { "Could not click $label" }
     }
 
-    private fun node(label: String, matches: (AccessibilityNodeInfo) -> Boolean = { describes(it, label) }): AccessibilityNodeInfo {
+    private fun node(
+        label: String,
+        activeWindowOnly: Boolean = false,
+        matches: (AccessibilityNodeInfo) -> Boolean = { describes(it, label) },
+    ): AccessibilityNodeInfo {
         val info = automation.serviceInfo
         info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         automation.serviceInfo = info
         val deadline = SystemClock.uptimeMillis() + 40_000L
         do {
-            val roots = listOfNotNull(automation.rootInActiveWindow) + automation.windows.mapNotNull { it.root }
+            val active = listOfNotNull(automation.rootInActiveWindow)
+            val roots = if (activeWindowOnly) active else active + automation.windows.mapNotNull { it.root }
             for (root in roots) {
                 if (root.packageName?.toString() == context.packageName) find(root, matches)?.let { return it }
             }
