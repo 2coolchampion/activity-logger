@@ -8,8 +8,13 @@ import OAuthProvider, {
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
 import { createMcpHandler } from '@modelcontextprotocol/server';
+import fixtureSync from './fixture-sync';
 import { createNotesServer } from './notes';
+import { escapeHtml, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
 import { manageShares } from './sharing';
+import { reviewSyncedQuery } from './synced-approval';
+import { createSyncedQueryServer } from './synced-query';
+import { approvalPath, syncedScope, type Connection } from './synced-query-store';
 
 interface Env {
   NOTES: D1Database;
@@ -18,12 +23,22 @@ interface Env {
   PUBLIC_ORIGIN: string;
   OWNER_ACCESS_CODE?: string;
   ENABLE_DCR?: string;
+  SYNCED_QUERY_FIXTURE?: string;
+  SYNC?: D1Database;
+  FIXTURE_KEY_A?: string;
+  FIXTURE_KEY_B?: string;
 }
 
 const readScope = 'notes:read';
-const scopes = [readScope, 'offline_access'];
-const accessCode = /^[a-f0-9]{64}$/;
-const encoder = new TextEncoder();
+const offlineScope = 'offline_access';
+
+function syncedFixture(env: Env) {
+  return env.SYNCED_QUERY_FIXTURE === 'true' ? env.SYNC : undefined;
+}
+
+function allowedScopes(env: Env) {
+  return syncedFixture(env) ? [readScope, syncedScope, offlineScope] : [readScope, offlineScope];
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -33,6 +48,14 @@ export default {
 
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
+    const sync = syncedFixture(env);
+    if (sync && (url.pathname === '/v1/fixture' || url.pathname.startsWith('/v1/fixture/'))) {
+      return fixtureSync.fetch(request, { ...env, SYNC: sync });
+    }
+    if (sync && url.pathname.startsWith(approvalPath)) {
+      if (!ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) return new Response('Service unavailable.', { status: 503 });
+      return reviewSyncedQuery(request, url, sync, env.OWNER_ACCESS_CODE!);
+    }
     if (url.pathname === '/sharing/notes' || url.pathname.startsWith('/sharing/notes/')) {
       const code = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
       if (!code || !matchesOwnerCode(code, env.OWNER_ACCESS_CODE)) {
@@ -40,7 +63,7 @@ export default {
       }
       return manageShares(request, url, env.NOTES);
     }
-    if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !accessCode.test(env.OWNER_ACCESS_CODE ?? '')) {
+    if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) {
       return new Response('The owner access code has not been configured.', { status: 503 });
     }
 
@@ -49,16 +72,24 @@ export default {
       apiHandler: {
         async fetch(req, bindings, context) {
           if (new URL(req.url).pathname !== '/mcp') return new Response('Not found.', { status: 404 });
-          const auth = (context as OAuthResourceContext<unknown>).auth;
-          if (auth.userId !== await ownerId(bindings.OWNER_ACCESS_CODE!)) {
+          const { auth, props } = context as OAuthResourceContext<{ connection?: Connection }>;
+          const owner = await ownerId(bindings.OWNER_ACCESS_CODE!);
+          if (auth.userId !== owner) {
             return new Response('This connection has expired. Sign in again.', {
               status: 401,
               headers: { 'WWW-Authenticate': `Bearer error="invalid_token", resource_metadata="${url.origin}/.well-known/oauth-protected-resource/mcp"` },
             });
           }
-          if (!auth.scope.includes(readScope)) return insufficientScope(auth, [readScope]);
+          const sync = syncedFixture(bindings);
+          const synced = auth.scope.includes(syncedScope);
+          const legacy = auth.scope.includes(readScope);
+          const connection = props?.connection;
+          if (synced && (legacy || !sync || !connection)) return insufficientScope(auth, [syncedScope]);
+          if (!synced && !legacy) return insufficientScope(auth, [readScope]);
 
-          const handler = createMcpHandler(() => createNotesServer(bindings.NOTES), {
+          const handler = createMcpHandler(() => synced
+            ? createSyncedQueryServer(sync!, url.origin, owner, connection!)
+            : createNotesServer(bindings.NOTES), {
             maxRequestBodySize: 64 * 1024,
           });
           return handler.fetch(req);
@@ -69,7 +100,7 @@ export default {
       tokenEndpoint: '/oauth/token',
       clientRegistrationEndpoint: env.ENABLE_DCR === 'true' ? '/oauth/register' : undefined,
       clientIdMetadataDocumentEnabled: true,
-      scopesSupported: scopes,
+      scopesSupported: allowedScopes(env),
       requiredScopes: [readScope],
       accessTokenTTL: 15 * 60,
       refreshTokenTTL: 7 * 24 * 60 * 60,
@@ -86,7 +117,9 @@ async function consent(request: Request, env: Env) {
   try {
     if (request.method === 'GET') {
       const authorization = await oauth.parseAuthRequest(request);
-      if (authorization.scope.some((scope) => !scopes.includes(scope))) {
+      const synced = authorization.scope.includes(syncedScope);
+      if (authorization.scope.some((scope) => !allowedScopes(env).includes(scope))
+        || (synced && authorization.scope.includes(readScope))) {
         return Response.redirect(authorizationErrorRedirect(authorization, 'invalid_scope'), 302);
       }
       const details = await oauth.describeConsent(authorization);
@@ -97,7 +130,7 @@ async function consent(request: Request, env: Env) {
       const callbackOrigin = new URL(authorization.redirectUri).origin;
       pending.headers.set('Content-Security-Policy',
         `default-src 'none'; form-action 'self' ${callbackOrigin}; frame-ancestors 'none'`);
-      return new Response(consentPage(details, pending.handle), { headers: pending.headers });
+      return new Response(consentPage(details, pending.handle, synced), { headers: pending.headers });
     }
 
     if (request.method !== 'POST') return new Response('Method not allowed.', { status: 405 });
@@ -123,14 +156,26 @@ async function consent(request: Request, env: Env) {
     }
 
     const approved = await oauth.approveConsent(request, handle);
-    const scope = [readScope];
-    if (approved.request.scope.includes('offline_access')) scope.push('offline_access');
+    const synced = approved.request.scope.includes(syncedScope);
+    if (synced && (!syncedFixture(env) || approved.request.scope.includes(readScope))) {
+      return new Response('This sign-in scope is unavailable.', { status: 400 });
+    }
+    const scope = [synced ? syncedScope : readScope];
+    if (approved.request.scope.includes(offlineScope)) scope.push(offlineScope);
+    let connection: Connection | undefined;
+    if (synced) {
+      const details = await oauth.describeConsent(approved.request);
+      const id = crypto.randomUUID();
+      connection = { id, label: `${details.clientName.slice(0, 100)} · ${id.slice(0, 8)}` };
+    }
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,
       userId: await ownerId(expected),
       metadata: {},
       scope,
-      props: {},
+      props: synced ? { connection } : {},
+      // Two consented grants for the same harness client must have independent connection identities.
+      ...(syncedFixture(env) ? { revokeExistingGrants: false } : {}),
     });
     approved.headers.set('Location', redirectTo);
     return new Response(null, { status: 302, headers: approved.headers });
@@ -146,21 +191,7 @@ async function consent(request: Request, env: Env) {
   }
 }
 
-function matchesOwnerCode(code: string, expected?: string) {
-  return expected !== undefined && accessCode.test(expected) && accessCode.test(code)
-    && crypto.subtle.timingSafeEqual(encoder.encode(code), encoder.encode(expected));
-}
-
-async function ownerId(code: string) {
-  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(code));
-  return `owner-${btoa(String.fromCharCode(...new Uint8Array(digest)))}`;
-}
-
-function escapeHtml(value: string) {
-  return value.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
-}
-
-function consentPage(details: ConsentDescription, handle: string) {
+function consentPage(details: ConsentDescription, handle: string, synced: boolean) {
   const clientDomain = details.clientDomain
     ? `Client domain <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : 'This client supplied its own name.';
@@ -171,13 +202,15 @@ function consentPage(details: ConsentDescription, handle: string) {
 <title>Connect to Activity Logger</title>
 <main>
   <h1>Connect to Activity Logger</h1>
-  <p>Allow <strong>${escapeHtml(details.clientName)}</strong> to read your shared notes?</p>
+  <p>Allow <strong>${escapeHtml(details.clientName)}</strong> to ${synced
+    ? 'request one-time approval for synced-text queries? Each query needs your approval.'
+    : 'read your shared notes?'}</p>
   <p>${clientDomain} Sign-in returns to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
   ${details.redirectIsLoopback ? '<p>Continue if you just started connecting from an app on your computer.</p>' : ''}
   <form method="post">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>
-    <button name="decision" value="approve">Allow read access</button>
+    <button name="decision" value="approve">${synced ? 'Connect' : 'Allow read access'}</button>
     <button name="decision" value="deny">Deny</button>
   </form>
 </main>
