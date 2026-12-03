@@ -53,7 +53,7 @@ npm ci
 node --test test/android-fixture-probe.mjs
 ```
 
-The staged proof starts a new local Worker and disposable D1, puts an HTTPS relay in front of it with a generated certificate, and uses `adb reverse`. The probe starts fresh Android processes, opens the regular text editor in the fixture, checks the pending state while its transport is disconnected, and checks both recovery clipboard actions. The second client reads through the API and checks the feed before Android retries. `npm test` also exercises an actual socket drop after commit, a later replay, a same-ID payload mismatch, and repeated delivery of a feed page over the relay.
+The staged proof starts a new local Worker and disposable D1, puts an HTTPS relay in front of it with a generated certificate, and uses `adb reverse`. The probe starts fresh Android processes, opens the regular text editor in the fixture, checks the pending state while its transport is disconnected, and checks both recovery clipboard actions. The second client reads through the API and checks the feed before Android retries. The deletion phases then start with the same accepted revision on both clients. They check the ordered tombstone, pending and conflict text across compaction and snapshot catch-up, a lost deleted reply and its replay, copying the stale text after a new process starts, and saving it under a new ID. `npm test` also exercises a relay socket drop after commit, same-ID payload mismatches, repeated feed pages, and attempts to reuse a retired ID from the old synthetic backup manifest.
 
 ### Provision a private HTTPS fixture for phone review
 
@@ -85,3 +85,17 @@ node fixtures/sync-client.mjs read "$note_id" > accepted.json
 node fixtures/sync-client.mjs edit 'Walked 15 minutes.' < accepted.json > operation.json
 node fixtures/sync-client.mjs send < operation.json
 ```
+
+### Delete from the second client and recover an Android edit
+
+Open **Menu → Synthetic sync** and sync a walk note before pausing automatic sync. On the phone, change it to another of the allowed walk texts in the regular editor. Save the edit while sync is paused. From the second client, capture and delete that same accepted revision.
+
+```sh
+node fixtures/sync-client.mjs read "$note_id" > accepted.json
+node fixtures/sync-client.mjs delete < accepted.json > deletion.json
+node fixtures/sync-client.mjs send < deletion.json
+```
+
+Resume sync on Android. The original disappears. Open **Recover deleted edits**, check the complete offline text and tap **Copy offline edit**. To create a separate note, tap **Save as new note** and **Done**. You can compare the new ID with the original using Client B's feed or snapshot. For a retry check, tap **Drop next reply** before resuming; once **Retry saved write** appears, restart the app and use that action.
+
+The fixture's Client B can run `node fixtures/sync-client.mjs compact` to trim its feed to the latest checkpoint. A client with an older retained cursor gets HTTP 410 (`resync_required`). `node fixtures/sync-client.mjs snapshot` returns the accepted notes, retired identities and checkpoint. Resume with `feed CHECKPOINT`. Compact only while running a disposable fixture proof, since it forces other stale fixture readers to refresh.

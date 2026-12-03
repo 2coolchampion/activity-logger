@@ -10,7 +10,8 @@ interface OutcomeRow {
   note_id: string;
   result_revision: number | null;
   result_text: string | null;
-  cursor: string | null;
+  operation_kind: 'save' | 'delete';
+  deleted_revision: number | null;
   client: string;
   base_revision: number | null;
   incoming_text: string;
@@ -21,16 +22,26 @@ const journal = 'synthetic-walk';
 const prefix = '/v1/fixture';
 const keyPattern = /^[a-f0-9]{64}$/;
 const uuid = z.uuid();
-const operation = z.strictObject({
-  journalId: z.literal(journal),
-  operationId: uuid,
-  noteId: uuid,
-  baseRevision: z.int().positive().nullable(),
-  text: z.enum(['Walked 5 minutes.', 'Walked 10 minutes.', 'Walked 15 minutes.', 'Walked 20 minutes.']),
-});
-const current = `SELECT * FROM operations
-  WHERE journal = ?1 AND note_id = ?2 AND accepted = 1
-  ORDER BY result_revision DESC LIMIT 1`;
+interface FeedRow {
+  note_id: string;
+  revision: number;
+  text: string | null;
+  cursor: string;
+}
+
+const operationIdentity = { journalId: z.literal(journal), operationId: uuid, noteId: uuid };
+const operation = z.union([
+  z.strictObject({
+    ...operationIdentity,
+    baseRevision: z.int().positive().nullable(),
+    text: z.enum(['Walked 5 minutes.', 'Walked 10 minutes.', 'Walked 15 minutes.', 'Walked 20 minutes.']),
+  }),
+  z.strictObject({ ...operationIdentity, baseRevision: z.int().positive(), kind: z.literal('delete') }),
+]);
+const current = `SELECT * FROM operations AS o
+  WHERE journal = ?1 AND note_id = ?2 AND accepted = 1 AND NOT EXISTS (
+    SELECT 1 FROM retired_notes WHERE journal = o.journal AND note_id = o.note_id
+  ) ORDER BY result_revision DESC LIMIT 1`;
 const encoder = new TextEncoder();
 
 export default {
@@ -41,9 +52,13 @@ export default {
     if (!client) return error('unauthorized', 401);
     const path = url.pathname.slice(prefix.length);
     if (request.method === 'POST' && path === '/operations') return write(request, env.SYNC, client);
+    if (request.method === 'POST' && path === '/compact') {
+      return client === 'b' ? compact(env.SYNC) : error('forbidden', 403);
+    }
     if (request.method === 'GET') {
       if (path === '') return json({ journal, client });
       if (path === '/changes') return changes(url, env.SYNC);
+      if (path === '/snapshot') return snapshot(env.SYNC);
       if (path.startsWith('/notes/') && uuid.safeParse(path.slice(7)).success) {
         const row = await env.SYNC.prepare(current).bind(journal, path.slice(7)).first<OutcomeRow>();
         if (row) return json(note(row));
@@ -67,51 +82,114 @@ function authenticate(request: Request, env: FixtureEnv) {
 async function write(request: Request, db: D1Database, client: string) {
   const parsed = operation.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return error('invalid_operation', 400);
-  const { operationId, noteId, baseRevision, text } = parsed.data;
+  const { operationId, noteId, baseRevision } = parsed.data;
+  const kind = 'kind' in parsed.data ? parsed.data.kind : 'save';
+  const text = 'text' in parsed.data ? parsed.data.text : '';
   // One SQLite write decides against the current accepted revision and records the result.
   // D1 executes it and the outcome read as a transaction. The unique operation key makes
   // concurrent retries return the same immutable row without another accepted revision.
   const [, outcome] = await db.batch<OutcomeRow>([
     db.prepare(`WITH latest AS (${current}),
       baseline AS (SELECT (SELECT result_revision FROM latest) AS revision,
-        (SELECT result_text FROM latest) AS text),
-      decision AS (SELECT *, revision IS ?5 AS accepts FROM baseline)
+        (SELECT result_text FROM latest) AS text,
+        (SELECT revision FROM retired_notes WHERE journal = ?1 AND note_id = ?2) AS retired_revision),
+      decision AS (SELECT *, retired_revision IS NULL AND revision IS ?5 AS accepts FROM baseline)
       INSERT INTO operations (journal, note_id, operation_id, client, base_revision, incoming_text,
-        accepted, result_revision, result_text, cursor)
+        accepted, result_revision, result_text, cursor, operation_kind, deleted_revision)
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, accepts,
         CASE WHEN accepts THEN coalesce(revision, 0) + 1 ELSE revision END,
         CASE WHEN accepts THEN ?6 ELSE text END,
-        CASE WHEN accepts THEN ?7 ELSE NULL END
+        CASE WHEN accepts THEN ?7 ELSE NULL END, ?8, retired_revision
       FROM decision WHERE true ON CONFLICT (journal, operation_id) DO NOTHING`)
-      .bind(journal, noteId, operationId, client, baseRevision, text, crypto.randomUUID()),
+      .bind(journal, noteId, operationId, client, baseRevision, text, crypto.randomUUID(), kind),
     db.prepare('SELECT * FROM operations WHERE journal = ? AND operation_id = ?').bind(journal, operationId),
   ]);
   const row = outcome.results[0];
-  if (row.client !== client || row.note_id !== noteId || row.base_revision !== baseRevision || row.incoming_text !== text) {
+  if (row.client !== client || row.note_id !== noteId || row.base_revision !== baseRevision ||
+    row.incoming_text !== text || row.operation_kind !== kind) {
     return error('operation_id_reused', 409);
   }
-  return row.accepted
-    ? json({ kind: 'accepted', note: note(row) })
-    : json({ kind: 'conflict', note: note(row), incomingText: row.incoming_text });
+  if (row.deleted_revision !== null) {
+    return json({ kind: 'deleted', tombstone: tombstone(noteId, row.deleted_revision), incomingText: row.incoming_text });
+  }
+  if (row.accepted) {
+    return row.operation_kind === 'delete'
+      ? json({ kind: 'accepted', tombstone: tombstone(noteId, row.result_revision!) })
+      : json({ kind: 'accepted', note: note(row) });
+  }
+  return json({ kind: 'conflict', note: note(row), incomingText: row.incoming_text });
 }
 
 async function changes(url: URL, db: D1Database) {
   const after = url.searchParams.get('after');
   const limit = Number(url.searchParams.get('limit') ?? 25);
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) return error('invalid_limit', 400);
-  let sequence = 0;
-  if (after !== null) {
-    const checkpoint = uuid.safeParse(after).success && await db.prepare(
-      'SELECT sequence FROM operations WHERE journal = ? AND cursor = ? AND accepted = 1',
-    ).bind(journal, after).first<number>('sequence');
-    if (!checkpoint) return error('invalid_cursor', 400);
-    sequence = checkpoint;
+  if (after !== null && !uuid.safeParse(after).success) return error('invalid_cursor', 400);
+  // Resolve the checkpoint and read the page in one SQLite statement so compaction
+  // can't remove changes while a reader is between those two steps.
+  const { results } = await db.prepare(`WITH floor AS (
+      SELECT sequence, cursor FROM fixture_feed_floor WHERE journal = ?1
+    ), checkpoint AS (
+      SELECT CASE WHEN ?2 IS NULL AND NOT EXISTS (SELECT 1 FROM floor) THEN 0
+        ELSE coalesce((SELECT sequence FROM fixture_feed WHERE journal = ?1 AND cursor = ?2),
+          (SELECT sequence FROM floor WHERE cursor = ?2)) END AS after_sequence
+    ), page AS (
+      SELECT * FROM fixture_feed WHERE journal = ?1 AND sequence > (SELECT after_sequence FROM checkpoint)
+      ORDER BY sequence LIMIT ?3
+    )
+    SELECT checkpoint.after_sequence, EXISTS (
+      SELECT 1 FROM operations WHERE journal = ?1 AND cursor = ?2 AND accepted = 1
+    ) AS known_cursor, page.* FROM checkpoint LEFT JOIN page ON true ORDER BY page.sequence`)
+    .bind(journal, after, limit + 1).all<FeedRow & { after_sequence: number | null; known_cursor: number }>();
+  const position = results[0];
+  if (position.after_sequence === null) {
+    return after === null || position.known_cursor ? error('resync_required', 410) : error('invalid_cursor', 400);
   }
-  const { results } = await db.prepare(`SELECT * FROM operations
-    WHERE journal = ? AND accepted = 1 AND sequence > ? ORDER BY sequence LIMIT ?`)
-    .bind(journal, sequence, limit + 1).all<OutcomeRow>();
-  const page = results.slice(0, limit);
-  return json({ changes: page.map(note), cursor: page.at(-1)?.cursor ?? after, more: results.length > limit });
+  const items = results.filter((row) => row.cursor !== null);
+  const page = items.slice(0, limit);
+  return json({ changes: page.map(change), cursor: page.at(-1)?.cursor ?? after, more: items.length > limit });
+}
+
+async function snapshot(db: D1Database) {
+  // D1 batches are transactions. Notes, retired identities and the checkpoint
+  // describe the same journal state even if other clients write concurrently.
+  const [active, retired, checkpoint] = await db.batch<FeedRow>([
+    db.prepare(`WITH versions AS (
+      SELECT note_id, result_revision AS revision, result_text AS text,
+        row_number() OVER (PARTITION BY note_id ORDER BY result_revision DESC) AS position
+      FROM operations AS o WHERE journal = ?1 AND accepted = 1 AND NOT EXISTS (
+        SELECT 1 FROM retired_notes WHERE journal = o.journal AND note_id = o.note_id
+      )
+    ) SELECT note_id, revision, text FROM versions WHERE position = 1 ORDER BY note_id`).bind(journal),
+    db.prepare('SELECT note_id, revision FROM retired_notes WHERE journal = ? ORDER BY note_id').bind(journal),
+    db.prepare(`SELECT coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?1 ORDER BY sequence DESC LIMIT 1),
+      (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journal),
+  ]);
+  return json({
+    notes: active.results.map(change),
+    retired: retired.results.map((row) => tombstone(row.note_id, row.revision)),
+    cursor: checkpoint.results[0].cursor,
+  });
+}
+
+async function compact(db: D1Database) {
+  await db.batch([
+    db.prepare(`INSERT INTO fixture_feed_floor (journal, sequence, cursor)
+      SELECT journal, sequence, cursor FROM fixture_feed WHERE journal = ? ORDER BY sequence DESC LIMIT 1
+      ON CONFLICT (journal) DO UPDATE SET sequence = excluded.sequence, cursor = excluded.cursor`).bind(journal),
+    db.prepare(`DELETE FROM fixture_feed WHERE journal = ?1
+      AND sequence <= (SELECT sequence FROM fixture_feed_floor WHERE journal = ?1)`).bind(journal),
+  ]);
+  return json({ compacted: true });
+}
+
+function change(row: FeedRow) {
+  return row.text === null ? tombstone(row.note_id, row.revision)
+    : { noteId: row.note_id, revision: row.revision, text: row.text };
+}
+
+function tombstone(noteId: string, revision: number) {
+  return { noteId, revision, deleted: true };
 }
 
 function note(row: OutcomeRow) {

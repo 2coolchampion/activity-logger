@@ -51,29 +51,42 @@ internal class FixtureSyncClient(private val connection: FixtureConnection) {
 
     fun sync(store: FixtureSyncStore) {
         if (store.paused()) return
+        while (pullPage(store)) { /* Fetch accepted changes before replaying local writes. */ }
+        var next = store.nextRequest() ?: return
         while (true) {
-            val next = store.nextRequest() ?: break
             val response = request("/operations", next.payload)
             val outcome = when (response.getString("kind")) {
                 "accepted" -> FixtureOutcome.Accepted(response.getJSONObject("note").version())
                 "conflict" -> FixtureOutcome.Conflict(response.optJSONObject("note")?.version(), response.getString("incomingText"))
+                "deleted" -> FixtureOutcome.Deleted(response.getJSONObject("tombstone").tombstone(), response.getString("incomingText"))
                 else -> throw IOException("Unknown fixture outcome")
             }
-            // Fault at the transport boundary after the Worker answered with a committed revision.
-            // Persist the pause before discarding the reply so neither a reconnect nor restart retries early.
-            if (outcome is FixtureOutcome.Accepted && store.dropReplyIfArmed()) return
+            // Persist the pause before discarding a committed reply to keep a restart from retrying early.
+            if (store.dropReplyIfArmed()) return
             store.finish(next, outcome)
+            next = store.nextRequest() ?: break
         }
         while (pullPage(store)) { /* Apply and checkpoint one complete page at a time. */ }
     }
 
     internal fun pullPage(store: FixtureSyncStore, limit: Int = 25): Boolean {
         val after = store.cursor()
-        val response = request("/changes?limit=$limit" + (after?.let { "&after=${Uri.encode(it)}" } ?: ""))
-        val rows = response.getJSONArray("changes")
+        val response = try {
+            request("/changes?limit=$limit" + (after?.let { "&after=${Uri.encode(it)}" } ?: ""))
+        } catch (_: ResyncRequired) {
+            val snapshot = request("/snapshot")
+            val checkpoint = snapshot.cursor()
+            check(checkpoint != null && checkpoint != after)
+            store.applySnapshot(after, FixtureServerSnapshot(
+                snapshot.readRows("notes") { it.version() },
+                snapshot.readRows("retired") { it.tombstone() },
+                checkpoint,
+            ))
+            return true
+        }
         val page = FixturePage(
-            List(rows.length()) { rows.getJSONObject(it).version() },
-            if (response.isNull("cursor")) null else response.getString("cursor"),
+            response.readRows("changes") { if (it.optBoolean("deleted")) it.tombstone() else it.version() },
+            response.cursor(),
             response.getBoolean("more"),
         )
         check(if (page.changes.isEmpty()) page.cursor == after else page.cursor != null && page.cursor != after)
@@ -95,12 +108,29 @@ internal class FixtureSyncClient(private val connection: FixtureConnection) {
                 http.setRequestProperty("Content-Type", "application/json")
                 http.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             }
-            if (http.responseCode != 200) throw IOException("Fixture server returned HTTP ${http.responseCode}")
+            val status = http.responseCode
+            if (status == 410 && path.startsWith("/changes?")) {
+                val error = http.errorStream?.bufferedReader(Charsets.UTF_8)?.use { JSONObject(it.readText()) }
+                if (error?.optString("error") == "resync_required") throw ResyncRequired()
+            }
+            if (status != 200) throw IOException("Fixture server returned HTTP $status")
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         } finally {
             http.disconnect()
         }
     }
+
+    private class ResyncRequired : IOException()
+
+    private fun <T> JSONObject.readRows(name: String, read: (JSONObject) -> T): List<T> {
+        val rows = getJSONArray(name)
+        return List(rows.length()) { read(rows.getJSONObject(it)) }
+    }
+
+    private fun JSONObject.cursor(): String? = if (get("cursor") == JSONObject.NULL) null else getString("cursor")
+
+    private fun JSONObject.tombstone(): FixtureTombstone = FixtureTombstone(getString("noteId"), getInt("revision"))
+        .also { check(getBoolean("deleted") && it.revision > 0) }
 
     private fun JSONObject.version(): FixtureVersion = FixtureVersion(getString("noteId"), getInt("revision"), getString("text"))
         .also { check(it.text in fixtureTexts && it.revision > 0) }

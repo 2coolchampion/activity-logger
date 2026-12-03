@@ -61,8 +61,10 @@ class FixtureSyncActivity : ComponentActivity() {
 }
 
 private data class FixtureEditor(val editor: NoteEditor, val original: FixtureNote?)
+private data class FixtureRecovery(val versions: List<FixtureConflict>, val deleted: Boolean)
 private data class FixtureSnapshot(
     val notes: List<FixtureNote> = emptyList(),
+    val deletedRecoveries: List<FixtureConflict> = emptyList(),
     val paused: Boolean = false,
     val dropped: Boolean = false,
     val armed: Boolean = false,
@@ -74,7 +76,7 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
     var connection by remember { mutableStateOf<FixtureConnection?>(null) }
     var snapshot by remember { mutableStateOf<FixtureSnapshot?>(null) }
     var editing by remember { mutableStateOf<FixtureEditor?>(null) }
-    var recovery by remember { mutableStateOf<List<FixtureConflict>?>(null) }
+    var recovery by remember { mutableStateOf<FixtureRecovery?>(null) }
     var configuring by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -83,7 +85,9 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
 
     suspend fun refresh() {
-        snapshot = withContext(Dispatchers.IO) { FixtureSnapshot(store.notes(), store.paused(), store.replyDropped(), store.armed()) }
+        snapshot = withContext(Dispatchers.IO) {
+            FixtureSnapshot(store.notes(), store.deletedRecoveries(), store.paused(), store.replyDropped(), store.armed())
+        }
     }
     suspend fun sync(showFailure: Boolean) {
         val current = connection ?: return
@@ -186,11 +190,16 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
                         if (note.pending) Text("Saved on this device")
                         else if (note.revision != null) Text("Synced · revision ${note.revision}")
                         if (note.review) TextButton(onClick = {
-                            scope.launch { recovery = withContext(Dispatchers.IO) { store.conflicts(note.id) } }
+                            scope.launch {
+                                recovery = FixtureRecovery(withContext(Dispatchers.IO) { store.conflicts(note.id) }, deleted = false)
+                            }
                         }) { Text("Review versions") }
                     }
+                    if (state.deletedRecoveries.isNotEmpty()) TextButton(onClick = {
+                        recovery = FixtureRecovery(state.deletedRecoveries, deleted = true)
+                    }) { Text("Recover deleted edits") }
                     if (state.dropped) Text("Reply dropped after commit. Verify from the second client before retrying.")
-                    if (state.armed) Text("Next accepted reply will be dropped.")
+                    if (state.armed) Text("Next write reply will be dropped.")
                     if (connection != null) {
                         Row {
                             TextButton(enabled = !syncing, onClick = {
@@ -226,7 +235,14 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
         connection = candidate
         configuring = false
     })
-    recovery?.let { FixtureRecoveryDialog(it, onClose = { recovery = null }) }
+    recovery?.let { opened ->
+        FixtureRecoveryDialog(opened, onClose = { recovery = null }, onSaveAsNew = { text ->
+            // Preload the full text in the regular editor. Done explicitly saves it under a new ID.
+            recovery = null
+            notice = null
+            editing = FixtureEditor(NoteEditor.new(text), null)
+        })
+    }
 }
 
 @Composable
@@ -276,14 +292,14 @@ private fun FixtureConnectionDialog(origin: String?, onClose: () -> Unit, onConn
 }
 
 @Composable
-private fun FixtureRecoveryDialog(conflicts: List<FixtureConflict>, onClose: () -> Unit) {
+private fun FixtureRecoveryDialog(recovery: FixtureRecovery, onClose: () -> Unit, onSaveAsNew: (String) -> Unit) {
     val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Review versions") },
+        title = { Text(if (recovery.deleted) "Recover deleted edits" else "Review versions") },
         text = {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                conflicts.forEach { conflict ->
+                recovery.versions.forEach { conflict ->
                     conflict.accepted?.let { version ->
                         Text("Accepted version · revision ${version.revision}")
                         Text(version.text)
@@ -296,6 +312,9 @@ private fun FixtureRecoveryDialog(conflicts: List<FixtureConflict>, onClose: () 
                     TextButton(onClick = {
                         clipboard.setPrimaryClip(ClipData.newPlainText("Offline edit", conflict.incomingText))
                     }) { Text("Copy offline edit") }
+                    if (recovery.deleted) TextButton(onClick = { onSaveAsNew(conflict.incomingText) }) {
+                        Text("Save as new note")
+                    }
                 }
             }
         },

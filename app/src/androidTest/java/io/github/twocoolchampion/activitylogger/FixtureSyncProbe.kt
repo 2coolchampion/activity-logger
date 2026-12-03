@@ -40,6 +40,10 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
             verifyPage(phase)
             return
         }
+        if (phase == "delete-pull-tombstone" || phase == "delete-snapshot") {
+            verifyDeletedCatchUp(phase)
+            return
+        }
         val info = automation.serviceInfo
         info.flags = info.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         automation.serviceInfo = info
@@ -67,7 +71,7 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                     node("Saved on this device")
                     reopen("Walked 10 minutes.")
                     click("Drop next reply")
-                    node("Next accepted reply will be dropped.")
+                    node("Next write reply will be dropped.")
                     click("Resume sync")
                     node("Retry saved write")
                     node("Saved on this device")
@@ -95,6 +99,51 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                     copy("Copy accepted version", "Walked 15 minutes.")
                     copy("Copy offline edit", "Walked 20 minutes.")
                 }
+                "delete-offline-edit" -> {
+                    node("Synced · revision 3")
+                    click("Pause sync")
+                    node("Resume sync")
+                    edit("Walked 15 minutes.", "Walked 10 minutes.")
+                    node("Saved on this device")
+                }
+                "delete-drop-reply" -> {
+                    node("Resume sync")
+                    click("Drop next reply")
+                    node("Next write reply will be dropped.")
+                    click("Resume sync")
+                    node("Retry saved write")
+                    check(app.fixtureSyncStore.notes().single().text == "Walked 15 minutes.")
+                    check(app.fixtureSyncStore.notes().single().revision == 2)
+                    check(app.fixtureSyncStore.nextRequest()?.text == "Walked 10 minutes.")
+                    check(app.fixtureSyncStore.deletedRecoveries().single().incomingText == "Walked 20 minutes.")
+                }
+                "delete-retry" -> {
+                    click("Retry saved write")
+                    awaitCondition("the recovered deleted edit") { app.fixtureSyncStore.deletedRecoveries().size == 2 }
+                    check(app.fixtureSyncStore.nextRequest() == null)
+                    check(app.fixtureSyncStore.notes().single().text == "Walked 15 minutes.")
+                    click("Pause sync")
+                    node("Resume sync")
+                }
+                "delete-recover" -> {
+                    check(app.fixtureSyncStore.notes().single().text == "Walked 15 minutes.")
+                    val recovered = app.fixtureSyncStore.deletedRecoveries()
+                    check(recovered.map { it.incomingText } == listOf("Walked 10 minutes.", "Walked 20 minutes."))
+                    check(recovered.first().accepted == null && recovered.last().accepted?.text == "Walked 15 minutes.")
+                    click("Recover deleted edits")
+                    node("Walked 10 minutes.")
+                    copy("Copy offline edit", "Walked 10 minutes.")
+                    click("Save as new note")
+                    awaitNode("prefilled recovery text") { it.isEditable && it.text?.toString() == "Walked 10 minutes." }
+                    click("Done")
+                    node("Saved on this device")
+                    check(app.fixtureSyncStore.nextRequest()?.baseRevision == null)
+                }
+                "delete-save-new" -> {
+                    click("Resume sync")
+                    node("Synced · revision 1")
+                    check(app.fixtureSyncStore.notes().map { it.text }.toSet() == setOf("Walked 10 minutes.", "Walked 15 minutes."))
+                }
                 else -> error("Unknown fixture probe phase")
             }
         } finally {
@@ -121,6 +170,36 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                 check(store.notes().single().revision == 3)
             }
         }
+    }
+
+    private fun verifyDeletedCatchUp(phase: String) {
+        val client = FixtureSyncClient(checkNotNull(FixtureConnection.load(context)))
+        val store = app.fixtureSyncStore
+        val before = store.cursor()
+        val pending = checkNotNull(store.nextRequest())
+        check(pending.baseRevision == 3 && pending.text == "Walked 10 minutes.")
+        val snapshot = phase == "delete-snapshot"
+        check(client.pullPage(store, limit = 1) == snapshot)
+        check(store.cursor() != before)
+        check(store.nextRequest() == pending)
+        check(store.notes().none { it.id == pending.noteId })
+        val conflict = store.deletedRecoveries().single()
+        check(conflict.accepted?.text == "Walked 15 minutes." && conflict.incomingText == "Walked 20 minutes.")
+        if (snapshot) {
+            val note = store.notes().single()
+            check(note.revision == 1 && note.text == "Walked 5 minutes.")
+        } else {
+            check(store.notes().isEmpty())
+        }
+    }
+
+    private fun awaitCondition(description: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        do {
+            if (ready()) return
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Missing fixture state $description")
     }
 
     private fun trustFixtureCertificate(pem: ByteArray) {

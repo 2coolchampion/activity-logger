@@ -14,8 +14,11 @@ import java.util.UUID
 internal const val FIXTURE_JOURNAL = "synthetic-walk"
 internal val fixtureTexts = setOf("Walked 5 minutes.", "Walked 10 minutes.", "Walked 15 minutes.", "Walked 20 minutes.")
 
-internal data class FixtureVersion(val noteId: String, val revision: Int, val text: String)
-internal data class FixturePage(val changes: List<FixtureVersion>, val cursor: String?, val more: Boolean)
+internal sealed interface FixtureChange
+internal data class FixtureVersion(val noteId: String, val revision: Int, val text: String) : FixtureChange
+internal data class FixtureTombstone(val noteId: String, val revision: Int) : FixtureChange
+internal data class FixturePage(val changes: List<FixtureChange>, val cursor: String?, val more: Boolean)
+internal data class FixtureServerSnapshot(val notes: List<FixtureVersion>, val retired: List<FixtureTombstone>, val cursor: String?)
 internal data class FixtureRequest(
     val operationId: String,
     val noteId: String,
@@ -28,13 +31,14 @@ internal data class FixtureNote(val id: String, val text: String, val revision: 
 internal sealed interface FixtureOutcome {
     data class Accepted(val note: FixtureVersion) : FixtureOutcome
     data class Conflict(val note: FixtureVersion?, val incomingText: String) : FixtureOutcome
+    data class Deleted(val tombstone: FixtureTombstone, val incomingText: String) : FixtureOutcome
 }
 
 /** This store is outside the journal and its backup, restore, and selected-copy paths. */
 internal class FixtureSyncStore(
     context: Context,
     file: File = File(context.noBackupFilesDir, "synthetic-sync.db"),
-) : SQLiteOpenHelper(context, file.absolutePath, null, 1) {
+) : SQLiteOpenHelper(context, file.absolutePath, null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE accepted (note_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, text TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE pending (
@@ -49,10 +53,17 @@ internal class FixtureSyncStore(
             id INTEGER PRIMARY KEY CHECK(id = 1), cursor TEXT, paused INTEGER NOT NULL, drop_reply INTEGER NOT NULL
         )""")
         db.execSQL("INSERT INTO checkpoint (id, paused, drop_reply) VALUES (1, 0, 0)")
+        createRetiredTable(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-        error("Unsupported synthetic database upgrade $oldVersion to $newVersion")
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        check(oldVersion == 1 && newVersion == 2) { "Unsupported synthetic database upgrade $oldVersion to $newVersion" }
+        createRetiredTable(db)
+    }
+
+    private fun createRetiredTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE retired (note_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL)")
+    }
 
     fun save(noteId: String, text: String, baseRevision: Int?) = transact { db ->
         require(text in fixtureTexts)
@@ -99,13 +110,13 @@ internal class FixtureSyncStore(
             is FixtureOutcome.Conflict -> {
                 check(outcome.incomingText == request.text && (outcome.note == null || outcome.note.noteId == request.noteId))
                 if (outcome.note != null) db.cache(outcome.note)
-                db.insertOrThrow("conflicts", null, ContentValues().apply {
-                    put("operation_id", request.operationId)
-                    put("note_id", request.noteId)
-                    put("revision", outcome.note?.revision)
-                    put("accepted_text", outcome.note?.text)
-                    put("incoming_text", outcome.incomingText)
-                })
+                db.preserve(request, outcome.note)
+                request.baseRevision
+            }
+            is FixtureOutcome.Deleted -> {
+                check(outcome.tombstone.noteId == request.noteId && outcome.incomingText == request.text)
+                db.retire(outcome.tombstone)
+                db.preserve(request, null)
                 request.baseRevision
             }
         }
@@ -121,8 +132,21 @@ internal class FixtureSyncStore(
 
     fun applyPage(after: String?, page: FixturePage) = transact { db ->
         if (db.cursor() != after) return@transact
-        page.changes.forEach { db.cache(it) }
-        db.execSQL("UPDATE checkpoint SET cursor = ? WHERE id = 1", arrayOf(page.cursor))
+        page.changes.forEach { change ->
+            when (change) {
+                is FixtureVersion -> db.cache(change)
+                is FixtureTombstone -> db.retire(change)
+            }
+        }
+        db.checkpoint(page.cursor)
+    }
+
+    fun applySnapshot(after: String?, snapshot: FixtureServerSnapshot) = transact { db ->
+        if (db.cursor() != after) return@transact
+        db.delete("accepted", null, null)
+        snapshot.retired.forEach { db.retire(it) }
+        snapshot.notes.forEach { db.cache(it) }
+        db.checkpoint(snapshot.cursor)
     }
 
     fun notes(): List<FixtureNote> = readableDatabase.rawQuery("""
@@ -131,7 +155,7 @@ internal class FixtureSyncStore(
             a.revision, p.operation_id IS NOT NULL, EXISTS (SELECT 1 FROM conflicts c WHERE c.note_id = ids.note_id)
         FROM ids LEFT JOIN accepted a USING (note_id) LEFT JOIN pending p ON p.sequence = (
             SELECT max(sequence) FROM pending WHERE note_id = ids.note_id
-        ) ORDER BY ids.note_id
+        ) WHERE ids.note_id NOT IN (SELECT note_id FROM retired) ORDER BY ids.note_id
     """, null).use { cursor ->
         buildList {
             while (cursor.moveToNext()) add(FixtureNote(cursor.getString(0), cursor.getString(1), cursor.getIntOrNull(2),
@@ -139,13 +163,17 @@ internal class FixtureSyncStore(
         }
     }
 
-    fun conflicts(noteId: String): List<FixtureConflict> = readableDatabase.rawQuery("""
-        SELECT revision, accepted_text, incoming_text FROM conflicts WHERE note_id = ? ORDER BY rowid
-    """, arrayOf(noteId)).use { cursor ->
+    fun conflicts(noteId: String): List<FixtureConflict> = recoveries("note_id = ?", arrayOf(noteId))
+
+    fun deletedRecoveries(): List<FixtureConflict> = recoveries("note_id IN (SELECT note_id FROM retired)", null).asReversed()
+
+    private fun recoveries(where: String, args: Array<String>?): List<FixtureConflict> = readableDatabase.rawQuery("""
+        SELECT note_id, revision, accepted_text, incoming_text FROM conflicts WHERE $where ORDER BY rowid
+    """, args).use { cursor ->
         buildList {
             while (cursor.moveToNext()) {
-                val accepted = cursor.getIntOrNull(0)?.let { FixtureVersion(noteId, it, cursor.getString(1)) }
-                add(FixtureConflict(accepted, cursor.getString(2)))
+                val accepted = cursor.getIntOrNull(1)?.let { FixtureVersion(cursor.getString(0), it, cursor.getString(2)) }
+                add(FixtureConflict(accepted, cursor.getString(3)))
             }
         }
     }
@@ -166,7 +194,31 @@ internal class FixtureSyncStore(
     private fun SQLiteDatabase.cursor(): String? = rawQuery("SELECT cursor FROM checkpoint WHERE id = 1", null)
         .first { getStringOrNull(0) }
 
+    private fun SQLiteDatabase.checkpoint(cursor: String?) {
+        execSQL("UPDATE checkpoint SET cursor = ? WHERE id = 1", arrayOf(cursor))
+    }
+
+    private fun SQLiteDatabase.retire(tombstone: FixtureTombstone) {
+        insertWithOnConflict("retired", null, ContentValues().apply {
+            put("note_id", tombstone.noteId)
+            put("revision", tombstone.revision)
+        }, SQLiteDatabase.CONFLICT_IGNORE)
+        delete("accepted", "note_id = ?", arrayOf(tombstone.noteId))
+    }
+
+    private fun SQLiteDatabase.preserve(request: FixtureRequest, accepted: FixtureVersion?) {
+        insertOrThrow("conflicts", null, ContentValues().apply {
+            put("operation_id", request.operationId)
+            put("note_id", request.noteId)
+            put("revision", accepted?.revision)
+            put("accepted_text", accepted?.text)
+            put("incoming_text", request.text)
+        })
+    }
+
     private fun SQLiteDatabase.cache(note: FixtureVersion) {
+        // A replay can still confirm a write accepted before this note's deletion.
+        if (rawQuery("SELECT 1 FROM retired WHERE note_id = ?", arrayOf(note.noteId)).first { getInt(0) } != null) return
         // SQLite UPSERT syntax is unavailable on some supported Android releases.
         val values = ContentValues().apply {
             put("note_id", note.noteId)
