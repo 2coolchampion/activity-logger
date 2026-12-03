@@ -114,12 +114,14 @@ OpenCode settings for an isolated project:
 ```json
 {
   "mcp": {
-    "activity-logger-fixture": {
-      "type": "remote",
-      "url": "http://127.0.0.1:8787/mcp",
-      "oauth": {
-        "scope": "notes:synced-query offline_access",
-        "redirect_uri": "http://127.0.0.1:19876/callback"
+    "servers": {
+      "activity-logger-fixture": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8787/mcp",
+        "oauth": {
+          "scope": "notes:synced-query offline_access",
+          "redirect_uri": "http://127.0.0.1:19876/callback"
+        }
       }
     }
   }
