@@ -272,6 +272,9 @@ open class MainActivity : ComponentActivity() {
                         },
                         onSettings = { openAppSettings() },
                         onBackup = { showBackup = true },
+                        onFixtureSync = if (BuildConfig.ENABLE_FIXTURE_SYNC && !recordFromWidget && !noteFromWidget) {
+                            { startActivity(Intent(this@MainActivity, FixtureSyncActivity::class.java)) }
+                        } else null,
                         onAppearance = { showAppearance = true },
                         onHistorySettings = { showHistorySettings = true },
                         extras = if (showStarters) ({ CaptureTools(onNote = { seed -> openNote(seed = seed) }) }) else null,

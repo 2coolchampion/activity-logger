@@ -6,7 +6,7 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --test test/workflow.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "dev": "wrangler dev --local"
   },
   "dependencies": {

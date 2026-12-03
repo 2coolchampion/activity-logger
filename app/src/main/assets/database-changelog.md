@@ -1,3 +1,7 @@
+## 2026-12-02 · Database v3 · Synthetic sync database v1 · Drive backups v1 and v2
+
+The opt-in synthetic sync preview creates a separate SQLite database on first use. Stable note and operation IDs, accepted revisions, pending text and its original request, conflict versions, and a change-feed checkpoint live there. Revisions count accepted writes to that fixture note. The checkpoint is an opaque service value. Neither field is a timestamp or comparable to journal edit times. The preview creates an empty fixture on upgrade and keeps its files outside Drive backup and restore. The ordinary journal stays on database v3 and still restores backup generations v1 and v2.
+
 ## 2026-12-01 · Database v3 · Drive backups v1 and v2
 
 Activity Logger 0.6.0 can copy the saved text of selected notes to the shared-notes service. The copy keeps the local ID with a `phone-` prefix, the capture time zone, and millisecond creation and edit timestamps. Older notes with only a recorded save timestamp keep that value as a legacy save time. Journal backup and restore use the local data, and sharing a restored note requires selecting it again.

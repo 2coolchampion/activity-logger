@@ -1,0 +1,304 @@
+package io.github.twocoolchampion.activitylogger
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class FixtureSyncActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!BuildConfig.ENABLE_FIXTURE_SYNC) {
+            finish()
+            return
+        }
+        enableEdgeToEdge()
+        val store = (application as ActivityLoggerApplication).fixtureSyncStore
+        setContent { JournalTheme(JournalAppearance.SYSTEM) { FixtureSyncScreen(store, ::finish) } }
+    }
+}
+
+private data class FixtureEditor(val editor: NoteEditor, val original: FixtureNote?)
+private data class FixtureSnapshot(
+    val notes: List<FixtureNote> = emptyList(),
+    val paused: Boolean = false,
+    val dropped: Boolean = false,
+    val armed: Boolean = false,
+)
+
+@Composable
+private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
+    val context = LocalContext.current
+    var connection by remember { mutableStateOf<FixtureConnection?>(null) }
+    var snapshot by remember { mutableStateOf<FixtureSnapshot?>(null) }
+    var editing by remember { mutableStateOf<FixtureEditor?>(null) }
+    var recovery by remember { mutableStateOf<List<FixtureConflict>?>(null) }
+    var configuring by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+    suspend fun refresh() {
+        snapshot = withContext(Dispatchers.IO) { FixtureSnapshot(store.notes(), store.paused(), store.replyDropped(), store.armed()) }
+    }
+    suspend fun sync(showFailure: Boolean) {
+        val current = connection ?: return
+        if (syncing) return
+        syncing = true
+        try {
+            withContext(Dispatchers.IO) { FixtureSyncClient(current).sync(store) }
+            notice = null
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            if (showFailure) notice = "Couldn’t reach the fixture. The saved note is still on this device."
+        } finally {
+            syncing = false
+        }
+        refresh()
+    }
+    LaunchedEffect(Unit) {
+        connection = withContext(Dispatchers.IO) { FixtureConnection.load(context) }
+        refresh()
+    }
+    LaunchedEffect(connection, snapshot?.paused, editing != null, configuring) {
+        if (connection != null && snapshot?.paused == false && editing == null && !configuring) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    sync(showFailure = false)
+                    delay(3_000)
+                }
+            }
+        }
+    }
+    fun save() {
+        val opened = editing ?: return
+        if (saving) return
+        val editor = opened.editor
+        if (editor.text == opened.original?.text || editor.text.isEmpty() && opened.original == null) {
+            editing = null
+            return
+        }
+        if (editor.text !in fixtureTexts) {
+            notice = "Enter one of the synthetic walk notes exactly, including the period."
+            return
+        }
+        scope.launch {
+            saving = true
+            try {
+                withContext(Dispatchers.IO) { store.save(editor.id, editor.text, opened.original?.revision) }
+                refresh()
+                editing = null
+                notice = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                notice = "Couldn’t save the synthetic note. Try again before closing."
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    fun leaveEditor() {
+        if (saving) return
+        if (editing?.editor?.text in fixtureTexts) save() else {
+            editing = null
+            notice = null
+        }
+    }
+
+    BackHandler(enabled = editing != null, onBack = ::leaveEditor)
+    Scaffold { insets ->
+        val opened = editing
+        if (opened != null) {
+            Box(Modifier.fillMaxSize().padding(insets).imePadding()) {
+                NoteEditorPanel(opened.editor, saving, notice?.let(::ScreenNotice),
+                    onChange = { text, _, _, _ ->
+                        editing = opened.copy(editor = opened.editor.copy(text = text))
+                        notice = null
+                    }, onDone = ::save, loadHistory = { emptyList() }, plainTextOnly = true, onBack = ::leaveEditor,
+                )
+            }
+        } else {
+            Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    JournalBackButton(onClick = exit)
+                    Text("Synthetic sync", style = MaterialTheme.typography.titleLarge)
+                }
+                Text("Use the fixture Worker and a synthetic walk note.")
+                val state = snapshot
+                if (state != null) {
+                    if (state.notes.isEmpty()) Button(onClick = {
+                        notice = null
+                        editing = FixtureEditor(NoteEditor.new(), null)
+                    }) { Text("Add text note") }
+                    state.notes.forEach { note ->
+                        TextButton(onClick = {
+                            notice = null
+                            editing = FixtureEditor(NoteEditor.new(note.text).copy(id = note.id), note)
+                        }) { Text(note.text) }
+                        if (note.pending) Text("Saved on this device")
+                        else if (note.revision != null) Text("Synced · revision ${note.revision}")
+                        if (note.review) TextButton(onClick = {
+                            scope.launch { recovery = withContext(Dispatchers.IO) { store.conflicts(note.id) } }
+                        }) { Text("Review versions") }
+                    }
+                    if (state.dropped) Text("Reply dropped after commit. Verify from the second client before retrying.")
+                    if (state.armed) Text("Next accepted reply will be dropped.")
+                    if (connection != null) {
+                        Row {
+                            TextButton(enabled = !syncing, onClick = {
+                                scope.launch {
+                                    withContext(Dispatchers.IO) { store.pause(!state.paused) }
+                                    refresh()
+                                }
+                            }) { Text(if (state.dropped) "Retry saved write" else if (state.paused) "Resume sync" else "Pause sync") }
+                            if (!state.paused) TextButton(enabled = !syncing, onClick = {
+                                scope.launch { sync(showFailure = true) }
+                            }) { Text("Sync now") }
+                        }
+                        if (!state.armed && !state.dropped) TextButton(enabled = !syncing, onClick = {
+                            scope.launch {
+                                withContext(Dispatchers.IO) { store.armDrop() }
+                                refresh()
+                            }
+                        }) { Text("Drop next reply") }
+                    }
+                }
+                if (notice != null) Text(notice.orEmpty(), color = MaterialTheme.colorScheme.error)
+                TextButton(enabled = !syncing, onClick = { configuring = true }) {
+                    Text(if (connection == null) "Connect fixture Worker" else "Update fixture credential")
+                }
+            }
+        }
+    }
+    if (configuring) FixtureConnectionDialog(connection?.origin, onClose = { configuring = false }, onConnect = { candidate ->
+        withContext(Dispatchers.IO) {
+            FixtureSyncClient(candidate).checkConnection()
+            candidate.save(context)
+        }
+        connection = candidate
+        configuring = false
+    })
+    recovery?.let { FixtureRecoveryDialog(it, onClose = { recovery = null }) }
+}
+
+@Composable
+private fun FixtureConnectionDialog(origin: String?, onClose: () -> Unit, onConnect: suspend (FixtureConnection) -> Unit) {
+    var address by remember { mutableStateOf(origin.orEmpty()) }
+    var key by remember { mutableStateOf("") }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var connecting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!connecting) onClose() },
+        title = { Text("Connect fixture Worker") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(address, { address = it }, label = { Text("Private HTTPS origin") },
+                    enabled = origin == null && !connecting, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                OutlinedTextField(key, { key = it }, label = { Text("Android fixture credential") },
+                    enabled = !connecting, singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+                if (problem != null) Text(problem.orEmpty(), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !connecting, onClick = {
+                val candidate = FixtureConnection.parse(address, key)
+                if (candidate == null) {
+                    problem = "Enter the fixture HTTPS origin and the Android fixture credential."
+                } else {
+                    connecting = true
+                    scope.launch {
+                        try {
+                            onConnect(candidate)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            problem = "Couldn’t connect to the fixture Worker as Android."
+                        } finally {
+                            connecting = false
+                        }
+                    }
+                }
+            }) { Text("Connect") }
+        },
+        dismissButton = { TextButton(enabled = !connecting, onClick = onClose) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun FixtureRecoveryDialog(conflicts: List<FixtureConflict>, onClose: () -> Unit) {
+    val clipboard = LocalContext.current.getSystemService(ClipboardManager::class.java)
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Review versions") },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                conflicts.forEach { conflict ->
+                    conflict.accepted?.let { version ->
+                        Text("Accepted version · revision ${version.revision}")
+                        Text(version.text)
+                        TextButton(onClick = {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Accepted version", version.text))
+                        }) { Text("Copy accepted version") }
+                    }
+                    Text("Your offline edit")
+                    Text(conflict.incomingText)
+                    TextButton(onClick = {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Offline edit", conflict.incomingText))
+                    }) { Text("Copy offline edit") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
+}

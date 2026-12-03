@@ -113,6 +113,7 @@ internal fun VoiceScreen(
     onRestore: (String) -> Unit,
     onSettings: () -> Unit,
     onBackup: (() -> Unit)? = null,
+    onFixtureSync: (() -> Unit)? = null,
     onAppearance: () -> Unit,
     onHistorySettings: () -> Unit,
     extras: @Composable (() -> Unit)? = null,
@@ -240,6 +241,9 @@ internal fun VoiceScreen(
                 TextButton(onClick = {
                     scope.launch { drawer.close(); onHistorySettings() }
                 }) { Text("Note history") }
+                if (onFixtureSync != null) TextButton(onClick = {
+                    scope.launch { drawer.close(); onFixtureSync() }
+                }) { Text("Synthetic sync") }
                 if (extras != null) Box(Modifier.padding(horizontal = 16.dp)) { extras() }
             }
         },

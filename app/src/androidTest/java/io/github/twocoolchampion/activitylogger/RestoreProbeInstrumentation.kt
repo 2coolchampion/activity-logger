@@ -7,18 +7,28 @@ import android.content.ContextWrapper
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
+import android.os.Process
 import android.util.Log
 import java.io.File
 import java.nio.file.Files
 
 /** Runs the restore checks with Android's real media and filesystem implementations. */
 class RestoreProbeInstrumentation : Instrumentation() {
+    private var probeArguments = Bundle()
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        probeArguments = arguments ?: Bundle()
         start()
     }
 
     override fun onStart() {
+        val phase = probeArguments.getString("fixture_phase")
+        if (phase != null) {
+            runProbe(1, phase, total = 1) { FixtureSyncProbe(this, probeArguments).run(phase) }
+            finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })
+            return
+        }
         runProbe(1, "restoredRecordingDecodes") {
             withFixture { history ->
                 val original = context.assets.open("restore-tone.m4a").use { it.readBytes() }
@@ -44,12 +54,12 @@ class RestoreProbeInstrumentation : Instrumentation() {
         finish(Activity.RESULT_OK, Bundle())
     }
 
-    private fun runProbe(number: Int, name: String, check: () -> Unit) {
+    private fun runProbe(number: Int, name: String, total: Int = 2, check: () -> Unit) {
         val status = Bundle().apply {
             putString("id", "ActivityLoggerRestoreProbe")
             putString("class", this@RestoreProbeInstrumentation.javaClass.name)
             putString("test", name)
-            putInt("numtests", 2)
+            putInt("numtests", total)
             putInt("current", number)
         }
         sendStatus(1, status)

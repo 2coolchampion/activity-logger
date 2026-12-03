@@ -1,0 +1,10 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "activity-logger-sync-fixture",
+  "main": "src/fixture-sync.ts",
+  "compatibility_date": "2026-11-30",
+  "preview_urls": false,
+  "d1_databases": [
+    { "binding": "SYNC", "database_name": "activity-logger-sync-fixture", "migrations_dir": "fixture-migrations" }
+  ]
+}

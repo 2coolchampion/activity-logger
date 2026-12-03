@@ -12,14 +12,16 @@ android {
         applicationId = "io.github.twocoolchampion.activitylogger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
+        versionCode = 11
         versionName = "0.6.0"
         testInstrumentationRunner = "io.github.twocoolchampion.activitylogger.RestoreProbeInstrumentation"
+        buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "false")
     }
 
     sourceSets.named("androidTest") { assets.srcDir("src/test/resources") }
 
     buildTypes {
+        getByName("debug") { buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "true") }
         create("phoneTest") {
             initWith(getByName("debug"))
             isDebuggable = false
@@ -45,6 +47,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
