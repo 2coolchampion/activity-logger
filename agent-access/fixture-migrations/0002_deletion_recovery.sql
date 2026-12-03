@@ -1,6 +1,8 @@
 -- Operations are immutable replay records. Feed retention is independent of them.
 ALTER TABLE operations ADD COLUMN operation_kind TEXT NOT NULL DEFAULT 'save';
 ALTER TABLE operations ADD COLUMN deleted_revision INTEGER;
+ALTER TABLE operations ADD COLUMN request_note_id TEXT;
+UPDATE operations SET request_note_id = note_id, note_id = lower(note_id) WHERE note_id <> lower(note_id);
 
 CREATE TABLE fixture_feed (
   journal TEXT NOT NULL,

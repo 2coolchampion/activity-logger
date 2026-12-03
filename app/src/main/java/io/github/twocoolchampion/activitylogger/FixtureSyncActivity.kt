@@ -55,8 +55,8 @@ class FixtureSyncActivity : ComponentActivity() {
             return
         }
         enableEdgeToEdge()
-        val store = (application as ActivityLoggerApplication).fixtureSyncStore
-        setContent { JournalTheme(JournalAppearance.SYSTEM) { FixtureSyncScreen(store, ::finish) } }
+        val app = application as ActivityLoggerApplication
+        setContent { JournalTheme(JournalAppearance.SYSTEM) { FixtureSyncScreen(app, ::finish) } }
     }
 }
 
@@ -71,12 +71,15 @@ private data class FixtureSnapshot(
 )
 
 @Composable
-private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
+private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) {
     val context = LocalContext.current
     var connection by remember { mutableStateOf<FixtureConnection?>(null) }
-    var snapshot by remember { mutableStateOf<FixtureSnapshot?>(null) }
-    var editing by remember { mutableStateOf<FixtureEditor?>(null) }
-    var recovery by remember { mutableStateOf<FixtureRecovery?>(null) }
+    var connectionLoaded by remember { mutableStateOf(false) }
+    val activeConnection = connection
+    val store = remember(activeConnection) { app.fixtureSyncStore(activeConnection) }
+    var snapshot by remember(store) { mutableStateOf<FixtureSnapshot?>(null) }
+    var editing by remember(store) { mutableStateOf<FixtureEditor?>(null) }
+    var recovery by remember(store) { mutableStateOf<FixtureRecovery?>(null) }
     var configuring by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -90,7 +93,7 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
         }
     }
     suspend fun sync(showFailure: Boolean) {
-        val current = connection ?: return
+        val current = activeConnection ?: return
         if (syncing) return
         syncing = true
         try {
@@ -107,10 +110,13 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
     }
     LaunchedEffect(Unit) {
         connection = withContext(Dispatchers.IO) { FixtureConnection.load(context) }
-        refresh()
+        connectionLoaded = true
     }
-    LaunchedEffect(connection, snapshot?.paused, editing != null, configuring) {
-        if (connection != null && snapshot?.paused == false && editing == null && !configuring) {
+    LaunchedEffect(store, connectionLoaded) {
+        if (connectionLoaded) refresh()
+    }
+    LaunchedEffect(activeConnection, snapshot?.paused, editing != null, configuring) {
+        if (activeConnection != null && snapshot?.paused == false && editing == null && !configuring) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
                     sync(showFailure = false)
@@ -200,7 +206,7 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
                     }) { Text("Recover deleted edits") }
                     if (state.dropped) Text("Reply dropped after commit. Verify from the second client before retrying.")
                     if (state.armed) Text("Next write reply will be dropped.")
-                    if (connection != null) {
+                    if (activeConnection != null) {
                         Row {
                             TextButton(enabled = !syncing, onClick = {
                                 scope.launch {
@@ -221,18 +227,18 @@ private fun FixtureSyncScreen(store: FixtureSyncStore, exit: () -> Unit) {
                     }
                 }
                 if (notice != null) Text(notice.orEmpty(), color = MaterialTheme.colorScheme.error)
-                TextButton(enabled = !syncing, onClick = { configuring = true }) {
-                    Text(if (connection == null) "Connect fixture Worker" else "Update fixture credential")
+                TextButton(enabled = connectionLoaded && !syncing, onClick = { configuring = true }) {
+                    Text(if (activeConnection == null) "Connect fixture Worker" else "Configure fixture Worker")
                 }
             }
         }
     }
-    if (configuring) FixtureConnectionDialog(connection?.origin, onClose = { configuring = false }, onConnect = { candidate ->
-        withContext(Dispatchers.IO) {
+    if (configuring) FixtureConnectionDialog(activeConnection?.origin, onClose = { configuring = false }, onConnect = { candidate ->
+        connection = withContext(Dispatchers.IO) {
             FixtureSyncClient(candidate).checkConnection()
             candidate.save(context)
         }
-        connection = candidate
+        notice = null
         configuring = false
     })
     recovery?.let { opened ->
@@ -258,7 +264,7 @@ private fun FixtureConnectionDialog(origin: String?, onClose: () -> Unit, onConn
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(address, { address = it }, label = { Text("Private HTTPS origin") },
-                    enabled = origin == null && !connecting, singleLine = true,
+                    enabled = !connecting, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
                 OutlinedTextField(key, { key = it }, label = { Text("Android fixture credential") },
                     enabled = !connecting, singleLine = true, visualTransformation = PasswordVisualTransformation(),

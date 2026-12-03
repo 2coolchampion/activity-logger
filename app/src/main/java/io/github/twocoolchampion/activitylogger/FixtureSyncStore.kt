@@ -37,7 +37,7 @@ internal sealed interface FixtureOutcome {
 /** This store is outside the journal and its backup, restore, and selected-copy paths. */
 internal class FixtureSyncStore(
     context: Context,
-    file: File = File(context.noBackupFilesDir, "synthetic-sync.db"),
+    file: File = defaultFile(context),
 ) : SQLiteOpenHelper(context, file.absolutePath, null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE accepted (note_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, text TEXT NOT NULL)")
@@ -240,4 +240,8 @@ internal class FixtureSyncStore(
     }
 
     private inline fun <T> Cursor.first(read: Cursor.() -> T): T? = use { if (moveToFirst()) read() else null }
+
+    companion object {
+        fun defaultFile(context: Context) = File(context.noBackupFilesDir, "synthetic-sync.db")
+    }
 }

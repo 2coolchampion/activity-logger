@@ -59,7 +59,7 @@ test('deletion retires the note and preserves one durable stale-edit outcome', a
   const original = input(noteId, null, 'Walked 5 minutes.');
   const stale = input(noteId, 1, 'Walked 20 minutes.');
   assert.equal((await write('a', original)).body.kind, 'accepted');
-  assert.deepEqual((await request('b', `/notes/${noteId}`)).body, { noteId, revision: 1, text: original.text });
+  assert.deepEqual((await request('b', `/notes/${noteId.toUpperCase()}`)).body, { noteId, revision: 1, text: original.text });
   const deletion = { journalId: 'synthetic-walk', operationId: randomUUID(), noteId, baseRevision: 1, kind: 'delete' };
   const tombstone = { noteId, revision: 2, deleted: true };
   assert.deepEqual((await write('b', deletion)).body, { kind: 'accepted', tombstone });
@@ -107,12 +107,16 @@ test('compaction expires old cursors and retires a backup identity across snapsh
   assert.equal(page.more, false);
   assert.deepEqual((await write('a', original)).body, { kind: 'accepted', note: first.changes[0] });
   assert.deepEqual((await write('b', deletion)).body, { kind: 'accepted', tombstone });
-  for (const baseRevision of [1, null]) {
-    const fromBackup = input(backupNote.id, baseRevision, 'Walked 20 minutes.');
-    const retired = { kind: 'deleted', tombstone, incomingText: fromBackup.text };
-    assert.deepEqual((await write('a', fromBackup)).body, retired);
-    assert.deepEqual((await write('a', fromBackup)).body, retired);
+  for (const noteId of [backupNote.id, backupNote.id.toUpperCase()]) {
+    for (const baseRevision of [1, null]) {
+      const fromBackup = input(noteId, baseRevision, 'Walked 20 minutes.');
+      const retired = { kind: 'deleted', tombstone, incomingText: fromBackup.text };
+      assert.deepEqual((await write('a', fromBackup)).body, retired);
+      assert.deepEqual((await write('a', fromBackup)).body, retired);
+      const otherCase = noteId === backupNote.id ? noteId.toUpperCase() : backupNote.id;
+      assert.equal((await write('a', { ...fromBackup, noteId: otherCase })).status, 409);
+    }
+    assert.equal((await read(noteId)).status, 404);
   }
-  assert.equal((await read(backupNote.id)).status, 404);
   assert.deepEqual((await request('b', `/changes?after=${page.cursor}`)).body.changes, []);
 });

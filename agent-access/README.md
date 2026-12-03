@@ -57,7 +57,7 @@ The staged proof starts a new local Worker and disposable D1, puts an HTTPS rela
 
 ### Provision a private HTTPS fixture for phone review
 
-In the owner-approved Cloudflare account, create a **dedicated** D1 database for the fixture. Copy `wrangler.fixture.jsonc` to `wrangler.fixture.deploy.json` and fill in the isolated Worker name and D1 database name and ID under `SYNC`. Use a Workers HTTPS hostname for this fixture. Use two independent random 64-character lowercase hex keys from private storage. Put them into the fixture Worker's secret store as `FIXTURE_KEY_A` and `FIXTURE_KEY_B`. Keep the Android key and second-client key in separate client contexts.
+In the owner-approved Cloudflare account, create a **dedicated** Worker and D1 database for the fixture. The deletion preview requires its own HTTPS origin so the earlier #13 preview can keep using its existing fixture. Copy `wrangler.fixture.jsonc` to `wrangler.fixture.deploy.json` and fill in the isolated Worker name and D1 database name and ID under `SYNC`. Use a Workers HTTPS hostname for this fixture. Use two independent random 64-character lowercase hex keys from private storage. Put them into the fixture Worker's secret store as `FIXTURE_KEY_A` and `FIXTURE_KEY_B`. Keep the Android key and second-client key in separate client contexts.
 
 With the fixture config selected, apply its migrations and deploy it. Provision the secrets with `wrangler secret put` against that same config. An unauthenticated `GET /v1/fixture` must return HTTP 401 before phone review.
 
@@ -88,7 +88,9 @@ node fixtures/sync-client.mjs send < operation.json
 
 ### Delete from the second client and recover an Android edit
 
-Open **Menu → Synthetic sync** and sync a walk note before pausing automatic sync. On the phone, change it to another of the allowed walk texts in the regular editor. Save the edit while sync is paused. From the second client, capture and delete that same accepted revision.
+Open **Menu → Synthetic sync → Configure fixture Worker** (or **Connect fixture Worker** on first use). Enter the deletion fixture origin and its Android key. Switching origins opens a separate synthetic store. Returning to the original origin with its key reopens its saved fixture state.
+
+Sync a walk note before pausing automatic sync. On the phone, change it to another of the allowed walk texts in the regular editor. Save the edit while sync is paused. From the second client, capture and delete that same accepted revision.
 
 ```sh
 node fixtures/sync-client.mjs read "$note_id" > accepted.json

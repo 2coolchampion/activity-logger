@@ -8,25 +8,43 @@ import java.io.File
 import java.io.IOException
 import java.net.URI
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 import javax.net.ssl.HttpsURLConnection
 
-internal class FixtureConnection private constructor(val origin: String, val key: String) {
-    fun save(context: Context) {
+internal class FixtureConnection private constructor(
+    val origin: String,
+    val key: String,
+    private val firstOrigin: String,
+) {
+    fun save(context: Context): FixtureConnection {
+        val saved = FixtureConnection(origin, key, load(context)?.firstOrigin ?: origin)
         val file = connectionFile(context)
         val output = file.startWrite()
         try {
-            output.write(JSONObject().put("origin", origin).put("key", key).toString().toByteArray(Charsets.UTF_8))
+            output.write(JSONObject().put("origin", origin).put("key", key)
+                .put("firstOrigin", saved.firstOrigin).toString().toByteArray(Charsets.UTF_8))
             file.finishWrite(output)
         } catch (error: Exception) {
             file.failWrite(output)
             throw error
         }
+        return saved
+    }
+
+    fun databaseFile(context: Context): File {
+        if (origin == firstOrigin) return FixtureSyncStore.defaultFile(context)
+        val hash = MessageDigest.getInstance("SHA-256").digest(origin.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(context.noBackupFilesDir, "synthetic-sync-$hash.db")
     }
 
     companion object {
         fun load(context: Context): FixtureConnection? = runCatching {
             val saved = JSONObject(connectionFile(context).readFully().toString(Charsets.UTF_8))
-            parse(saved.getString("origin"), saved.getString("key"))
+            val connection = parse(saved.getString("origin"), saved.getString("key")) ?: return null
+            // Older previews used the original shared path for the first configured fixture.
+            FixtureConnection(connection.origin, connection.key, saved.optString("firstOrigin", connection.origin))
         }.getOrNull()
 
         fun parse(origin: String, key: String): FixtureConnection? {
@@ -35,7 +53,10 @@ internal class FixtureConnection private constructor(val origin: String, val key
             if (uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null ||
                 uri.path !in listOf("", "/") || uri.query != null || uri.fragment != null ||
                 !Regex("[a-f0-9]{64}").matches(credential)) return null
-            return FixtureConnection(uri.toString().removeSuffix("/"), credential)
+            val host = uri.host.lowercase(Locale.ROOT)
+            val port = if (uri.port == 443) -1 else uri.port
+            val canonicalOrigin = URI("https", null, host, port, null, null, null).toASCIIString()
+            return FixtureConnection(canonicalOrigin, credential, canonicalOrigin)
         }
 
         private fun connectionFile(context: Context) = AtomicFile(File(context.noBackupFilesDir, "synthetic-sync-connection.json"))

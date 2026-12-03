@@ -12,7 +12,7 @@ android {
         applicationId = "io.github.twocoolchampion.activitylogger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
+        versionCode = 13
         versionName = "0.6.0"
         testInstrumentationRunner = "io.github.twocoolchampion.activitylogger.RestoreProbeInstrumentation"
         buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "false")

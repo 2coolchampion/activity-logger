@@ -1,9 +1,12 @@
 package io.github.twocoolchampion.activitylogger
 
+import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
@@ -13,6 +16,7 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class FixtureSyncStoreTest {
+    @get:Rule val folder = TemporaryFolder()
     private val context = RuntimeEnvironment.getApplication()
     private val path = File(context.noBackupFilesDir, "fixture-test.db")
     private val id = "53936038-ddef-4be2-aba0-fd09a7440a7d"
@@ -133,6 +137,41 @@ class FixtureSyncStoreTest {
             assertEquals("snapshot", store.cursor())
             assertNull(store.nextRequest())
             assertTrue(store.notes().isEmpty())
+        }
+    }
+
+    @Test fun switchingFixtureOriginKeepsLegacyStateInItsOwnDatabase() {
+        val root = folder.newFolder()
+        val isolated = object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir(): File = root
+        }
+        val firstKey = "a".repeat(64)
+        val secondKey = "b".repeat(64)
+        File(root, "synthetic-sync-connection.json").writeText(
+            """{"origin":"https://OLD.example:443","key":"$firstKey"}""",
+        )
+        val first = FixtureConnection.load(isolated)!!
+        assertEquals("https://old.example", first.origin)
+        assertEquals(FixtureSyncStore.defaultFile(isolated), first.databaseFile(isolated))
+        val pending = FixtureSyncStore(isolated, first.databaseFile(isolated)).use { store ->
+            store.applyPage(null, FixturePage(listOf(note(1, 5)), "first-cursor", false))
+            store.save(id, note(2, 10).text, 1)
+            store.nextRequest()!!
+        }
+
+        val second = FixtureConnection.parse("https://new.example", secondKey)!!.save(isolated)
+        assertNotEquals(first.databaseFile(isolated), second.databaseFile(isolated))
+        assertEquals(second.databaseFile(isolated), FixtureConnection.load(isolated)!!.databaseFile(isolated))
+        FixtureSyncStore(isolated, second.databaseFile(isolated)).use { store ->
+            assertNull(store.cursor())
+            assertNull(store.nextRequest())
+            assertTrue(store.notes().isEmpty())
+        }
+
+        val reopened = FixtureConnection.parse("https://old.example/", firstKey)!!.save(isolated)
+        FixtureSyncStore(isolated, reopened.databaseFile(isolated)).use { store ->
+            assertEquals("first-cursor", store.cursor())
+            assertEquals(pending, store.nextRequest())
         }
     }
 }

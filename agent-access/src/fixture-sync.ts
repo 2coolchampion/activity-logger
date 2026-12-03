@@ -8,6 +8,7 @@ interface FixtureEnv {
 
 interface OutcomeRow {
   note_id: string;
+  request_note_id: string | null;
   result_revision: number | null;
   result_text: string | null;
   operation_kind: 'save' | 'delete';
@@ -60,7 +61,7 @@ export default {
       if (path === '/changes') return changes(url, env.SYNC);
       if (path === '/snapshot') return snapshot(env.SYNC);
       if (path.startsWith('/notes/') && uuid.safeParse(path.slice(7)).success) {
-        const row = await env.SYNC.prepare(current).bind(journal, path.slice(7)).first<OutcomeRow>();
+        const row = await env.SYNC.prepare(current).bind(journal, path.slice(7).toLowerCase()).first<OutcomeRow>();
         if (row) return json(note(row));
       }
     }
@@ -82,7 +83,8 @@ function authenticate(request: Request, env: FixtureEnv) {
 async function write(request: Request, db: D1Database, client: string) {
   const parsed = operation.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return error('invalid_operation', 400);
-  const { operationId, noteId, baseRevision } = parsed.data;
+  const { operationId, noteId: requestNoteId, baseRevision } = parsed.data;
+  const noteId = requestNoteId.toLowerCase();
   const kind = 'kind' in parsed.data ? parsed.data.kind : 'save';
   const text = 'text' in parsed.data ? parsed.data.text : '';
   // One SQLite write decides against the current accepted revision and records the result.
@@ -95,17 +97,18 @@ async function write(request: Request, db: D1Database, client: string) {
         (SELECT revision FROM retired_notes WHERE journal = ?1 AND note_id = ?2) AS retired_revision),
       decision AS (SELECT *, retired_revision IS NULL AND revision IS ?5 AS accepts FROM baseline)
       INSERT INTO operations (journal, note_id, operation_id, client, base_revision, incoming_text,
-        accepted, result_revision, result_text, cursor, operation_kind, deleted_revision)
+        accepted, result_revision, result_text, cursor, operation_kind, deleted_revision, request_note_id)
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, accepts,
         CASE WHEN accepts THEN coalesce(revision, 0) + 1 ELSE revision END,
         CASE WHEN accepts THEN ?6 ELSE text END,
-        CASE WHEN accepts THEN ?7 ELSE NULL END, ?8, retired_revision
+        CASE WHEN accepts THEN ?7 ELSE NULL END, ?8, retired_revision, ?9
       FROM decision WHERE true ON CONFLICT (journal, operation_id) DO NOTHING`)
-      .bind(journal, noteId, operationId, client, baseRevision, text, crypto.randomUUID(), kind),
+      .bind(journal, noteId, operationId, client, baseRevision, text, crypto.randomUUID(), kind,
+        noteId === requestNoteId ? null : requestNoteId),
     db.prepare('SELECT * FROM operations WHERE journal = ? AND operation_id = ?').bind(journal, operationId),
   ]);
   const row = outcome.results[0];
-  if (row.client !== client || row.note_id !== noteId || row.base_revision !== baseRevision ||
+  if (row.client !== client || (row.request_note_id ?? row.note_id) !== requestNoteId || row.base_revision !== baseRevision ||
     row.incoming_text !== text || row.operation_kind !== kind) {
     return error('operation_id_reused', 409);
   }
