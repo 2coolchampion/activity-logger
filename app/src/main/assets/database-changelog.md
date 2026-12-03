@@ -1,6 +1,6 @@
 ## 2026-12-03 · Database v3 · Disposable sync Worker migration 0003 · Drive backups v1 and v2
 
-The disposable query fixture records creation and last recorded content-edit times in Unix milliseconds and keeps the capture time zone on accepted revisions. Existing fixture revisions keep unknown timestamps empty. An activation manifest controls visibility, and approved queries keep an ordered list of revision references until they expire. Fixture expiration times are also Unix milliseconds. Activity Logger's Android SQLite formats and Drive restore continue to use database v3 and backup formats v1 and v2. The fixture timestamps and reference rows are separate from phone journal history and Drive backups.
+The disposable query fixture records creation and last recorded content-edit times in Unix milliseconds and keeps the capture time zone on accepted revisions. The optional synthetic operation time is stored in Unix milliseconds for intent retries. Existing fixture revisions keep unknown timestamps empty. An activation manifest controls visibility, and approved queries keep an ordered list of revision references until they expire. Fixture expiration times are also Unix milliseconds. Activity Logger's Android SQLite formats and Drive restore continue to use database v3 and backup formats v1 and v2. The fixture timestamps and reference rows are separate from phone journal history and Drive backups.
 
 ## 2026-12-02 · Database v3 · Synthetic sync database v1 · Drive backups v1 and v2
 

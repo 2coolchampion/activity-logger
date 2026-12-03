@@ -7,6 +7,11 @@ const range = { from: '2026-11-30', to: '2026-12-02', time_zone: 'Europe/Zagreb'
 
 test('only the owner can review and decide a connection’s exact pending query', { timeout: 60000 }, async (t) => {
   const worker = await startQueryWorker(t);
+  const challenge = await fetch(`${worker.origin}/mcp`);
+  assert.equal(challenge.status, 401);
+  assert.match(challenge.headers.get('www-authenticate'), /notes:synced-query/);
+  const metadata = await (await fetch(`${worker.origin}/.well-known/oauth-protected-resource/mcp`)).json();
+  assert.deepEqual(metadata.scopes_supported, ['notes:synced-query']);
   const registration = await registerClient(worker.origin);
   const requester = await authorize(t, worker, registration, 'notes:synced-query');
   const other = await authorize(t, worker, registration, 'notes:synced-query');
@@ -46,6 +51,10 @@ test('an approved query freezes accepted text and keeps its continuation and ref
   const legacy = await authorize(t, worker, registration, 'notes:read');
   const bikeId = '10000000-0000-4000-8000-000000000022';
   const after = '10000000-0000-4000-8000-000000000023';
+  const feed = await fixtureGet(worker, '/changes?limit=1');
+  assert.equal(feed.changes[0].noteId, bikeId);
+  const nextFeed = await fixtureGet(worker, `/changes?limit=1&after=${feed.cursor}`);
+  assert.equal(nextFeed.changes[0].text, 'Packed lunch.');
   const primary = await request(agent, range);
   const another = await request(agent, { ...range, time_field: 'edited_at' });
 
@@ -132,7 +141,17 @@ test('an approved query freezes accepted text and keeps its continuation and ref
   const edited = await approve(worker, agent, { ...range, time_field: 'edited_at' });
   assert.deepEqual((await list(agent, edited)).notes.map(({ preview }) => preview), ['Walked 15 minutes.']);
 
+  await syncWrite(worker, {
+    noteId: '10000000-0000-4000-8000-000000000024', baseRevision: null,
+    text: 'Walked 20 minutes.', occurredAt: '2026-11-30T10:00:00Z',
+  });
+  const visibility = await approve(worker, agent, range);
+  const visiblePage = await list(agent, visibility, { limit: 2 });
+  assert.deepEqual(visiblePage.notes.map(({ preview }) => preview), ['Walked 5 minutes.', 'Walked 15 minutes.']);
   worker.wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query-delete-lunch.sql');
+  const visibleAfter = await list(agent, visibility, { limit: 1, cursor: visiblePage.next_cursor });
+  assert.deepEqual(visibleAfter.notes.map(({ preview }) => preview), ['Walked 20 minutes.']);
+  assert.equal(visibleAfter.next_cursor, null);
   assert.deepEqual((await list(agent, primary, continuation)).notes, []);
   assert.equal((await details(agent, primary, [bike, lunch])).isError, true);
   assert.deepEqual((await list(agent, overlap)).notes.map(({ preview }) => preview), ['Walked 5 minutes.', 'Picked up the bike.']);
@@ -144,6 +163,15 @@ test('an approved query freezes accepted text and keeps its continuation and ref
     execution_id: primary.execution_id, cursor: continuation.cursor,
   })).isError, true);
   assert.equal((await details(agent, primary, [bike])).isError, true);
+
+  const metadataAfter = await (await fetch(`${worker.origin}/.well-known/oauth-authorization-server`)).json();
+  const revoke = await fetch(metadataAfter.revocation_endpoint, {
+    method: 'POST', body: new URLSearchParams({ token: agent.tokens.refresh_token, client_id: registration.clientId }),
+  });
+  assert.equal(revoke.status, 200);
+  const revoked = await fetch(`${worker.origin}/mcp`, { headers: { Authorization: `Bearer ${agent.tokens.access_token}` } });
+  assert.equal(revoked.status, 401);
+  assert.equal((await other.client.listTools()).tools.length, 3);
 });
 
 test('recorded dates and local-day boundaries are enforced and requests expire', { timeout: 60000 }, async (t) => {
@@ -151,9 +179,9 @@ test('recorded dates and local-day boundaries are enforced and requests expire',
   const registration = await registerClient(worker.origin);
   const agent = await authorize(t, worker, registration, 'notes:synced-query');
   const cases = [
-    [{ from: '2026-03-29', to: '2026-03-29', time_zone: 'Europe/Zagreb' }, ['Spring just below upper.', 'Spring lower.']],
-    [{ from: '2026-10-25', to: '2026-10-25', time_zone: 'Europe/Zagreb' }, ['Autumn just below upper.', 'Autumn lower.']],
-    [{ from: '2026-04-04', to: '2026-04-04', time_zone: 'UTC' }, ['UTC just below upper.', 'UTC lower.']],
+    [{ from: '2026-03-29', to: '2026-03-29', time_zone: 'Europe/Zagreb' }, ['Spring just below upper.', 'Spring just above lower.', 'Spring lower.']],
+    [{ from: '2026-10-25', to: '2026-10-25', time_zone: 'Europe/Zagreb' }, ['Autumn just below upper.', 'Autumn just above lower.', 'Autumn lower.']],
+    [{ from: '2026-04-04', to: '2026-04-04', time_zone: 'UTC' }, ['UTC just below upper.', 'UTC just above lower.', 'UTC lower.']],
     [{ from: '2026-03-29T00:00:00+01:00', to: '2026-03-30T00:00:00+02:00', time_zone: 'Europe/Zagreb',
       time_field: 'edited_at' }, ['Spring upper.']],
     [{ from: '2026-04-04T00:00:00Z', to: '2026-04-05T00:00:00Z', time_zone: 'UTC', time_field: 'edited_at' }, ['UTC upper.']],
@@ -185,6 +213,34 @@ test('recorded dates and local-day boundaries are enforced and requests expire',
   assert.equal((await details(agent, expiredRun, [page.notes[0].ref])).isError, true);
 });
 
+test('the query migration preserves existing accepted operations and unknown timestamps', { timeout: 60000 }, async (t) => {
+  const operationId = '10000000-0000-4000-8000-000000000070';
+  const noteId = '10000000-0000-4000-8000-000000000071';
+  const cursor = '10000000-0000-4000-8000-000000000072';
+  const worker = await startQueryWorker(t, { previousSeed: `
+    INSERT INTO operations (journal, operation_id, client, note_id, base_revision, incoming_text,
+      accepted, result_revision, result_text, cursor)
+    VALUES ('synthetic-walk', '${operationId}', 'a', '${noteId}', NULL, 'Walked 10 minutes.',
+      1, 1, 'Walked 10 minutes.', '${cursor}')
+  ` });
+  const before = await fixtureGet(worker, '/changes?limit=1');
+  assert.equal(before.cursor, cursor);
+  assert.deepEqual(before.changes, [{ noteId, revision: 1, text: 'Walked 10 minutes.' }]);
+  await syncWrite(worker, { noteId, operationId, baseRevision: null, text: 'Walked 10 minutes.' });
+  assert.deepEqual(await fixtureGet(worker, '/changes?limit=1'), before);
+
+  await syncWrite(worker, { noteId, baseRevision: 1, text: 'Walked 20 minutes.', occurredAt: '2026-12-02T09:00:00Z' });
+  const agent = await authorize(t, worker, await registerClient(worker.origin), 'notes:synced-query');
+  const created = await approve(worker, agent, range);
+  assert.deepEqual((await list(agent, created)).notes.map(({ preview }) => preview), ['Picked up the bike.', 'Packed lunch.']);
+  const edited = await approve(worker, agent, { ...range, time_field: 'edited_at' });
+  const page = await list(agent, edited, { include_metadata: true });
+  assert.deepEqual(page.notes[0], {
+    ref: page.notes[0].ref, date: '2026-12-02', preview: 'Walked 20 minutes.',
+    created_at: null, edited_at: '2026-12-02T09:00:00.000Z', capture_zone: null,
+  });
+});
+
 async function request(agent, range) {
   return onlyText(await agent.call('request_synced_notes', range));
 }
@@ -210,6 +266,14 @@ async function approve(worker, agent, range) {
   const proof = await review(worker, pending.approval_url);
   assert.equal((await submitApproval(pending.approval_url, { decision: 'approve', proof })).status, 200);
   return pending;
+}
+
+async function fixtureGet(worker, path) {
+  const response = await fetch(`${worker.origin}/v1/fixture${path}`, {
+    headers: { Authorization: `Bearer ${worker.fixtureKey}` },
+  });
+  assert.equal(response.status, 200);
+  return response.json();
 }
 
 async function syncWrite(worker, operation) {

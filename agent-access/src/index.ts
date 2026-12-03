@@ -37,8 +37,21 @@ function syncedFixture(env: Env) {
   return env.SYNCED_QUERY_FIXTURE === 'true' ? env.SYNC : undefined;
 }
 
+function advertisedReadScope(env: Env) {
+  return syncedFixture(env) ? syncedScope : readScope;
+}
+
 function allowedScopes(env: Env) {
   return syncedFixture(env) ? [readScope, syncedScope, offlineScope] : [readScope, offlineScope];
+}
+
+function requestedReadScope(scopes: string[], env: Env) {
+  const wantsSynced = scopes.includes(syncedScope);
+  const wantsLegacy = scopes.includes(readScope);
+  if ((wantsSynced && wantsLegacy) || scopes.some((scope) => !allowedScopes(env).includes(scope))) return null;
+  if (wantsSynced) return syncedScope;
+  if (wantsLegacy) return readScope;
+  return advertisedReadScope(env);
 }
 
 export default {
@@ -102,7 +115,7 @@ export default {
       clientRegistrationEndpoint: env.ENABLE_DCR === 'true' ? '/oauth/register' : undefined,
       clientIdMetadataDocumentEnabled: true,
       scopesSupported: allowedScopes(env),
-      requiredScopes: [readScope],
+      requiredScopes: [advertisedReadScope(env)],
       accessTokenTTL: 15 * 60,
       refreshTokenTTL: 7 * 24 * 60 * 60,
       resourceMetadata: { resource: `${url.origin}/mcp`, authorization_servers: [url.origin] },
@@ -118,9 +131,8 @@ async function consent(request: Request, env: Env) {
   try {
     if (request.method === 'GET') {
       const authorization = await oauth.parseAuthRequest(request);
-      const synced = authorization.scope.includes(syncedScope);
-      if (authorization.scope.some((scope) => !allowedScopes(env).includes(scope))
-        || (synced && authorization.scope.includes(readScope))) {
+      const mode = requestedReadScope(authorization.scope, env);
+      if (!mode) {
         return Response.redirect(authorizationErrorRedirect(authorization, 'invalid_scope'), 302);
       }
       const details = await oauth.describeConsent(authorization);
@@ -131,7 +143,7 @@ async function consent(request: Request, env: Env) {
       const callbackOrigin = new URL(authorization.redirectUri).origin;
       pending.headers.set('Content-Security-Policy',
         `default-src 'none'; form-action 'self' ${callbackOrigin}; frame-ancestors 'none'`);
-      return new Response(consentPage(details, pending.handle, synced), { headers: pending.headers });
+      return new Response(consentPage(details, pending.handle, mode === syncedScope), { headers: pending.headers });
     }
 
     if (request.method !== 'POST') return new Response('Method not allowed.', { status: 405 });
@@ -157,11 +169,12 @@ async function consent(request: Request, env: Env) {
     }
 
     const approved = await oauth.approveConsent(request, handle);
-    const synced = approved.request.scope.includes(syncedScope);
-    if (synced && (!syncedFixture(env) || approved.request.scope.includes(readScope))) {
+    const mode = requestedReadScope(approved.request.scope, env);
+    if (!mode) {
       return new Response('This sign-in scope is unavailable.', { status: 400 });
     }
-    const scope = [synced ? syncedScope : readScope];
+    const synced = mode === syncedScope;
+    const scope: string[] = [mode];
     if (approved.request.scope.includes(offlineScope)) scope.push(offlineScope);
     let connection: Connection | undefined;
     if (synced) {

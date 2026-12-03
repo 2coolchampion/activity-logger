@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
-export async function startQueryWorker(t) {
+export async function startQueryWorker(t, { previousSeed } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-query-'));
   const config = ['--config', 'wrangler.query-fixture.jsonc', '--local', '--persist-to', dir];
   const ownerCode = randomBytes(32).toString('hex');
@@ -17,13 +17,6 @@ export async function startQueryWorker(t) {
   const envFile = join(dir, '.dev.vars');
   await writeFile(envFile, `OWNER_ACCESS_CODE=${ownerCode}\nFIXTURE_KEY_A=${fixtureKey}\nFIXTURE_KEY_B=${otherKey}\n`,
     { mode: 0o600 });
-  const port = await new Promise((resolve, reject) => {
-    const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
-      const { port } = server.address();
-      server.close(() => resolve(port));
-    });
-  });
-  const origin = `http://127.0.0.1:${port}`;
   const wrangler = 'node_modules/wrangler/bin/wrangler.js';
   function wrangle(...args) {
     return execFileSync(process.execPath, [wrangler, ...args, ...config], { stdio: 'pipe' });
@@ -37,9 +30,33 @@ export async function startQueryWorker(t) {
     }
     await rm(dir, { recursive: true, force: true });
   });
+  if (previousSeed) {
+    const previousMigrations = join(dir, 'previous-migrations');
+    const previousConfig = join(dir, 'wrangler.previous.json');
+    await mkdir(previousMigrations);
+    await copyFile('fixture-migrations/0001_operations.sql', join(previousMigrations, '0001_operations.sql'));
+    await writeFile(previousConfig, JSON.stringify({
+      name: 'activity-logger-query-fixture',
+      main: resolve('src/fixture-sync.ts'), compatibility_date: '2026-11-30',
+      d1_databases: [{ binding: 'SYNC', database_name: 'activity-logger-query-sync-fixture',
+        migrations_dir: 'previous-migrations' }],
+    }));
+    const previous = ['--config', previousConfig, '--local', '--persist-to', dir];
+    execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'SYNC', ...previous], { stdio: 'pipe' });
+    execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'SYNC', '--command', previousSeed, ...previous], {
+      stdio: 'pipe',
+    });
+  }
   for (const binding of ['SYNC', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
   wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query.sql');
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy.sql');
+  const port = await new Promise((resolve, reject) => {
+    const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+  const origin = `http://127.0.0.1:${port}`;
   worker = spawn(process.execPath, [wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
     '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
@@ -47,7 +64,9 @@ export async function startQueryWorker(t) {
   worker.stdout.resume();
   worker.stderr.resume();
   for (let attempt = 0; attempt < 100 && worker.exitCode === null; attempt++) {
-    if (await fetch(`${origin}/health`).then((response) => response.ok, () => false)) {
+    const ready = await fetch(`${origin}/v1/fixture`, { headers: { Authorization: `Bearer ${fixtureKey}` } })
+      .then((response) => response.ok, () => false);
+    if (ready) {
       return { origin, ownerCode, fixtureKey, wrangle };
     }
     await delay(100);

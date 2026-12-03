@@ -139,8 +139,8 @@ decision. The agent can then call `list_synced_notes` with that `execution_id`.
 - The owner has 10 minutes to decide, and the agent has 10 minutes after approval
   to start the query. A started execution lasts 15 minutes. Its first call
   freezes the ordered accepted revisions. Call again with the same
-  `execution_id` and optional `cursor` to retry a lost response. If a note has
-  since been withdrawn, the page omits it and can still supply a continuation.
+  `execution_id` and optional `cursor` to retry a lost response. Pages skip notes
+  that have since been withdrawn. Previously returned cursors still work.
 - `get_synced_notes` reads up to ten complete texts by `refs` in the same execution.
   On list and detail calls, `include_metadata` adds exact timestamps and capture
   zone. An edit leaves the selected revision intact for existing approved runs.

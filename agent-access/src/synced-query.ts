@@ -47,14 +47,13 @@ export function createSyncedQueryServer(db: D1Database, origin: string, owner: s
     if (!request) return error('This query or cursor is unavailable.');
     if (request.status !== 'executed') return result({ status: request.status });
     const page = items.slice(0, limit);
-    const notes = page.flatMap((item) => item.preview === null ? [] : [{
+    const notes = page.map((item) => ({
       ref: item.ref,
       date: Temporal.Instant.fromEpochMilliseconds(item.date_at_ms)
         .toZonedDateTimeISO(request.time_zone).toPlainDate().toString(),
       preview: item.preview,
       ...(include_metadata ? metadata(item) : {}),
-    }]);
-    // Positions stay stable when a note is deleted. A short or empty page can still have a continuation.
+    }));
     return result({
       status: 'approved', notes, next_cursor: items.length > limit ? page.at(-1)?.cursor : null,
     });

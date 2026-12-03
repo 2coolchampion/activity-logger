@@ -21,7 +21,7 @@ export type Scope = {
 };
 
 type Status = 'pending' | 'approved' | 'denied' | 'executed';
-type Request = {
+type StoredQuery = {
   status: Status;
   time_field: Scope['field'];
   time_zone: string;
@@ -40,7 +40,7 @@ type Item = {
   created_at_ms: number | null;
   edited_at_ms: number | null;
   capture_zone: string | null;
-} & ({ preview: string | null } | { text: string });
+};
 
 const availableRequest = `q.id = ?1 AND q.owner = ?2 AND q.connection = ?3 AND q.dataset = '${dataset}'
     AND q.journal = '${fixtureJournal}' AND q.expires_at_ms > ?4 AND ${activeJournal}`;
@@ -64,7 +64,7 @@ export function ownerReview(db: D1Database, owner: string, id: string) {
   return db.prepare(`SELECT q.* FROM synced_query_requests q
     WHERE q.id = ? AND q.owner = ? AND q.dataset = ? AND q.journal = ?
       AND q.status = 'pending' AND q.expires_at_ms > ? AND ${activeJournal}`)
-    .bind(id, owner, dataset, fixtureJournal, Date.now()).first<Request>();
+    .bind(id, owner, dataset, fixtureJournal, Date.now()).first<StoredQuery>();
 }
 
 export async function ownerDecision(db: D1Database, owner: string, id: string, status: 'approved' | 'denied') {
@@ -105,25 +105,27 @@ export async function pageExecution(
   db: D1Database, owner: string, connection: Connection, id: string, now: number, cursor: string | undefined, limit: number,
 ) {
   const args = [id, owner, connection.id, now] as const;
-  const [request, page] = await db.batch<Request | (Item & { preview: string | null })>([
+  // A previously issued cursor still resolves to its frozen position if that note is withdrawn.
+  // Filter current visibility before limiting so hidden positions do not affect page size or continuations.
+  const [request, page] = await db.batch<StoredQuery | (Item & { preview: string })>([
     db.prepare(`SELECT q.status, q.time_zone FROM synced_query_requests q
       WHERE ${availableRequest}
         AND (?5 IS NULL OR EXISTS (SELECT 1 FROM synced_query_items WHERE request_id = q.id AND cursor = ?5))`)
       .bind(...args, cursor ?? null),
     db.prepare(`SELECT i.ref, i.cursor, i.date_at_ms, o.created_at_ms, o.edited_at_ms, o.capture_zone,
-        CASE WHEN ${availableNote} THEN substr(o.result_text, 1, 100) END AS preview
+        substr(o.result_text, 1, 100) AS preview
       FROM synced_query_requests q
       JOIN synced_query_items i ON i.request_id = q.id
       JOIN operations o ON o.sequence = i.sequence AND o.journal = q.journal
-      WHERE ${availableRequest} AND q.status = 'executed'
+      WHERE ${availableRequest} AND q.status = 'executed' AND ${availableNote}
         AND i.position > CASE WHEN ?5 IS NULL THEN 0
           ELSE (SELECT position FROM synced_query_items WHERE request_id = q.id AND cursor = ?5) END
       ORDER BY i.position LIMIT ?6`)
       .bind(...args, cursor ?? null, limit + 1),
   ]);
   return {
-    request: request.results[0] as Pick<Request, 'status' | 'time_zone'> | undefined,
-    items: page.results as (Item & { preview: string | null })[],
+    request: request.results[0] as Pick<StoredQuery, 'status' | 'time_zone'> | undefined,
+    items: page.results as (Item & { preview: string })[],
   };
 }
 
