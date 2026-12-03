@@ -8,7 +8,7 @@ Until cloud sync ships, the phone owns the journal and shares copies of text not
 
 - Start from GitHub `main` on a short-lived `feat/`, `fix/`, or `docs/` branch and open a PR against `main`. Link the relevant issue and use `Closes #<number>` for an implementation ticket the PR completes.
 - Use the PR checks and record test results before asking for review. For changes the owner wants to try on the phone, publish a signed `phoneTest` APK for the exact PR head with a higher `versionCode`. Put the prerelease link and phone checks in the PR before merge. Keep the signing environment restricted to the workflow from `main`.
-- Use the [scope guide](docs/development/agent-workflow.md) for multi-session work. Keep decisions, blockers, and verification evidence in GitHub so a fresh agent in any harness can continue. See the [cloud sync Wayfinder](https://github.com/2coolchampion/activity-logger/issues/2) for the current design effort.
+- Read the [development workflow](docs/development/agent-workflow.md) for delegation, review readiness, and session handoffs. Keep decisions, blockers, and verification evidence in GitHub so a fresh Codex Cloud session can continue. See the [cloud sync Wayfinder](https://github.com/2coolchampion/activity-logger/issues/2) for the current design effort.
 
 ## Database and backup changes
 
