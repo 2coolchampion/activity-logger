@@ -1,3 +1,9 @@
+## 2026-12-03 · Database v3 · Drive backups v1 and v2
+
+The local migration preview reads saved text and its edit history from one SQLite checkpoint in a disposable fixture journal. It keeps stable note IDs, cleared saved notes, current formatting and UTF-16 ranges, ordered edit groups, millisecond timestamps, legacy save-time meaning, and the capture time zone. Drafts, Trash, and recordings stay in the fixture journal outside the text preview. A fresh preview reads a new checkpoint. Discarding drops the in-memory preview.
+
+The journal schema and Drive formats are unchanged. Fixture storage uses the same validated restore as Google Drive. Format v1 provides a plain-text baseline at the recorded legacy save time. Earlier edits and formatting are unavailable in v1. Format v2 preserves recorded text edits and current formatting. Both versions can restore playable audio. Neither format records cloud migration state.
+
 ## 2026-12-02 · Database v3 · Synthetic sync database v1 · Drive backups v1 and v2
 
 The opt-in synthetic sync preview creates a separate SQLite database on first use. Stable note and operation IDs, accepted revisions, pending text and its original request, conflict versions, and a change-feed checkpoint live there. Revisions count accepted writes to that fixture note. The checkpoint is an opaque service value. Neither field is a timestamp or comparable to journal edit times. The preview creates an empty fixture on upgrade and keeps its files outside Drive backup and restore. The ordinary journal stays on database v3 and still restores backup generations v1 and v2.

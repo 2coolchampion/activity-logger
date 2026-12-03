@@ -87,6 +87,11 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
     }
 
     @Synchronized
+    fun close() {
+        database.close()
+    }
+
+    @Synchronized
     fun begin(id: String): File {
         open()
         if (!files.isDirectory && !files.mkdirs()) {
@@ -420,6 +425,30 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
             val log = entry.toBackupLog()
             if (entry is TextLog) log.copy(changes = noteChanges(entry.id)) else log
         }
+
+    @Synchronized
+    fun textMigrationCheckpoint(): TextMigrationCheckpoint {
+        open()
+        val db = database.writableDatabase
+        // The text and its history share a snapshot even when another connection is writing.
+        db.beginTransactionNonExclusive()
+        try {
+            val saved = db.rawQuery(
+                "SELECT $NOTE_COLUMNS FROM text_logs WHERE draft = 0 AND trashed_at IS NULL ORDER BY id", null,
+            ).use { rows ->
+                buildList {
+                    while (rows.moveToNext()) {
+                        val note = rows.toNote()
+                        add(MigrationNote(note, readNoteChanges(note.id) { it.toList() }))
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+            return TextMigrationCheckpoint(saved)
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     @Synchronized
     fun backupFingerprints(fingerprint: (BackupLog, Sequence<NoteChange>) -> String): Map<String, String> {

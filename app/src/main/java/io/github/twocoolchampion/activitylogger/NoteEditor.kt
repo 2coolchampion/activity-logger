@@ -35,7 +35,10 @@ internal data class NoteEditor(
 }
 
 /** One queue per process keeps captured edits ordered across navigation and activity recreation. */
-internal class NoteAutosave(private val history: VoiceHistory) {
+internal class NoteAutosave(
+    private val history: VoiceHistory,
+    private val burstGapMillis: () -> Long = history::burstGapMillis,
+) {
     private data class Write(
         val editor: NoteEditor,
         val done: Boolean,
@@ -46,23 +49,26 @@ internal class NoteAutosave(private val history: VoiceHistory) {
 
     private val writes = Channel<Write>(Channel.UNLIMITED)
 
-    init {
-        CoroutineScope(Dispatchers.IO).launch {
-            for (write in writes) {
-                try {
-                    write.completion.complete(history.saveNote(write.editor, write.done, write.atMillis, write.gapMillis))
-                } catch (error: Exception) {
-                    Log.w("NoteAutosave", "Could not store note", error)
-                    write.completion.completeExceptionally(error)
-                }
+    private val worker = CoroutineScope(Dispatchers.IO).launch {
+        for (write in writes) {
+            try {
+                write.completion.complete(history.saveNote(write.editor, write.done, write.atMillis, write.gapMillis))
+            } catch (error: Exception) {
+                Log.w("NoteAutosave", "Could not store note", error)
+                write.completion.completeExceptionally(error)
             }
         }
+    }
+
+    fun closeWhenSaved(cleanup: () -> Unit) {
+        worker.invokeOnCompletion { cleanup() }
+        writes.close()
     }
 
     fun submit(editor: NoteEditor, done: Boolean = false): Deferred<Boolean> {
         val completion = CompletableDeferred<Boolean>()
         val time = editor.editedAtMillis ?: System.currentTimeMillis()
-        check(writes.trySend(Write(editor, done, time, history.burstGapMillis(), completion)).isSuccess)
+        check(writes.trySend(Write(editor, done, time, burstGapMillis(), completion)).isSuccess)
         return completion
     }
 }
