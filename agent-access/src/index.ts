@@ -8,6 +8,7 @@ import OAuthProvider, {
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
 import { createMcpHandler } from '@modelcontextprotocol/server';
+import { fixturePath } from './fixture-journal';
 import fixtureSync from './fixture-sync';
 import { createNotesServer } from './notes';
 import { escapeHtml, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
@@ -49,7 +50,7 @@ export default {
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
     const sync = syncedFixture(env);
-    if (sync && (url.pathname === '/v1/fixture' || url.pathname.startsWith('/v1/fixture/'))) {
+    if (sync && (url.pathname === fixturePath || url.pathname.startsWith(`${fixturePath}/`))) {
       return fixtureSync.fetch(request, { ...env, SYNC: sync });
     }
     if (sync && url.pathname.startsWith(approvalPath)) {

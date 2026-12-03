@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fixtureJournal as journal, fixturePath as prefix } from './fixture-journal';
 
 interface FixtureEnv {
   SYNC: D1Database;
@@ -19,9 +20,6 @@ interface OutcomeRow {
   fixture_occurred_at_ms: number | null;
 }
 
-export const fixtureJournal = 'synthetic-walk';
-const journal = fixtureJournal;
-const prefix = '/v1/fixture';
 const keyPattern = /^[a-f0-9]{64}$/;
 const uuid = z.uuid();
 const operation = z.strictObject({

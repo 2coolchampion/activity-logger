@@ -1,4 +1,4 @@
-import { fixtureJournal } from './fixture-sync';
+import { fixtureJournal } from './fixture-journal';
 
 export const syncedScope = 'notes:synced-query';
 export const approvalPath = '/owner/synced-query/';
@@ -42,10 +42,8 @@ type Item = {
   capture_zone: string | null;
 } & ({ preview: string | null } | { text: string });
 
-function availableRequest() {
-  return `q.id = ?1 AND q.owner = ?2 AND q.connection = ?3 AND q.dataset = '${dataset}'
+const availableRequest = `q.id = ?1 AND q.owner = ?2 AND q.connection = ?3 AND q.dataset = '${dataset}'
     AND q.journal = '${fixtureJournal}' AND q.expires_at_ms > ?4 AND ${activeJournal}`;
-}
 
 export async function makeRequest(db: D1Database, owner: string, connection: Connection, scope: Scope) {
   const id = crypto.randomUUID();
@@ -85,7 +83,7 @@ export async function startExecution(db: D1Database, owner: string, connection: 
   await db.batch([
     db.prepare(`UPDATE synced_query_requests AS q
       SET status = 'executed', expires_at_ms = ?5, materialization_id = ?6
-      WHERE ${availableRequest()} AND q.status = 'approved'`)
+      WHERE ${availableRequest} AND q.status = 'approved'`)
       .bind(id, owner, connection.id, now, now + executionWindowMs, marker),
     db.prepare(`INSERT INTO synced_query_items (request_id, position, sequence, ref, cursor, date_at_ms)
       WITH accepted AS (
@@ -109,7 +107,7 @@ export async function pageExecution(
   const args = [id, owner, connection.id, now] as const;
   const [request, page] = await db.batch<Request | (Item & { preview: string | null })>([
     db.prepare(`SELECT q.status, q.time_zone FROM synced_query_requests q
-      WHERE ${availableRequest()}
+      WHERE ${availableRequest}
         AND (?5 IS NULL OR EXISTS (SELECT 1 FROM synced_query_items WHERE request_id = q.id AND cursor = ?5))`)
       .bind(...args, cursor ?? null),
     db.prepare(`SELECT i.ref, i.cursor, i.date_at_ms, o.created_at_ms, o.edited_at_ms, o.capture_zone,
@@ -117,7 +115,7 @@ export async function pageExecution(
       FROM synced_query_requests q
       JOIN synced_query_items i ON i.request_id = q.id
       JOIN operations o ON o.sequence = i.sequence AND o.journal = q.journal
-      WHERE ${availableRequest()} AND q.status = 'executed'
+      WHERE ${availableRequest} AND q.status = 'executed'
         AND i.position > CASE WHEN ?5 IS NULL THEN 0
           ELSE (SELECT position FROM synced_query_items WHERE request_id = q.id AND cursor = ?5) END
       ORDER BY i.position LIMIT ?6`)
@@ -137,7 +135,7 @@ export async function readExecution(
     FROM synced_query_requests q
     JOIN synced_query_items i ON i.request_id = q.id
     JOIN operations o ON o.sequence = i.sequence AND o.journal = q.journal
-    WHERE ${availableRequest()} AND q.status = 'executed' AND ${availableNote}
+    WHERE ${availableRequest} AND q.status = 'executed' AND ${availableNote}
       AND i.ref IN (SELECT value FROM json_each(?5))`)
     .bind(id, owner, connection.id, now, JSON.stringify(refs)).all<Item & { text: string }>();
   return new Map(results.map((item) => [item.ref, item]));

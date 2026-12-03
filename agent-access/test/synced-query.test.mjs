@@ -121,8 +121,8 @@ test('an approved query freezes accepted text and keeps its continuation and ref
   assert.deepEqual(copies.structuredContent.notes.map(({ id, preview }) => ({ id, preview })),
     [{ id: bikeId, preview: 'Legacy selected copy.' }]);
   assert.equal((await legacy.call('get_shared_note', { note_id: bike })).isError, true);
-  assert.equal((await legacy.call('list_synced_notes', { execution_id: primary.execution_id })).isError, true);
-  assert.equal((await agent.call('get_shared_note', { note_id: bikeId })).isError, true);
+  await assert.rejects(legacy.call('list_synced_notes', { execution_id: primary.execution_id }), /Tool list_synced_notes not found/);
+  await assert.rejects(agent.call('get_shared_note', { note_id: bikeId }), /Tool get_shared_note not found/);
 
   await syncWrite(worker, {
     noteId: bikeId, baseRevision: 1, text: 'Walked 15 minutes.', occurredAt: '2026-12-02T11:00:00Z',

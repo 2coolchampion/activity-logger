@@ -3,9 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "engines": {
-    "node": ">=22"
-  },
+  "engines": { "node": ">=22" },
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test test/*.test.mjs",
