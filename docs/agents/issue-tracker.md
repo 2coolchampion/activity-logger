@@ -11,6 +11,20 @@ Activity Logger tracks issues and specs in [2coolchampion/activity-logger](https
 - An issue can start when each blocker is closed. List blockers with `gh api repos/<owner>/<repo>/issues/<number>/dependencies/blocked_by` and check for open results.
 - PRs as a request surface: no.
 
+## Issue statuses
+
+Set the native GitHub issue status when creating, claiming, or handing off work. Check it after assigning an issue or linking a PR because GitHub also updates it automatically.
+
+| Status | When to use it |
+| --- | --- |
+| **Backlog** | The work is unscheduled. |
+| **Todo** | The owner has selected the work for the queue. |
+| **In progress** | The working agent has claimed the work and started. |
+| **In review** | The evidence is ready and the owner has a specific next action. |
+| **Done** | The agreed decision is recorded or the implementation has merged and the issue is closed. |
+
+For CLI use, query `repository.planningStatuses(first: 20) { nodes { id name } }` with `gh api graphql`. Use `setIssueStatus` with the issue node ID and the selected status ID, then read the issue's `status.name` to verify it. Use `rollout-gate` on issues that require verification and owner approval before rollout. Record unfinished prerequisites as native blockers.
+
 ## Wayfinder
 
 The [cloud sync Wayfinder](https://github.com/2coolchampion/activity-logger/issues/2) is a GitHub issue labelled `wayfinder:map`. Its decision tickets are sub-issues labelled `wayfinder:<type>`. Start with an open, unassigned child with no open blockers, then claim it with `gh issue edit <number> --add-assignee @me` before work. After the owner agrees, post the resolution, close the decision, and add its title, link, and one-line summary to the map’s **Decisions so far**.

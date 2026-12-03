@@ -1,6 +1,6 @@
 # Activity Logger development handbook
 
-The working loop is a conversation with a coding agent, a tested build on GitHub, and feedback from your phone. The agent can run in any environment with the repository, the build tools, and the permissions needed for the task.
+The working loop uses Codex Cloud for development, GitHub for verification and handoffs, and a signed preview when the owner wants to try an app change on the phone.
 
 ## Product and engineering principles
 
@@ -13,8 +13,8 @@ The working loop is a conversation with a coding agent, a tested build on GitHub
 ## Branches, builds, and review
 
 1. Start from the current `main` on GitHub, create a short-lived `feat/`, `fix/`, or `docs/` branch, and open a PR against `main`. Include the issue number in the branch name when it helps discovery. Link the issue in the PR and use `Closes #<number>` when the PR completes an implementation ticket. Push the work so another agent can continue from GitHub.
-2. Resolve failed [PR checks](../../.github/workflows/ci.yml) and record the results on the PR. For phone review, publish a prerelease for the exact PR head using the steps below. Give the owner the release link and a short test. Put feedback and fixes on the PR. Use a higher version code and a new preview for each installable revision.
-3. Keep the PR open for the owner's phone test when requested. Merge through the PR after review, then delete the task branch. Enable **Automatically delete head branches** under GitHub **Settings → General → Pull Requests** to have GitHub do that after merge. Preserve the prerelease tags and assets so the tested commits and APKs remain reproducible. Archived comparisons and versions are available under the [older test tags](https://github.com/2coolchampion/activity-logger/tags).
+2. Follow the [PR handoff](agent-workflow.md#prepare-the-pr-for-owner-review). Resolve failed [PR checks](../../.github/workflows/ci.yml) and record the results on the PR. For phone review, publish a prerelease for the exact PR head using the steps below. Put feedback and fixes on the PR. Use a higher version code and a new preview for each installable revision.
+3. Keep the PR open for the owner's review and merge decision. Delete the task branch after merge. Enable **Automatically delete head branches** under GitHub **Settings → General → Pull Requests** to have GitHub do that after merge. Preserve the prerelease tags and assets so the tested commits and APKs remain reproducible. Archived comparisons and versions are available under the [older test tags](https://github.com/2coolchampion/activity-logger/tags).
 
 Treat the release tag as the source for reproducing an installed APK. Treat `main` as the starting point for the next task. A Cloudflare deployment is a separate operation. When a change needs a Worker deploy alongside an Android build, verify the live Worker can serve both the installed client and the new one and record what was deployed.
 
@@ -41,7 +41,7 @@ For changes under `agent-access/`, use Node.js 22 or later. Run `npm ci`, `npm r
 | Google Drive testing | A user-authorized Google account. For a test or replacement Google Cloud project, enable the Drive API and register the Android OAuth client for the application ID and its signing certificate SHA-1. Use a disposable journal or dedicated test account and folder. |
 | Cloudflare | Owner-approved account access for deploys. Recover the Worker origin and D1 and KV bindings using the agent access guide. The owner access code lives in the Worker secret store and the owner's private records. |
 
-Codex Cloud is one tested setup. In the original environment, `/workspace/.activity-logger-toolchain/activate.sh` set the toolchain paths, and an injected `ACTIVITY_LOGGER_RELEASE_TOKEN` could be passed to `gh` as `GH_TOKEN`. A different Cloud environment or agent harness can use normal toolchain paths and its own authorized GitHub connection. Confirm signing and GitHub upload access separately when setting up a new machine.
+In the original Codex Cloud environment, `/workspace/.activity-logger-toolchain/activate.sh` set the toolchain paths, and an injected `ACTIVITY_LOGGER_RELEASE_TOKEN` could be passed to `gh` as `GH_TOKEN`. In a fresh Cloud environment, confirm the toolchain, GitHub connection, signing, and upload access for the work you need to do.
 
 ## Publish a phone test on GitHub
 
@@ -91,7 +91,7 @@ On the phone, sign in to [GitHub Releases](https://github.com/2coolchampion/acti
 
 ## Use phone tests to close the loop
 
-Keep the prompt short and tied to the change. The owner's phone check and automated tests cover different interfaces. Record both results when available.
+Use the checks below to choose acceptance scenarios for an emulator or disposable test device. During owner review, give the owner a short way to experience the change and a question about how it works for them. Ask for device-specific verification when the behavior needs their phone and explain why. Record acceptance results and owner feedback in the PR.
 
 | Change | Phone check |
 | --- | --- |

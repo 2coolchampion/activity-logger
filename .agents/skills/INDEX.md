@@ -40,6 +40,7 @@ This directory contains reusable Agent Skills following the open Agent Skills sp
 | **to-spec** | Synthesize conversational conclusions into a formal spec and publish to issue tracker. | [.agents/skills/to-spec/SKILL.md](to-spec/SKILL.md) |
 | **to-tickets** | Break a plan or spec into tracer-bullet tickets declaring blocking relationships. | [.agents/skills/to-tickets/SKILL.md](to-tickets/SKILL.md) |
 | **triage** | Categorize, prioritize, and verify issues/PRs using canonical triage roles. | [.agents/skills/triage/SKILL.md](triage/SKILL.md) |
+| **visual-explanation** | Explain a feature or a decision with a diagram, a step-through, or a requested animation. | [.agents/skills/visual-explanation/SKILL.md](visual-explanation/SKILL.md) |
 | **wait-what** | Immediate brake when communication is misaligned; prompts a complete re-pitch. | [.agents/skills/wait-what/SKILL.md](wait-what/SKILL.md) |
 | **wayfinder** | Map large-scale initiatives into a dependency network of decision tickets. | [.agents/skills/wayfinder/SKILL.md](wayfinder/SKILL.md) |
 | **wizard** | Generate interactive shell scripts to guide humans through manual-only steps. | [.agents/skills/wizard/SKILL.md](wizard/SKILL.md) |
