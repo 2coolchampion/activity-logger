@@ -235,6 +235,49 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                     check(stage.status()?.manifest == null)
                     assertLaterLocalState(journal)
                 }
+                "stage-activation-reject" -> {
+                    click("Activate sync")
+                    node("Activate sync?")
+                    click("Cancel")
+                    check(stage.status()?.activation == null)
+                    confirmActivation()
+                    awaitUploadFailure()
+                    node("activation mismatch") { it.text?.contains("differs from the verified checkpoint") == true }
+                    check(stage.status()?.manifest == null && stage.status()?.activation == null)
+                    assertLaterLocalState(journal)
+                }
+                "stage-activation-lost" -> {
+                    confirmActivation()
+                    awaitSyncFailure()
+                    node("Activation pending · saved on this device")
+                    check(stage.status()?.activation?.cursor == null)
+                    setEditorText(editedDuringStaging, editedAfterActivation)
+                    editorText(editedAfterActivation)
+                    click("Back")
+                    noteCard(editedAfterActivation)
+                    assertQueuedActivationEdit(journal)
+                    check(stage.status()?.pending == true)
+                }
+                "stage-activation-reopen-pending" -> {
+                    awaitSyncFailure()
+                    node("Activation pending · saved on this device")
+                    assertQueuedActivationEdit(journal)
+                    val status = checkNotNull(stage.status())
+                    check(status.pending && checkNotNull(status.activation).cursor == null)
+                }
+                "stage-activation-reconcile" -> {
+                    awaitSyncFailure()
+                    node("Sync active · saves pending")
+                    assertQueuedActivationEdit(journal)
+                    val status = checkNotNull(stage.status())
+                    check(status.pending && status.activation?.cursor != null)
+                }
+                "stage-activation-drain" -> {
+                    node("Sync active")
+                    assertQueuedActivationEdit(journal)
+                    val status = checkNotNull(stage.status())
+                    check(!status.pending && status.activation?.cursor != null)
+                }
                 else -> error("Unknown staging fixture phase")
             }
         }
@@ -263,6 +306,27 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
 
     private fun awaitUploadFailure() {
         node("private upload failure") { it.text?.startsWith("Private upload stopped.") == true }
+    }
+
+    private fun confirmActivation() {
+        click("Activate sync")
+        node("Activate sync?")
+        click("Activate verified stage")
+    }
+
+    private fun awaitSyncFailure() {
+        node("sync interruption") { it.text?.startsWith("Sync stopped.") == true }
+    }
+
+    private val editedAfterActivation get() = editedDuringStaging + " queued across activation"
+
+    private fun assertQueuedActivationEdit(journal: MigrationFixtureJournal) {
+        val note = checkNotNull(journal.history.getNote(MigrationFixture.FORMATTED_ID))
+        check(note.text == editedAfterActivation)
+        check(NoteFormatting.decode(note.formatJson, note.text).any { it.style == NoteStyle.UNDERLINE })
+        val history = journal.history.noteChanges(note.id)
+        check(history.take(MigrationFixture.formatted.changes.size) == MigrationFixture.formatted.changes)
+        check(history.last().inserted == " queued across activation")
     }
 
     private fun assertLaterLocalState(journal: MigrationFixtureJournal) {

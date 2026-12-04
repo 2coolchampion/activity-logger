@@ -5,7 +5,17 @@ import android.database.sqlite.SQLiteDatabase
 import java.util.UUID
 import org.json.JSONObject
 
-internal data class MigrationStageStatus(val batches: Long, val pending: Boolean, val manifest: String?)
+internal data class MigrationStageStatus(
+    val batches: Long,
+    val pending: Boolean,
+    val verified: MigrationStageCheckpoint?,
+    val activation: MigrationActivation?,
+    val hasRecoveredEdits: Boolean,
+) {
+    val manifest get() = verified?.manifest
+}
+
+internal data class MigrationActivation(val checkpoint: MigrationStageCheckpoint, val cursor: String?)
 
 internal data class MigrationStageBatch(val number: Long, val body: String)
 
@@ -30,6 +40,14 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_events (
             sequence INTEGER PRIMARY KEY, note_id TEXT NOT NULL, deleted INTEGER NOT NULL
+        )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_activation (
+            slot INTEGER PRIMARY KEY CHECK (slot = 1), through_batch INTEGER NOT NULL,
+            through_event INTEGER NOT NULL, manifest TEXT NOT NULL, cursor TEXT
+        )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_recovery (
+            sequence INTEGER PRIMARY KEY REFERENCES migration_stage_events(sequence),
+            deleted_revision INTEGER NOT NULL
         )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_parts (
             sequence INTEGER NOT NULL REFERENCES migration_stage_events(sequence), offset INTEGER NOT NULL,
@@ -62,9 +80,56 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
     fun status(): MigrationStageStatus? {
         val db = writableDatabase()
         return db.stageTransaction {
-            session(db)?.let { MigrationStageStatus(it.batches, it.sequence != lastSequence(db), it.manifest) }
+            session(db)?.let {
+                val recovered = db.rawQuery("SELECT 1 FROM migration_stage_recovery LIMIT 1", null).use { it.moveToFirst() }
+                MigrationStageStatus(it.batches, it.sequence != lastSequence(db), verified(it), activation(db), recovered)
+            }
         }
     }
+
+    fun confirmActivation(checkpoint: MigrationStageCheckpoint) {
+        val db = writableDatabase()
+        db.stageTransaction {
+            val state = checkNotNull(session(db))
+            check(verified(state) == checkpoint && lastSequence(db) == checkpoint.sequence) {
+                "Saved notes changed. Verify the private stage again before activating."
+            }
+            db.insertOrThrow("migration_stage_activation", null, ContentValues().apply {
+                put("slot", 1)
+                put("through_batch", checkpoint.through)
+                put("through_event", checkpoint.sequence)
+                put("manifest", checkpoint.manifest)
+            })
+        }
+    }
+
+    fun recordActivation(checkpoint: MigrationStageCheckpoint, cursor: String) {
+        val db = writableDatabase()
+        db.stageTransaction {
+            val activation = checkNotNull(activation(db))
+            check(activation.checkpoint == checkpoint && (activation.cursor == null || activation.cursor == cursor))
+            db.execSQL("UPDATE migration_stage_activation SET cursor = ? WHERE slot = 1", arrayOf(cursor))
+        }
+    }
+
+    fun rejectActivation(checkpoint: MigrationStageCheckpoint) {
+        val db = writableDatabase()
+        db.stageTransaction {
+            check(activation(db) == MigrationActivation(checkpoint, cursor = null))
+            db.execSQL("DELETE FROM migration_stage_activation WHERE slot = 1")
+            db.execSQL("UPDATE migration_stage_session SET manifest = NULL WHERE slot = 1")
+        }
+    }
+
+    private fun activation(db: SQLiteDatabase): MigrationActivation? = db.rawQuery(
+        "SELECT through_batch, through_event, manifest, cursor FROM migration_stage_activation WHERE slot = 1", null,
+    ).use {
+        if (!it.moveToFirst()) null else MigrationActivation(
+            MigrationStageCheckpoint(it.getLong(0), it.getLong(1), it.getString(2)), it.getString(3),
+        )
+    }
+
+    private fun verified(state: Session) = state.manifest?.let { MigrationStageCheckpoint(state.batches, state.sequence, it) }
 
     fun client(): MigrationStageClient {
         val state = checkNotNull(session(writableDatabase())) { "Start a private upload first." }
@@ -97,7 +162,7 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         }
     }
 
-    fun acknowledge(batch: MigrationStageBatch) {
+    fun acknowledge(batch: MigrationStageBatch, deletedRevision: Long? = null) {
         val db = writableDatabase()
         db.stageTransaction {
             val state = checkNotNull(session(db))
@@ -107,8 +172,35 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
             val final = accepted.getBoolean("final")
             val offset = if (final) 0 else accepted.getInt("offset") + accepted.getString("part").length
             val sequence = if (final) accepted.getLong("sequence") else state.sequence
+            if (deletedRevision != null && !accepted.isNull("part")) {
+                check(final && deletedRevision > 0)
+                db.insertOrThrow("migration_stage_recovery", null, ContentValues().apply {
+                    put("sequence", sequence)
+                    put("deleted_revision", deletedRevision)
+                })
+            }
             db.execSQL("""UPDATE migration_stage_session SET batches = ?, sequence = ?, offset = ?, pending = NULL
                 WHERE slot = 1""", arrayOf<Any>(batch.number, sequence, offset))
+        }
+    }
+
+    fun recoveredEdits(): List<String> = writableDatabase().rawQuery(
+        """SELECT part.sequence, part.payload FROM migration_stage_recovery recovery
+            JOIN migration_stage_parts part ON part.sequence = recovery.sequence
+            ORDER BY part.sequence DESC, part.offset""", null,
+    ).use { rows ->
+        buildList {
+            var sequence: Long? = null
+            val note = StringBuilder()
+            while (rows.moveToNext()) {
+                if (sequence != rows.getLong(0)) {
+                    if (note.isNotEmpty()) add(JSONObject(note.toString()).getString("text"))
+                    note.clear()
+                    sequence = rows.getLong(0)
+                }
+                note.append(rows.getString(1))
+            }
+            if (note.isNotEmpty()) add(JSONObject(note.toString()).getString("text"))
         }
     }
 

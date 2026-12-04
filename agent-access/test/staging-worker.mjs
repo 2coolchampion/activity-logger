@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpsServer } from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function startStagingWorker(t) {
+export async function startStagingWorker(t, { activation = false, previousStage } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-stage-'));
   const config = ['--config', 'wrangler.staging-fixture.jsonc', '--local', '--persist-to', dir];
   const ownerCode = randomBytes(32).toString('hex');
@@ -31,9 +31,25 @@ export async function startStagingWorker(t) {
     }
     await rm(dir, { recursive: true, force: true });
   });
-  for (const binding of ['STAGE', 'SYNC', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
+  if (previousStage) {
+    // Use the exact #31 D1 migration filename so Wrangler creates its original ledger and table.
+    const previousConfig = join(dir, 'wrangler.staging-v1.json');
+    await writeFile(previousConfig, JSON.stringify({
+      name: 'activity-logger-staging-fixture',
+      main: resolve('src/staging-fixture.ts'),
+      compatibility_date: '2026-11-30',
+      d1_databases: [{ binding: 'STAGE', database_name: 'activity-logger-stage-fixture',
+        migrations_dir: resolve('test/fixtures/staging-v1') }],
+    }));
+    const previous = ['--config', previousConfig, '--local', '--persist-to', dir];
+    execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'STAGE', ...previous], { stdio: 'pipe' });
+    execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'STAGE', '--command', previousStage, ...previous], {
+      stdio: 'pipe',
+    });
+  }
+  for (const binding of ['STAGE', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy-setup.sql');
-  wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query.sql');
+  if (!activation) wrangle('d1', 'execute', 'STAGE', '--file', 'fixtures/synced-query.sql');
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy.sql');
   const port = await new Promise((resolve, reject) => {
     const reservation = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
@@ -50,7 +66,7 @@ export async function startStagingWorker(t) {
   for (let attempt = 0; attempt < 100 && worker.exitCode === null; attempt++) {
     const ready = await fetch(`${origin}/v1/staging-fixture`, { headers: { Authorization: `Bearer ${stageKey}` } })
       .then((response) => response.ok, () => false);
-    if (ready) return { dir, origin, ownerCode, fixtureKey, stageKey, wrangle };
+    if (ready) return { dir, origin, ownerCode, fixtureKey, otherKey, stageKey, wrangle };
     await delay(100);
   }
   throw new Error('The local staging Worker did not start');
@@ -65,16 +81,22 @@ export async function stageHttpsRelay(t, { dir, origin }) {
     '-keyout', keyPath, '-out', certPath], { stdio: 'ignore' });
   const cert = await readFile(certPath);
   const requests = [];
-  let fault;
+  const activationRequests = [];
+  const liveRequests = [];
+  const faults = new Map();
+  let holdStatusAfterActivation = false;
   const relay = createHttpsServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
     try {
       const chunks = [];
       if (incoming.method === 'POST') for await (const chunk of incoming) chunks.push(chunk);
       const body = incoming.method === 'POST' ? Buffer.concat(chunks).toString('utf8') : undefined;
-      const batch = incoming.method === 'POST' && incoming.url.endsWith('/batches');
-      const attempt = batch ? { path: incoming.url, body } : undefined;
-      if (attempt) requests.push(attempt);
-      const interruption = batch ? fault : undefined;
+      const operation = incoming.url.split('/').at(-1);
+      const attempt = { method: incoming.method, path: incoming.url, body };
+      const path = operation === 'activation' && incoming.method === 'GET' ? 'activation-status' : operation;
+      if (operation === 'batches') requests.push(attempt);
+      if (operation === 'activation') activationRequests.push(attempt);
+      if (operation === 'live-batches') liveRequests.push(attempt);
+      const interruption = faults.get(path);
       if (interruption === 'before-commit') {
         outgoing.socket.destroy();
         return;
@@ -88,8 +110,9 @@ export async function stageHttpsRelay(t, { dir, origin }) {
         body,
       });
       const result = await response.text();
-      if (attempt) attempt.status = response.status;
+      attempt.status = response.status;
       if (interruption === 'after-commit' && response.ok) {
+        if (path === 'activation' && holdStatusAfterActivation) faults.set('activation-status', 'before-commit');
         outgoing.socket.destroy();
         return;
       }
@@ -107,6 +130,14 @@ export async function stageHttpsRelay(t, { dir, origin }) {
     origin: `https://127.0.0.1:${relay.address().port}`,
     cert,
     requests,
-    interruptBatches(when) { fault = when; },
+    activationRequests,
+    liveRequests,
+    interruptBatches(when) { faults.set('batches', when); },
+    interruptActivation(when, { holdStatus = false } = {}) {
+      faults.set('activation', when);
+      holdStatusAfterActivation = holdStatus;
+    },
+    interruptStatus(when) { faults.set('activation-status', when); },
+    interruptLive(when) { faults.set('live-batches', when); },
   };
 }

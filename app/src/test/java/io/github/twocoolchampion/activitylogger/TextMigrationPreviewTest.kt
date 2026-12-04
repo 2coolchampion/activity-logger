@@ -3,6 +3,7 @@ package io.github.twocoolchampion.activitylogger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -77,5 +78,21 @@ class TextMigrationPreviewTest {
             assertThrows(IllegalArgumentException::class.java) { checkpoint.preview(mutate) }
         }
         assertEquals(original, history.textMigrationCheckpoint().preview())
+    }
+
+    @Test
+    fun `normal large replacements preserve history beyond a D1 row`() {
+        val first = NoteEditor("fixture-long-history", "A".repeat(448 * 1024), 200L, "Europe/Zagreb", draft = false)
+        val versions = listOf(first, first.copy(text = "B".repeat(first.text.length)),
+            first.copy(text = "C".repeat(first.text.length)), first.copy(text = "D".repeat(first.text.length)))
+        for ((index, editor) in versions.withIndex()) {
+            assertTrue(history.saveNote(editor, done = true, atMillis = 300L + 10_000 * index, burstGapMillis = 3_000))
+            if (index >= 2) {
+                val note = history.textMigrationCheckpoint().preview().notes.single()
+                assertEquals(editor.text, note.log.text)
+                assertEquals(index + 1, note.changes.size)
+                assertTrue(note.stageJson().toString().toByteArray().size > 2 * 1024 * 1024)
+            }
+        }
     }
 }

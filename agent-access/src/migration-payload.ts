@@ -1,0 +1,73 @@
+export type MigrationPayloadRef = {
+  operation_id?: string;
+  migration_first_batch?: number | null;
+  migration_last_batch?: number | null;
+};
+
+type Range = { session: string; first: number; last: number };
+type Window = Range & { index: number };
+
+// Each window carries up to 16 16-Ki UTF-16 parts. Group bounded windows into
+// one D1 round trip without accumulating an oversized response or one query per note.
+const windowSize = 16;
+const windowsPerBatch = 16;
+
+export async function* readMigrationBatchGroups<T>(
+  db: D1Database, ranges: Range[], projection: 'request_body' | "json_extract(request_body, '$.part') AS part",
+) {
+  function* windows(): Generator<Window> {
+    for (const [index, range] of ranges.entries()) {
+      for (let first = range.first; first <= range.last; first += windowSize) {
+        yield { index, session: range.session, first, last: Math.min(first + windowSize - 1, range.last) };
+      }
+    }
+  }
+
+  const read = async (group: Window[]) => {
+    const results = await db.batch<T>(group.map(({ session, first, last }) =>
+      db.prepare(`SELECT batch_number, ${projection} FROM staged_text_batches
+        WHERE session_id = ? AND batch_number BETWEEN ? AND ? ORDER BY batch_number`).bind(session, first, last),
+    ));
+    return group.map((window, index) => ({ ...window, rows: results[index].results }));
+  };
+
+  let group: Window[] = [];
+  for (const window of windows()) {
+    group.push(window);
+    if (group.length === windowsPerBatch) {
+      yield await read(group);
+      group = [];
+    }
+  }
+  if (group.length) yield await read(group);
+}
+
+async function readPartRanges(db: D1Database, ranges: Range[]) {
+  const parts: string[][] = ranges.map(() => []);
+  type Row = { batch_number: number; part: string | null };
+  for await (const group of readMigrationBatchGroups<Row>(db, ranges, "json_extract(request_body, '$.part') AS part")) {
+    for (const { index, first, last, rows } of group) {
+      if (rows.length !== last - first + 1) throw new Error('Missing migration payload fragment');
+      for (const [offset, row] of rows.entries()) {
+        if (row.batch_number !== first + offset || row.part === null) throw new Error('Invalid migration payload fragment');
+        parts[index].push(row.part);
+      }
+    }
+  }
+  return parts;
+}
+
+export async function readMigrationParts(db: D1Database, session: string, first: number, last: number) {
+  const [parts] = await readPartRanges(db, [{ session, first, last }]);
+  return parts;
+}
+
+export async function readMigrationPayloads(db: D1Database, rows: MigrationPayloadRef[]) {
+  const migrations = rows.flatMap((row, index) =>
+    row.operation_id === undefined || row.migration_first_batch == null || row.migration_last_batch == null ? [] : [{
+      index, session: row.operation_id.slice(0, 36), first: row.migration_first_batch, last: row.migration_last_batch,
+    }],
+  );
+  const parts = await readPartRanges(db, migrations);
+  return new Map(migrations.map((migration, index) => [migration.index, JSON.parse(parts[index].join(''))]));
+}

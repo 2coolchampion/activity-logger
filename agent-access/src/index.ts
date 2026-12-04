@@ -26,6 +26,7 @@ interface Env {
   OWNER_ACCESS_CODE?: string;
   ENABLE_DCR?: string;
   SYNCED_QUERY_FIXTURE?: string;
+  MIGRATION_ACTIVATION_FIXTURE?: true;
   SYNC?: D1Database;
   FIXTURE_KEY_A?: string;
   FIXTURE_KEY_B?: string;

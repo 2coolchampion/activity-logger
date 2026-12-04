@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { fixtureJournal as journal, fixturePath as prefix } from './fixture-journal';
+import { fixtureJournal as journal, fixturePath as prefix, migrationNoteId } from './fixture-journal';
+import { readMigrationPayloads, type MigrationPayloadRef } from './migration-payload';
 
 interface FixtureEnv {
   SYNC: D1Database;
@@ -7,9 +8,10 @@ interface FixtureEnv {
   FIXTURE_KEY_B?: string;
   FIXTURE_SUPPORTED_SYNC_VERSIONS?: string;
   SYNCED_QUERY_FIXTURE?: string;
+  MIGRATION_ACTIVATION_FIXTURE?: true;
 }
 
-interface OutcomeRow {
+interface OutcomeRow extends MigrationPayloadRef {
   note_id: string;
   request_note_id: string | null;
   result_revision: number | null;
@@ -25,7 +27,7 @@ interface OutcomeRow {
 
 const keyPattern = /^[a-f0-9]{64}$/;
 const uuid = z.uuid();
-interface FeedRow {
+interface FeedRow extends MigrationPayloadRef {
   note_id: string;
   revision: number;
   text: string | null;
@@ -60,6 +62,13 @@ export default {
       return error('update_required', 426);
     }
     const path = url.pathname.slice(prefix.length);
+    const migration = Boolean(env.MIGRATION_ACTIVATION_FIXTURE);
+    if (migration && path !== '') {
+      if (request.method !== 'GET') return error('forbidden', 403);
+      const active = await env.SYNC.prepare('SELECT active FROM synced_fixture_journals WHERE journal = ?')
+        .bind(journal).first<{ active: number }>();
+      if (!active?.active) return error('not_found', 404);
+    }
     if (request.method === 'POST' && path === '/operations') {
       return write(request, env.SYNC, client, env.SYNCED_QUERY_FIXTURE === 'true');
     }
@@ -68,11 +77,17 @@ export default {
     }
     if (request.method === 'GET') {
       if (path === '') return json({ journal, client });
-      if (path === '/changes') return changes(url, env.SYNC);
-      if (path === '/snapshot') return snapshot(env.SYNC);
-      if (path.startsWith('/notes/') && uuid.safeParse(path.slice(7)).success) {
-        const row = await env.SYNC.prepare(current).bind(journal, path.slice(7).toLowerCase()).first<OutcomeRow>();
-        if (row) return json(note(row));
+      if (path === '/changes') return changes(url, env.SYNC, migration);
+      if (path === '/snapshot') return snapshot(env.SYNC, migration);
+      if (path.startsWith('/notes/')) {
+        const id = path.slice(7);
+        if (migration ? migrationNoteId.test(id) : uuid.safeParse(id).success) {
+          const row = await env.SYNC.prepare(current).bind(journal, migration ? id : id.toLowerCase()).first<OutcomeRow>();
+          if (row) {
+            const payload = (await readMigrationPayloads(env.SYNC, [row])).get(0);
+            return json({ ...note(row), ...(payload ? { migration: payload } : {}) });
+          }
+        }
       }
     }
     return error('not_found', 404);
@@ -146,7 +161,7 @@ async function write(request: Request, db: D1Database, client: string, queryFixt
   return json({ kind: 'conflict', note: note(row), incomingText: row.incoming_text });
 }
 
-async function changes(url: URL, db: D1Database) {
+async function changes(url: URL, db: D1Database, migration: boolean) {
   const after = url.searchParams.get('after');
   const limit = Number(url.searchParams.get('limit') ?? 25);
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) return error('invalid_limit', 400);
@@ -165,7 +180,10 @@ async function changes(url: URL, db: D1Database) {
     )
     SELECT checkpoint.after_sequence, EXISTS (
       SELECT 1 FROM operations WHERE journal = ?1 AND cursor = ?2 AND accepted = 1
-    ) AS known_cursor, page.* FROM checkpoint LEFT JOIN page ON true ORDER BY page.sequence`)
+    ) AS known_cursor, page.*${migration ? ', o.operation_id, o.migration_first_batch, o.migration_last_batch' : ''}
+    FROM checkpoint LEFT JOIN page ON true
+    ${migration ? 'LEFT JOIN operations o ON o.sequence = page.sequence AND o.journal = page.journal' : ''}
+    ORDER BY page.sequence`)
     .bind(journal, after, limit + 1).all<FeedRow & { after_sequence: number | null; known_cursor: number }>();
   const position = results[0];
   if (position.after_sequence === null) {
@@ -173,26 +191,31 @@ async function changes(url: URL, db: D1Database) {
   }
   const items = results.filter((row) => row.cursor !== null);
   const page = items.slice(0, limit);
-  return json({ changes: page.map(change), cursor: page.at(-1)?.cursor ?? after, more: items.length > limit });
+  return json({
+    changes: await acceptedChanges(db, page),
+    cursor: page.at(-1)?.cursor ?? after,
+    more: items.length > limit,
+  });
 }
 
-async function snapshot(db: D1Database) {
+async function snapshot(db: D1Database, migration: boolean) {
   // D1 batches are transactions. Notes, retired identities and the checkpoint
   // describe the same journal state even if other clients write concurrently.
   const [active, retired, checkpoint] = await db.batch<FeedRow>([
     db.prepare(`WITH versions AS (
       SELECT note_id, result_revision AS revision, result_text AS text,
+        ${migration ? 'operation_id, migration_first_batch, migration_last_batch,' : ''}
         row_number() OVER (PARTITION BY note_id ORDER BY result_revision DESC) AS position
       FROM operations AS o WHERE journal = ?1 AND accepted = 1 AND NOT EXISTS (
         SELECT 1 FROM retired_notes WHERE journal = o.journal AND note_id = o.note_id
       )
-    ) SELECT note_id, revision, text FROM versions WHERE position = 1 ORDER BY note_id`).bind(journal),
+    ) SELECT * FROM versions WHERE position = 1 ORDER BY note_id`).bind(journal),
     db.prepare('SELECT note_id, revision FROM retired_notes WHERE journal = ? ORDER BY note_id').bind(journal),
     db.prepare(`SELECT coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?1 ORDER BY sequence DESC LIMIT 1),
       (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journal),
   ]);
   return json({
-    notes: active.results.map(change),
+    notes: await acceptedChanges(db, active.results),
     retired: retired.results.map((row) => tombstone(row.note_id, row.revision)),
     cursor: checkpoint.results[0].cursor,
   });
@@ -209,9 +232,13 @@ async function compact(db: D1Database) {
   return json({ compacted: true });
 }
 
-function change(row: FeedRow) {
-  return row.text === null ? tombstone(row.note_id, row.revision)
-    : { noteId: row.note_id, revision: row.revision, text: row.text };
+async function acceptedChanges(db: D1Database, rows: FeedRow[]) {
+  const migrations = await readMigrationPayloads(db, rows);
+  return rows.map((row, index) => {
+    if (row.text === null) return tombstone(row.note_id, row.revision);
+    const migration = migrations.get(index);
+    return { noteId: row.note_id, revision: row.revision, text: row.text, ...(migration ? { migration } : {}) };
+  });
 }
 
 function tombstone(noteId: string, revision: number) {
