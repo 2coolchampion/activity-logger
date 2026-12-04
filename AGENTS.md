@@ -24,6 +24,8 @@ For specialized workflows, use the [skills index](.agents/skills/INDEX.md) and r
 
 ## Agent skills
 
+**Design discussions.** When the owner asks to work through an unresolved product or design decision together, read and use [grilling](.agents/skills/grilling/SKILL.md) before asking the first question. Use [grill-with-docs](.agents/skills/grill-with-docs/SKILL.md) when the decision needs a durable repo record. Answer factual questions directly.
+
 ### Issue tracker
 
 Activity Logger uses GitHub Issues. See [Issue tracker](docs/agents/issue-tracker.md).
