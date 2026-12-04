@@ -519,6 +519,14 @@ internal class VoiceHistory(
         return db.stageTransaction { stage.checkpoint(db) { TextMigrationCheckpoint(migrationNotes(db)).preview().notes } }
     }
 
+    @Synchronized
+    fun completeMigrationRollback(receipt: MigrationRollbackReceipt) {
+        val stage = checkNotNull(migrationStage)
+        open()
+        val db = database.writableDatabase
+        db.stageTransaction { stage.completeRollback(db, receipt, TextMigrationCheckpoint(migrationNotes(db)).preview().notes) }
+    }
+
     private fun migrationNotes(db: SQLiteDatabase): List<MigrationNote> = db.rawQuery(
         "SELECT $NOTE_COLUMNS FROM text_logs WHERE draft = 0 AND trashed_at IS NULL ORDER BY id", null,
     ).use { rows ->

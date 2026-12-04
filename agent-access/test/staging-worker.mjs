@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function startStagingWorker(t, { activation = false, previousStage } = {}) {
+export async function startStagingWorker(t, { activation = false, previousStage, entrypoint } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-stage-'));
   const config = ['--config', 'wrangler.staging-fixture.jsonc', '--local', '--persist-to', dir];
   const ownerCode = randomBytes(32).toString('hex');
@@ -58,7 +58,7 @@ export async function startStagingWorker(t, { activation = false, previousStage 
     });
   });
   const origin = `http://127.0.0.1:${port}`;
-  worker = spawn(process.execPath, [wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
+  worker = spawn(process.execPath, [wrangler, 'dev', ...(entrypoint ? [entrypoint] : []), ...config, '--ip', '127.0.0.1', '--port', String(port),
     '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
   worker.stdout.resume();
@@ -86,6 +86,9 @@ export async function stageHttpsRelay(t, { dir, origin }, { afterSnapshot } = {}
   const fixtureRequests = [];
   const faults = new Map();
   let holdStatusAfterActivation = false;
+  let holdFinishStatus = false;
+  const finishRequests = [];
+  let liveGate;
   const relay = createHttpsServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
     try {
       const chunks = [];
@@ -99,6 +102,13 @@ export async function stageHttpsRelay(t, { dir, origin }, { afterSnapshot } = {}
       if (operation === 'live-batches') liveRequests.push(attempt);
       if (incoming.url.startsWith('/v1/fixture/')) fixtureRequests.push(attempt);
       const interruption = faults.get(path);
+      if (['finish', 'cancel', 'rollback', 'reconcile'].includes(operation)) finishRequests.push(attempt);
+      if (liveGate && operation === 'live-batches') {
+        liveGate.entered.resolve(attempt);
+        await liveGate.release.promise;
+        liveGate = undefined;
+      }
+      if (liveGate && operation === 'rollback') await liveGate.entered.promise;
       if (interruption === 'before-commit') {
         outgoing.socket.destroy();
         return;
@@ -116,6 +126,7 @@ export async function stageHttpsRelay(t, { dir, origin }, { afterSnapshot } = {}
       if (response.ok && incoming.url === '/v1/fixture/snapshot') await afterSnapshot?.();
       if (interruption === 'after-commit' && response.ok) {
         if (path === 'activation' && holdStatusAfterActivation) faults.set('activation-status', 'before-commit');
+        if ((path === 'cancel' || path === 'rollback') && holdFinishStatus) faults.set('finish', 'before-commit');
         outgoing.socket.destroy();
         return;
       }
@@ -143,5 +154,15 @@ export async function stageHttpsRelay(t, { dir, origin }, { afterSnapshot } = {}
     },
     interruptStatus(when) { faults.set('activation-status', when); },
     interruptLive(when) { faults.set('live-batches', when); },
+    finishRequests,
+    interruptFinish(action, when) {
+      faults.set(action, when);
+      holdFinishStatus = when === 'after-commit';
+    },
+    interruptFinishStatus(when) { faults.set('finish', when); },
+    holdLiveBeforeCommit() {
+      liveGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      return { entered: liveGate.entered.promise, release: liveGate.release.resolve };
+    },
   };
 }

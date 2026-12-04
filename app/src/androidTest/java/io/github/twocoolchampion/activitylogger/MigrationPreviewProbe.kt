@@ -453,9 +453,109 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                     val status = checkNotNull(stage.status())
                     check(!status.pending && status.activation?.cursor != null)
                 }
+                "stage-pause-and-edit" -> {
+                    val original = checkNotNull(stage.pendingBatch())
+                    click("Pause private upload")
+                    node("Private upload paused · saved on this device")
+                    saveEditorText(MigrationFixture.FORMATTED_TEXT, editedDuringStaging)
+                    check(stage.pendingBatch() == original)
+                    check(stage.status()?.stopping == MigrationStageStop.PAUSED)
+                }
+                "stage-reopen-paused" -> {
+                    node("Private upload paused · saved on this device")
+                    noteCard(editedDuringStaging)
+                    check(stage.status()?.stopping == MigrationStageStop.PAUSED)
+                    check(stage.nextBatch() == null && stage.pendingBatch() != null)
+                }
+                "stage-resume-paused" -> {
+                    click("Resume private upload")
+                    node("verified stage after pause") { it.text?.startsWith("Verified private stage") == true }
+                    noteCard(editedDuringStaging)
+                    check(stage.status()?.stopping == null && stage.status()?.pending == false)
+                }
+                "stage-cancel-lost" -> {
+                    click("Cancel private upload")
+                    node("Cancel private upload?")
+                    click("Confirm cancellation")
+                    node("Cancellation pending · saved on this device")
+                    awaitUploadFailure()
+                    saveEditorText(editedDuringStaging, editedWhileStopping)
+                    check(stage.status()?.stopping == MigrationStageStop.CANCEL_PENDING)
+                }
+                "stage-cancel-pending-reopen" -> {
+                    node("Cancellation pending · saved on this device")
+                    awaitUploadFailure()
+                    noteCard(editedWhileStopping)
+                    check(stage.status()?.stopping == MigrationStageStop.CANCEL_PENDING)
+                }
+                "stage-cancel-complete" -> {
+                    node("Private upload cancelled")
+                    noteCard(editedWhileStopping)
+                    check(stage.status()?.stopping == MigrationStageStop.CANCELLED)
+                    assertDriveGenerations(journal)
+                }
+                "stage-new-activation-after-cancel" -> {
+                    createPreview()
+                    click("Start private upload")
+                    node("Connect private staging fixture")
+                    setText(node("fixture origin field") { it.isEditable && !it.isPassword }, args.getString("fixture_origin")!!)
+                    setText(node("staging key field") { it.isEditable && it.isPassword }, args.getString("fixture_key")!!)
+                    click("Upload verified text")
+                    node("verified stage after cancellation") { it.text?.startsWith("Verified private stage") == true }
+                    confirmActivation()
+                    node("Sync active")
+                }
+                "stage-rollback-fences-uncommitted" -> {
+                    saveEditorText(editedWhileStopping, heldRollbackEdit)
+                    node("Sync active · saves pending")
+                    click("Return to local use")
+                    node("Return to local use?")
+                    click("Confirm return to local use")
+                    node("Returned to local use")
+                    noteCard(heldRollbackEdit)
+                    check(stage.status()?.stopping == MigrationStageStop.ROLLED_BACK)
+                    check(stage.pendingBatch() != null && stage.status()?.pending == true)
+                }
+                "stage-rollback-recovery" -> {
+                    journal.history.restore(MigrationFixture.STAGING_DELETE_ID, System.currentTimeMillis())
+                    node("Recover unsynced text")
+                    check(stage.recoveredEdits() == listOf(MigrationFixture.STAGING_DELETE_TEXT))
+                }
+                "stage-rollback-lost" -> {
+                    saveEditorText(editedAfterActivation, editedBeforeRollback)
+                    awaitSyncFailure()
+                    check(stage.pendingBatch() != null)
+                    click("Return to local use")
+                    node("Return to local use?")
+                    click("Confirm return to local use")
+                    node("Rollback pending · saved on this device")
+                    awaitSyncFailure()
+                    saveEditorText(editedBeforeRollback, editedWhileStopping)
+                    check(stage.status()?.stopping == MigrationStageStop.ROLLBACK_PENDING)
+                    check(stage.recoveredEdits() == listOf(MigrationFixture.STAGING_DELETE_TEXT))
+                }
+                "stage-rollback-pending-reopen" -> {
+                    node("Rollback pending · saved on this device")
+                    awaitSyncFailure()
+                    noteCard(editedWhileStopping)
+                    check(stage.status()?.stopping == MigrationStageStop.ROLLBACK_PENDING)
+                    check(stage.pendingBatch() != null)
+                }
+                "stage-rollback-complete" -> {
+                    node("Returned to local use")
+                    noteCard(editedWhileStopping)
+                    check(stage.status()?.stopping == MigrationStageStop.ROLLED_BACK)
+                    check(stage.pendingBatch() == null && stage.status()?.pending == true)
+                    click("Recover unsynced text")
+                    node(MigrationFixture.STAGING_DELETE_TEXT)
+                    click("Close")
+                    saveEditorText(editedWhileStopping, editedWhileStopping + " and after rollback")
+                    assertDriveGenerations(journal)
+                }
                 else -> error("Unknown staging fixture phase")
             }
         }
+        if (phase == "stage-rollback-complete") restoreV1()
     }
 
     private fun withStagingJournal(action: (MigrationFixtureJournal) -> Unit) {
@@ -494,6 +594,24 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     }
 
     private val editedAfterActivation get() = editedDuringStaging + " queued across activation"
+    private val editedBeforeRollback get() = "Sent while rollback was still open"
+    private val editedWhileStopping get() = "Newest edit saved locally while confirmation is pending"
+    private val heldRollbackEdit get() = "Saved while the fixture held an uncommitted write"
+
+    private fun saveEditorText(original: String, updated: String) {
+        setEditorText(original, updated)
+        editorText(updated)
+        click("Back")
+        noteCard(updated)
+    }
+
+    private fun assertDriveGenerations(journal: MigrationFixtureJournal) {
+        check(journal.generations().map { it.folderId }.containsAll(listOf("fixture-v1", "fixture-v2")))
+        openBackups()
+        node("Fixture v1 generation") { it.text?.endsWith(" · Fixture v1") == true }
+        node("Fixture v2 generation") { it.text?.endsWith(" · Fixture v2") == true }
+        click("Back")
+    }
 
     private fun assertQueuedActivationEdit(journal: MigrationFixtureJournal) {
         val note = checkNotNull(journal.history.getNote(MigrationFixture.FORMATTED_ID))

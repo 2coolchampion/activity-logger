@@ -26,12 +26,26 @@ import androidx.compose.ui.unit.dp
 internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
     var connect by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<MigrationStageCheckpoint?>(null) }
+    var stopConfirmation by remember { mutableStateOf<MigrationStageStop?>(null) }
     var showRecovery by remember { mutableStateOf(false) }
     val status = journal.uploadStatus
     val activation = status?.activation
     val pending = status?.pending == true
     val verified = status?.verified
+    val stopping = status?.stopping
+    val canRun = !journal.uploading && !journal.controllingUpload
     when {
+        stopping == MigrationStageStop.ROLLBACK_PENDING || stopping == MigrationStageStop.CANCEL_PENDING -> {
+            val rollback = stopping == MigrationStageStop.ROLLBACK_PENDING
+            Text(if (rollback) "Rollback pending · saved on this device"
+                else "Cancellation pending · saved on this device", style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled = canRun, onClick = journal::resumeSync) {
+                Text(if (rollback) "Check rollback" else "Check cancellation")
+            }
+        }
+        stopping == MigrationStageStop.ROLLED_BACK -> Text(
+            "Returned to local use", style = MaterialTheme.typography.bodySmall,
+        )
         activation != null -> {
             val active = activation.cursor != null
             Text(when {
@@ -39,29 +53,44 @@ internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
                 pending -> "Sync active · saves pending"
                 else -> "Sync active"
             }, style = MaterialTheme.typography.bodySmall)
-            if (pending || !active) TextButton(enabled = !journal.uploading, onClick = journal::resumeSync) {
+            if (pending || !active) TextButton(enabled = canRun, onClick = journal::resumeSync) {
                 Text(if (active) "Resume sync" else "Check activation")
             }
+            if (active) TextButton(enabled = !journal.controllingUpload, onClick = {
+                stopConfirmation = MigrationStageStop.ROLLBACK_PENDING
+            }) { Text("Return to local use") }
         }
-        journal.uploading -> Text("Contacting the migration fixture…", style = MaterialTheme.typography.bodySmall)
-        status == null -> TextButton(enabled = journal.preview != null, onClick = { connect = true }) {
-            Text("Start private upload")
+        status == null || stopping == MigrationStageStop.CANCELLED -> {
+            if (stopping == MigrationStageStop.CANCELLED) Text(
+                "Private upload cancelled", style = MaterialTheme.typography.bodySmall,
+            )
+            if (journal.uploading) Text("Contacting the migration fixture…", style = MaterialTheme.typography.bodySmall)
+            TextButton(enabled = canRun && journal.preview != null, onClick = { connect = true }) {
+                Text("Start private upload")
+            }
         }
         else -> {
             Text(
                 when {
+                    stopping == MigrationStageStop.PAUSED -> "Private upload paused · saved on this device"
+                    journal.uploading -> "Contacting the migration fixture…"
                     verified != null -> "Verified private stage · checkpoint ${verified.manifest.take(12)}"
                     pending -> "Private upload pending · ${status.batches} batches confirmed"
                     else -> "Private upload ready to verify · ${status.batches} batches confirmed"
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
-            TextButton(onClick = { journal.upload() }) {
-                Text(if (verified == null) "Resume private upload" else "Verify private stage")
+            TextButton(enabled = canRun, onClick = { journal.upload() }) {
+                Text(if (verified == null || stopping == MigrationStageStop.PAUSED) "Resume private upload" else "Verify private stage")
             }
-            if (verified != null) TextButton(onClick = { confirmation = verified }) {
+            if (verified != null && stopping == null) TextButton(enabled = canRun, onClick = { confirmation = verified }) {
                 Text("Activate sync")
             }
+            if (stopping != MigrationStageStop.PAUSED) TextButton(enabled = !journal.controllingUpload,
+                onClick = journal::pauseUpload) { Text("Pause private upload") }
+            TextButton(enabled = !journal.controllingUpload, onClick = {
+                stopConfirmation = MigrationStageStop.CANCEL_PENDING
+            }) { Text("Cancel private upload") }
         }
     }
     journal.uploadFailure?.let {
@@ -77,12 +106,31 @@ internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
                     "Your saved notes stay available on this device.",
             ) },
             confirmButton = {
-                TextButton(enabled = !journal.uploading && checkpoint == verified, onClick = {
+                TextButton(enabled = canRun && stopping == null && checkpoint == verified, onClick = {
                     confirmation = null
                     journal.activate(checkpoint)
                 }) { Text("Activate verified stage") }
             },
             dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
+        )
+    }
+    stopConfirmation?.let { action ->
+        val rollback = action == MigrationStageStop.ROLLBACK_PENDING
+        AlertDialog(
+            onDismissRequest = { stopConfirmation = null },
+            title = { Text(if (rollback) "Return to local use?" else "Cancel private upload?") },
+            text = { Text(if (rollback) {
+                "Pause cloud access, check pending saves, and keep working on this device. The cloud copy is kept for separate disposal."
+            } else {
+                "Remove this private stage from the fixture. Your saved notes stay on this device."
+            }) },
+            confirmButton = {
+                TextButton(enabled = !journal.controllingUpload, onClick = {
+                    stopConfirmation = null
+                    journal.requestUploadStop(action)
+                }) { Text(if (rollback) "Confirm return to local use" else "Confirm cancellation") }
+            },
+            dismissButton = { TextButton(onClick = { stopConfirmation = null }) { Text("Keep current setup") } },
         )
     }
     if (status?.hasRecoveredEdits == true) {

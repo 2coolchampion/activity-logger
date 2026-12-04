@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { authorize, onlyText, registerClient, submitApproval } from './query-worker.mjs';
 import { startStagingWorker } from './staging-worker.mjs';
 
@@ -11,8 +12,8 @@ const scope = { from: '2026-12-01', to: '2026-12-02', time_zone: 'Europe/Zagreb'
 const digest = (text) => createHash('sha256').update(text).digest('hex');
 const sqlString = (value) => "'" + value.replaceAll("'", "''") + "'";
 
-test('verified activation fences legacy copies, publishes one snapshot, and resumes an ordered live feed', { timeout: 120000 }, async (t) => {
-  const worker = await startStagingWorker(t, { activation: true });
+test('verified activation fences legacy copies, publishes one snapshot, and resumes an ordered live feed', { timeout: 180000 }, async (t) => {
+  const worker = await startStagingWorker(t, { activation: true, entrypoint: 'test/fixtures/staging-activation-race.ts' });
   const session = randomUUID();
   const address = `/v1/staging-fixture/${session}`;
   function request(path, key, value, method = value === undefined ? 'GET' : 'POST') {
@@ -188,7 +189,90 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
     { noteId: note.id, revision: 3, deleted: true },
     { noteId: cleared.id, revision: 2, text: '', migration: cleared },
   ]);
+
+  const approval = onlyText(await synced.call('request_synced_notes', scope));
+  const reviewed = await submitApproval(approval.approval_url, { decision: 'review', code: worker.ownerCode });
+  const rollbackProof = (await reviewed.text()).match(/name="proof" value="([^"]+)"/)?.[1];
+  assert.ok(rollbackProof);
+  assert.equal((await submitApproval(approval.approval_url, { decision: 'approve', proof: rollbackProof })).status, 200);
+  const openExecution = onlyText(await synced.call('list_synced_notes', { execution_id: approval.execution_id }));
+  assert.ok(openExecution.notes.length > 0);
+
+  sql('STAGE', 'CREATE TABLE test_activation_delay (mode TEXT PRIMARY KEY, released INTEGER NOT NULL)');
+  const delayedRead = fetch(worker.origin + '/v1/fixture/snapshot', {
+    headers: { Authorization: `Bearer ${worker.fixtureKey}`, 'X-Test-Delay': 'fragments' },
+  });
+  await waitForDelay(worker, 'fragments');
+  // The phone loses this reply, retains its last request and asks about that identity after reopening.
+  await (await stage('rollback', {})).body.cancel();
+  const rolledBack = { state: 'rolled_back', through: 9, cursor: subsequent.cursor };
+  assert.deepEqual(await (await stage('finish')).json(), rolledBack);
+  assert.deepEqual(await (await stage('rollback', {})).json(), rolledBack);
+  sql('STAGE', 'UPDATE test_activation_delay SET released = 1');
+  const withheld = await delayedRead;
+  assert.equal(withheld.status, 404);
+  assert.deepEqual(await withheld.json(), { error: 'not_found' });
+  assert.equal((await stage('cancel', {})).status, 409);
+  assert.equal((await stage('activation', checkpoint)).status, 409);
+  assert.equal((await stage('live-batches', stale)).status, 409);
+  const pendingWrite = batch(10, 9, cleared.id, JSON.stringify(cleared));
+  assert.equal((await stage('live-batches', pendingWrite)).status, 409);
+  const receipt = (value) => stage('reconcile', { number: value.number, digest: digest(JSON.stringify(value)) });
+  assert.deepEqual(await (await receipt(stale)).json(), { acknowledged: stale.number, deletedRevision: 3 });
+  assert.deepEqual(await (await receipt(pendingWrite)).json(), { committed: false });
+  assert.equal((await receipt({ ...stale, part: stale.part + ' ' })).status, 409);
+  assert.equal((await fixed('/snapshot')).status, 404);
+  assert.equal((await fixed(`/changes?after=${active.cursor}`)).status, 404);
+  assert.equal((await synced.call('list_synced_notes', { execution_id: approval.execution_id })).isError, true);
+  assert.equal((await synced.call('get_synced_notes', { execution_id: approval.execution_id,
+    refs: [openExecution.notes[0].ref] })).isError, true);
+  assert.equal((await legacy.call('list_shared_notes', period)).isError, true);
+  assert.equal((await share('Legacy stays closed')).status, 403);
+  assert.deepEqual(sql('STAGE', `SELECT count(*) AS records, max(migration_last_batch) AS last_batch FROM operations
+    WHERE journal = 'synthetic-walk'`), [{ records: 8, last_batch: 9 }]);
 });
+
+test('a delayed promotion cannot reopen the accepted fixture after rollback', { timeout: 120000 }, async (t) => {
+  const worker = await startStagingWorker(t, { activation: true, entrypoint: 'test/fixtures/staging-activation-race.ts' });
+  const path = worker.origin + '/v1/staging-fixture/' + randomUUID();
+  const post = (operation, body, mode) => fetch(`${path}/${operation}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${worker.stageKey}`, ...(mode ? { 'X-Test-Delay': mode } : {}) },
+    body: JSON.stringify(body),
+  });
+  const note = {
+    id: 'fixture-race', text: 'Walked after lunch', formatting: '[]', created_at_ms: date, updated_at_ms: date,
+    legacy_saved_time: true, zone_id_at_capture: 'Europe/Zagreb',
+    history: [{ sequence: 1, group_id: 1, at_ms: date, kind: 'baseline', offset_utf16: 0,
+      removed: '', inserted: 'Walked after lunch', gap_ms: null }],
+  };
+  const part = JSON.stringify(note);
+  const checkpoint = { through: 1, sequence: 1, manifest: digest(`staged-text-v1\nnote ${note.id} ${digest(part)}\n`) };
+  assert.equal((await post('batches', { number: 1, sequence: 1, noteId: note.id, offset: 0, part, final: true })).status, 200);
+  worker.wrangle('d1', 'execute', 'STAGE', '--command',
+    'CREATE TABLE test_activation_delay (mode TEXT PRIMARY KEY, released INTEGER NOT NULL)');
+
+  // The first request has sealed the intent and read the separate legacy fence.
+  const delayed = post('activation', checkpoint, 'notes');
+  await waitForDelay(worker, 'notes');
+  assert.equal((await post('activation', checkpoint)).status, 200);
+  assert.equal((await post('rollback', {})).status, 200);
+  worker.wrangle('d1', 'execute', 'STAGE', '--command', 'UPDATE test_activation_delay SET released = 1');
+  assert.equal((await delayed).status, 409);
+  assert.equal((await fetch(worker.origin + '/v1/fixture/snapshot', {
+    headers: { Authorization: `Bearer ${worker.fixtureKey}` },
+  })).status, 404);
+});
+
+async function waitForDelay(worker, mode) {
+  const url = worker.origin + '/test/stage-delay/' + mode;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const gate = await fetch(url);
+    if (gate.ok) return;
+    await delay(100);
+  }
+  assert.fail(`The ${mode} boundary did not pause`);
+}
 
 test('upgrading a partly uploaded v1 stage preserves and activates history larger than a D1 row', { timeout: 180000 }, async (t) => {
   const session = randomUUID();

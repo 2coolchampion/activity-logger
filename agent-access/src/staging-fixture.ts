@@ -25,6 +25,7 @@ const checkpointSchema = z.strictObject({
   sequence: z.int().nonnegative(),
   manifest: z.string().regex(keyPattern),
 });
+const receiptSchema = z.strictObject({ number: z.int().positive(), digest: z.string().regex(keyPattern) });
 const noteSchema = z.strictObject({
   id: z.string().regex(migrationNoteId),
   text: z.string(),
@@ -47,6 +48,7 @@ const noteSchema = z.strictObject({
 type Batch = z.infer<typeof batchSchema>;
 type Checkpoint = z.infer<typeof checkpointSchema>;
 type Activation = Checkpoint & { session_id: string; cursor: string; active: number };
+type Finish = { state: 'cancelled' | 'rolled_back'; through: number; cursor: string | null };
 type StageState = { tail: number; generation: number };
 type StageNote = {
   id: string;
@@ -76,6 +78,14 @@ export default {
     if (pathname === prefix && request.method === 'GET') return reply({ protocol });
     const [session, operation, extra] = pathname.slice(prefix.length + 1).split('/');
     if (extra !== undefined || !z.uuid().safeParse(session).success) return error('not_found', 404);
+    if (operation === 'finish' && request.method === 'GET') {
+      return finishStatus(await readFinish(env.STAGE, session).first<Finish>());
+    }
+    if (request.method === 'POST' && (operation === 'cancel' || operation === 'rollback')) {
+      return finish(env.STAGE, session, operation);
+    }
+    if (operation === 'reconcile' && request.method === 'POST') return reconcile(env.STAGE, session, request);
+    if (await readFinish(env.STAGE, session).first()) return error('stage_closed', 409);
     if (request.method === 'POST' && (operation === 'batches' || operation === 'live-batches')) {
       return writeBatch(env.STAGE, session, request, operation === 'live-batches');
     }
@@ -88,7 +98,7 @@ export default {
       return stage ? reply(stage.checkpoint) : error('inconsistent_stage', 409);
     }
     if (operation === 'activation') {
-      if (request.method === 'GET') return activationStatus(await readActivation(env.STAGE), session);
+      if (request.method === 'GET') return currentActivationStatus(env.STAGE, session);
       if (request.method === 'POST') return activate(env, session, request);
     }
     return error('not_found', 404);
@@ -118,6 +128,7 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
   const statements = [db.prepare(`INSERT INTO staged_text_batches (session_id, batch_number, request_body)
       SELECT ?1, ?2, ?3 WHERE ?2 = coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0) + 1
         AND (${gate})
+        AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1)
         AND NOT EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?1 AND batch_number = ?2)
       ON CONFLICT (session_id, batch_number) DO NOTHING`).bind(session, batch.number, body, journal)];
   if (event?.note) {
@@ -126,11 +137,65 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
       SELECT ?2 AS session_id, CAST(?3 AS INTEGER) AS event_number, ?4 AS note_id, ?5 AS first_batch,
         ?6 AS last_batch, ?7 AS text, ?8 AS created_at_ms, ?9 AS edited_at_ms, ?10 AS capture_zone
       WHERE EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?2 AND batch_number = ?6 AND request_body = ?11)
+      AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)
       AND NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1 AND operation_id = ?2 || ':' || CAST(?3 AS INTEGER))`))
       .bind(journal, session, note.sequence, note.id, note.first, note.last, note.text, note.created, note.edited, note.zone, body));
   }
   const results = await db.batch<BatchRow>([...statements, storedBatch(db, session, batch.number)]);
   return acknowledge(results.at(-1)?.results[0], batch.number, body);
+}
+
+function readFinish(db: D1Database, session: string) {
+  return db.prepare('SELECT state, through_batch AS through, cursor FROM migration_fixture_finishes WHERE session_id = ?')
+    .bind(session);
+}
+
+function finishStatus(outcome: Finish | null) {
+  if (!outcome) return reply({ state: 'open' });
+  if (outcome.state === 'cancelled') return reply({ state: outcome.state });
+  return reply(outcome);
+}
+
+async function finish(db: D1Database, session: string, operation: 'cancel' | 'rollback') {
+  const statements = operation === 'cancel' ? [
+    db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch)
+      SELECT ?1, 'cancelled', 0 WHERE NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE session_id = ?1)
+      ON CONFLICT (session_id) DO NOTHING`).bind(session),
+    db.prepare(`DELETE FROM staged_text_batches WHERE session_id = ?1 AND EXISTS (
+      SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'cancelled'
+    )`).bind(session),
+    db.prepare(`DELETE FROM staged_text_versions WHERE session_id = ?1 AND EXISTS (
+      SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'cancelled'
+    )`).bind(session),
+  ] : [
+    db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch, cursor)
+      SELECT ?1, 'rolled_back', coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0),
+        coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?2 ORDER BY sequence DESC LIMIT 1), cursor)
+      FROM migration_fixture_activation WHERE journal = ?2 AND session_id = ?1 AND active = 1
+      ON CONFLICT (session_id) DO NOTHING`).bind(session, journal),
+    db.prepare(`UPDATE synced_fixture_journals SET active = 0 WHERE journal = ?2 AND EXISTS (
+      SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'rolled_back'
+    )`).bind(session, journal),
+  ];
+  // Receipt, fence, and stage cleanup share one transaction with competing writes and activation.
+  const results = await db.batch<Finish>([...statements, readFinish(db, session)]);
+  const result = results.at(-1)?.results[0];
+  if (result?.state !== (operation === 'cancel' ? 'cancelled' : 'rolled_back')) return error('finish_conflict', 409);
+  return finishStatus(result);
+}
+
+async function reconcile(db: D1Database, session: string, request: Request) {
+  if (Number(request.headers.get('Content-Length')) > 256) return error('invalid_receipt', 400);
+  const body = await request.text();
+  const receipt = receiptSchema.safeParse(body.length <= 256 ? parseJson(body) : null);
+  if (!receipt.success) return error('invalid_receipt', 400);
+  const outcome = await readFinish(db, session).first<Finish>();
+  if (outcome?.state !== 'rolled_back') return error('finish_conflict', 409);
+  const { number, digest: expected } = receipt.data;
+  if (number > outcome.through) return reply({ committed: false });
+  const row = await storedBatch(db, session, number).first<BatchRow>();
+  if (!row || await digest(row.request_body) !== expected) return error('different_retry', 409);
+  return acknowledge(row, number, row.request_body);
 }
 
 function storedBatch(db: D1Database, session: string, number: number) {
@@ -241,9 +306,19 @@ function parseJson(body: string) {
   try { return JSON.parse(body); } catch { return null; }
 }
 
-function readActivation(db: D1Database) {
+function selectActivation(db: D1Database) {
   return db.prepare(`SELECT session_id, through_batch AS through, through_event AS sequence, manifest, cursor, active
-    FROM migration_fixture_activation WHERE journal = ?`).bind(journal).first<Activation>();
+    FROM migration_fixture_activation WHERE journal = ?`).bind(journal);
+}
+
+function readActivation(db: D1Database) {
+  return selectActivation(db).first<Activation>();
+}
+
+async function currentActivationStatus(db: D1Database, session: string) {
+  const [finish, active] = await db.batch([readFinish(db, session), selectActivation(db)]);
+  return finish.results.length > 0 ? error('stage_closed', 409)
+    : activationStatus((active.results[0] as Activation | undefined) ?? null, session);
 }
 
 function activationStatus(activation: Activation | null, session: string) {
@@ -278,6 +353,7 @@ async function activate(env: Env, session: string, request: Request) {
     const emptyJournal = `NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1)
       AND NOT EXISTS (SELECT 1 FROM fixture_feed_floor WHERE journal = ?1)
       AND NOT EXISTS (SELECT 1 FROM retired_notes WHERE journal = ?1)
+      AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)
       AND NOT EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1)`;
     const cursor = crypto.randomUUID();
     await db.batch([
@@ -296,7 +372,7 @@ async function activate(env: Env, session: string, request: Request) {
     if (!intent) return error('checkpoint_changed', 409);
   }
   if (intent.session_id !== session || !sameCheckpoint(expected, intent)) return error('activation_conflict', 409);
-  if (intent.active) return activationStatus(intent, session);
+  if (intent.active) return currentActivationStatus(db, session);
 
   // NOTES and the stage DB have independent transactions. The sealed intent survives interruption
   // before or after this monotonic fence. Retrying completes the same activation, never another one.
@@ -306,24 +382,30 @@ async function activate(env: Env, session: string, request: Request) {
   ]);
   if (closed.results[0]?.suspended !== 1) return error('legacy_fence_unavailable', 503);
 
+  // A second request may have completed promotion, or the owner may have rolled it back,
+  // while this request was waiting for the separate NOTES database.
+  const prepared = `a.journal = ?1 AND a.session_id = ?2 AND a.active = 0 AND NOT EXISTS (
+    SELECT 1 FROM migration_fixture_finishes WHERE session_id = a.session_id
+  )`;
   await db.batch([
     db.prepare(acceptedWrites(`SELECT n.* FROM migration_activation_notes n
       JOIN migration_fixture_activation a ON a.session_id = n.session_id
-      WHERE a.journal = ?1 AND a.active = 0`)).bind(journal),
-    db.prepare(`DELETE FROM migration_activation_notes WHERE session_id = (
-      SELECT session_id FROM migration_fixture_activation WHERE journal = ?
-    )`).bind(journal),
+      WHERE ${prepared}`)).bind(journal, session),
+    db.prepare(`DELETE FROM migration_activation_notes WHERE session_id IN (
+      SELECT a.session_id FROM migration_fixture_activation a WHERE ${prepared}
+    )`).bind(journal, session),
     db.prepare(`INSERT INTO fixture_feed_floor (journal, sequence, cursor)
       SELECT a.journal, coalesce((SELECT max(sequence) FROM operations WHERE journal = a.journal), 0), a.cursor
-      FROM migration_fixture_activation a WHERE a.journal = ? AND a.active = 0`).bind(journal),
-    db.prepare(`DELETE FROM fixture_feed WHERE journal = ? AND EXISTS (
-      SELECT 1 FROM migration_fixture_activation a WHERE a.journal = fixture_feed.journal AND a.active = 0
-    )`).bind(journal),
-    db.prepare(`INSERT INTO synced_fixture_journals (journal, active) VALUES (?, 1)
-      ON CONFLICT (journal) DO UPDATE SET active = 1`).bind(journal),
-    db.prepare('UPDATE migration_fixture_activation SET active = 1 WHERE journal = ?').bind(journal),
+      FROM migration_fixture_activation a WHERE ${prepared}`).bind(journal, session),
+    db.prepare(`DELETE FROM fixture_feed WHERE journal = ?1 AND EXISTS (
+      SELECT 1 FROM migration_fixture_activation a WHERE ${prepared}
+    )`).bind(journal, session),
+    db.prepare(`INSERT INTO synced_fixture_journals (journal, active)
+      SELECT a.journal, 1 FROM migration_fixture_activation a WHERE ${prepared}
+      ON CONFLICT (journal) DO UPDATE SET active = 1`).bind(journal, session),
+    db.prepare(`UPDATE migration_fixture_activation AS a SET active = 1 WHERE ${prepared}`).bind(journal, session),
   ]);
-  return activationStatus({ ...intent, active: 1 }, session);
+  return currentActivationStatus(db, session);
 }
 
 function acceptedWrites(events: string) {

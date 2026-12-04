@@ -65,9 +65,7 @@ export default {
     const migration = Boolean(env.MIGRATION_ACTIVATION_FIXTURE);
     if (migration && path !== '') {
       if (request.method !== 'GET') return error('forbidden', 403);
-      const active = await env.SYNC.prepare('SELECT active FROM synced_fixture_journals WHERE journal = ?')
-        .bind(journal).first<{ active: number }>();
-      if (!active?.active) return error('not_found', 404);
+      if (!await migrationJournalActive(env.SYNC)) return error('not_found', 404);
     }
     if (request.method === 'POST' && path === '/operations') {
       return write(request, env.SYNC, client, env.SYNCED_QUERY_FIXTURE === 'true');
@@ -77,22 +75,36 @@ export default {
     }
     if (request.method === 'GET') {
       if (path === '') return json({ journal, client });
-      if (path === '/changes') return changes(url, env.SYNC, migration);
-      if (path === '/snapshot') return snapshot(env.SYNC, migration);
-      if (path.startsWith('/notes/')) {
-        const id = path.slice(7);
-        if (migration ? migrationNoteId.test(id) : uuid.safeParse(id).success) {
-          const row = await env.SYNC.prepare(current).bind(journal, migration ? id : id.toLowerCase()).first<OutcomeRow>();
-          if (row) {
-            const payload = (await readMigrationPayloads(env.SYNC, [row])).get(0);
-            return json({ ...note(row), ...(payload ? { migration: payload } : {}) });
-          }
-        }
-      }
+      const response = await readJournal(path, url, env.SYNC, migration);
+      // Materializing notes can span multiple fragment reads. Recheck access after materialization
+      // so a rollback that fenced the journal in the meantime withholds the retained copy.
+      return migration && !await migrationJournalActive(env.SYNC) ? error('not_found', 404) : response;
     }
     return error('not_found', 404);
   },
 } satisfies ExportedHandler<FixtureEnv>;
+
+async function migrationJournalActive(db: D1Database) {
+  const state = await db.prepare('SELECT active FROM synced_fixture_journals WHERE journal = ?')
+    .bind(journal).first<{ active: number }>();
+  return state?.active === 1;
+}
+
+async function readJournal(path: string, url: URL, db: D1Database, migration: boolean) {
+  if (path === '/changes') return changes(url, db, migration);
+  if (path === '/snapshot') return snapshot(db, migration);
+  if (path.startsWith('/notes/')) {
+    const id = path.slice(7);
+    if (migration ? migrationNoteId.test(id) : uuid.safeParse(id).success) {
+      const row = await db.prepare(current).bind(journal, migration ? id : id.toLowerCase()).first<OutcomeRow>();
+      if (row) {
+        const payload = (await readMigrationPayloads(db, [row])).get(0);
+        return json({ ...note(row), ...(payload ? { migration: payload } : {}) });
+      }
+    }
+  }
+  return error('not_found', 404);
+}
 
 function authenticate(request: Request, env: FixtureEnv) {
   const a = env.FIXTURE_KEY_A ?? '';

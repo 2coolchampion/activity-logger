@@ -7,8 +7,11 @@ import org.json.JSONObject
 
 internal class MigrationStageRejected(val reason: String) : IOException(
     if (reason == "checkpoint_changed") "The private stage differs from the verified checkpoint."
+    else if (reason == "finish_conflict") "The fixture has a different recorded migration state."
     else "The fixture could not accept this checkpoint.",
 )
+
+internal data class MigrationBatchReceipt(val deletedRevision: Long?)
 
 internal class MigrationStageClient(private val connection: FixtureConnection, private val session: String) {
     fun checkConnection() {
@@ -17,9 +20,36 @@ internal class MigrationStageClient(private val connection: FixtureConnection, p
 
     fun send(batch: MigrationStageBatch, live: Boolean = false): Long? {
         val path = if (live) "live-batches" else "batches"
-        val outcome = request("/$session/$path", batch.body)
+        return readBatchReceipt(batch, request("/$session/$path", batch.body)).deletedRevision
+    }
+
+    fun cancel() {
+        val outcome = finish("cancel")
+        check(outcome.getString("state") == "cancelled") { "The fixture has not confirmed cancellation." }
+    }
+
+    fun rollback(): MigrationRollbackReceipt {
+        val outcome = finish("rollback")
+        check(outcome.getString("state") == "rolled_back") { "The fixture has not confirmed rollback." }
+        return MigrationRollbackReceipt(outcome.getLong("through").also { check(it >= 0) },
+            outcome.getString("cursor").also { check(java.util.UUID.fromString(it).toString() == it) })
+    }
+
+    private fun finish(path: String): JSONObject {
+        val recorded = request("/$session/finish")
+        return if (recorded.getString("state") == "open") request("/$session/$path", "{}") else recorded
+    }
+
+    fun reconcile(batch: MigrationStageBatch): MigrationBatchReceipt? {
+        val body = JSONObject().put("number", batch.number).put("digest", sha256(batch.body.byteInputStream())).toString()
+        val outcome = request("/$session/reconcile", body)
+        if (outcome.has("committed") && !outcome.getBoolean("committed")) return null
+        return readBatchReceipt(batch, outcome)
+    }
+
+    private fun readBatchReceipt(batch: MigrationStageBatch, outcome: JSONObject): MigrationBatchReceipt {
         check(outcome.getLong("acknowledged") == batch.number) { "The fixture did not confirm the requested batch." }
-        return if (outcome.has("deletedRevision")) outcome.getLong("deletedRevision") else null
+        return MigrationBatchReceipt(if (outcome.has("deletedRevision")) outcome.getLong("deletedRevision") else null)
     }
 
     fun verify(checkpoint: MigrationStageCheckpoint) {
