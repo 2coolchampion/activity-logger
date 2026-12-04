@@ -21,15 +21,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 @Composable
 internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
     var connect by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<MigrationStageCheckpoint?>(null) }
     var showRecovery by remember { mutableStateOf(false) }
-    val version by journal.history.feedVersion.collectAsStateWithLifecycle()
-    LaunchedEffect(journal, version) { journal.refreshUploadStatus() }
     val status = journal.uploadStatus
     val activation = status?.activation
     val pending = status?.pending == true

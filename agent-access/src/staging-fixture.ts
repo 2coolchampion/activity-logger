@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import access from './index';
 import { fixtureJournal as journal, migrationNoteId } from './fixture-journal';
-import { readMigrationParts } from './migration-payload';
+import { readMigrationBatchGroups, readMigrationParts } from './migration-payload';
 
 type Env = Parameters<typeof access.fetch>[1] & { STAGE: D1Database; MIGRATION_STAGE_KEY?: string };
 const prefix = '/v1/staging-fixture';
@@ -187,12 +187,9 @@ async function readStage(db: D1Database, session: string, through: number, activ
   let offset = 0;
   let sequence = 0;
   let number = 0;
-  while (number < through) {
-    const { results } = await db.prepare(`SELECT batch_number, request_body FROM staged_text_batches
-      WHERE session_id = ? AND batch_number > ? AND batch_number <= ? ORDER BY batch_number LIMIT 16`)
-      .bind(session, number, through).all<BatchRow>();
-    if (!results.length) return null;
-    for (const row of results) {
+  const range = { session, first: 1, last: through };
+  for await (const group of readMigrationBatchGroups<BatchRow>(db, [range], 'request_body')) {
+    for (const row of group.flatMap(({ rows }) => rows)) {
       const batch = parseBatch(row.request_body);
       if (!batch || row.batch_number !== ++number || batch.number !== number || batch.sequence !== sequence + 1 ||
           batch.offset !== offset || (currentId !== undefined && currentId !== batch.noteId)) return null;
@@ -213,7 +210,7 @@ async function readStage(db: D1Database, session: string, through: number, activ
       sequence++;
     }
   }
-  if (currentId !== undefined) return null;
+  if (number !== through || currentId !== undefined) return null;
   const lines = await Promise.all([...latest.keys()].sort().map(async (id) => {
     const { payload } = latest.get(id)!;
     return payload === null ? `deleted ${id}\n` : `note ${id} ${await digest(payload)}\n`;

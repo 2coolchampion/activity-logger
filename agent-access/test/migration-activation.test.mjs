@@ -262,3 +262,53 @@ test('upgrading a partly uploaded v1 stage preserves and activates history large
   assert.deepEqual(await (await read(`/notes/${id}`)).json(), changes.changes[0]);
   assert.deepEqual(sql(`SELECT revision FROM fixture_feed WHERE journal = 'synthetic-walk'`), [{ revision: 2 }]);
 });
+
+test('authorized snapshot and a full ordered feed page preserve many immutable note payloads', { timeout: 120000 }, async (t) => {
+  const worker = await startStagingWorker(t, { activation: true });
+  const session = worker.origin + '/v1/staging-fixture/' + randomUUID();
+  const post = (path, body) => fetch(session + path, { method: 'POST',
+    headers: { Authorization: `Bearer ${worker.stageKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const ordinary = (path) => fetch(worker.origin + '/v1/fixture' + path,
+    { headers: { Authorization: `Bearer ${worker.otherKey}` } });
+  function note(index, previous) {
+    const id = 'fixture-' + String(index).padStart(3, '0');
+    const text = previous ? previous.text + ' next' : `Synthetic note ${index}`;
+    return {
+      id, text, formatting: '[]', created_at_ms: date, updated_at_ms: previous ? date + 100 : date,
+      legacy_saved_time: false, zone_id_at_capture: 'Europe/Zagreb', history: previous ? [...previous.history, {
+        sequence: 2, group_id: 1, at_ms: date + 100, kind: 'insert', offset_utf16: previous.text.length,
+        removed: '', inserted: ' next', gap_ms: 3000,
+      }] : [{ sequence: 1, group_id: 1, at_ms: date, kind: 'insert', offset_utf16: 0,
+        removed: '', inserted: text, gap_ms: 3000 }],
+    };
+  }
+  async function send(path, number, item) {
+    const response = await post(path, { number, sequence: number, noteId: item.id, offset: 0, part: JSON.stringify(item), final: true });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { acknowledged: number });
+  }
+  const initial = Array.from({ length: 105 }, (_, index) => note(index));
+  for (const [index, item] of initial.entries()) await send('/batches', index + 1, item);
+  const manifest = digest('staged-text-v1\n' + initial.map((item) => `note ${item.id} ${digest(JSON.stringify(item))}\n`).join(''));
+  const activated = await post('/activation', { through: initial.length, sequence: initial.length, manifest });
+  assert.equal(activated.status, 200);
+  const { cursor } = await activated.json();
+  const snapshot = await (await ordinary('/snapshot')).json();
+  assert.equal(snapshot.cursor, cursor);
+  const versions = (items, revision) => items.map((migration) => ({
+    noteId: migration.id, revision, text: migration.text, migration,
+  }));
+  assert.deepEqual(snapshot.notes, versions(initial, 1));
+  assert.deepEqual(snapshot.retired, []);
+
+  const changed = initial.slice(0, 101).map((current, index) => note(index, current));
+  for (const [index, item] of changed.entries()) await send('/live-batches', initial.length + index + 1, item);
+  const page = await (await ordinary(`/changes?after=${cursor}&limit=100`)).json();
+  assert.deepEqual(page.changes, versions(changed.slice(0, 100), 2));
+  assert.equal(page.more, true);
+  const remaining = await (await ordinary(`/changes?after=${page.cursor}&limit=100`)).json();
+  assert.deepEqual(remaining.changes, versions(changed.slice(100), 2));
+  assert.equal(remaining.more, false);
+});

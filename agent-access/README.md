@@ -61,7 +61,9 @@ fragments so long history does not have to fit in a D1 row. Continue by sending
 that cursor to `GET /v1/fixture/changes?after=<cursor>` for subsequent accepted
 revisions. The staging key writes one ordered Android stream. The ordinary
 fixture keys read that accepted journal. Use the staging fixture only with
-disposable data.
+disposable data. The fixture batches fragment reads and exercises a 105-note
+snapshot and a 100-revision feed page. Full-journal resource limits remain part
+of the real-journal rollout gate.
 
 For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order. A remote automated run using these fixtures takes `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` from the shell. Use a disposable fixture deployment for that run.
 

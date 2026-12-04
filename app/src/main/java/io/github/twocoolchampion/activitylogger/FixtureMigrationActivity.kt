@@ -63,6 +63,8 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         else -> "Restore fixture journal"
     }
     private val ready = MutableStateFlow(false)
+    private var operation = 0L
+    private var statusRequest = 0L
     private var retry: Job? = null
     private var retryDelayMillis = 3_000L
     private var prepared = false
@@ -134,12 +136,13 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         verificationFailure = null
     }
 
-    suspend fun refreshUploadStatus() {
+    private suspend fun refreshUploadStatus() {
         val stage = history.migrationStage ?: return
-        if (!uploading) {
-            val status = withContext(Dispatchers.IO) { stage.status() }
-            if (!uploading) uploadStatus = status
-        }
+        if (uploading) return
+        val request = ++statusRequest
+        val current = operation
+        val status = withContext(Dispatchers.IO) { stage.status() }
+        if (!uploading && current == operation && request == statusRequest) uploadStatus = status
     }
 
     fun upload(connection: FixtureConnection? = null) {
@@ -212,6 +215,7 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         if (uploading) return
         retry?.cancel()
         retry = null
+        val current = ++operation
         uploading = true
         uploadFailure = null
         viewModelScope.launch {
@@ -222,14 +226,18 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             } catch (failure: Exception) {
                 uploadFailure = failure.message ?: fallback
             } finally {
+                val feedVersion = history.feedVersion.value
                 try {
                     uploadStatus = withContext(Dispatchers.IO) { checkNotNull(history.migrationStage).status() }
                 } finally {
                     uploading = false
                 }
+                // A feed event emitted while the operation held the slot may have
+                // skipped resume. Read its committed outbox state before going idle.
+                if (history.feedVersion.value != feedVersion) refreshUploadStatus()
             }
-            // A save can arrive as the last request finishes. Recheck the outbox and
-            // retry an interrupted confirmed activation or live write while this journal is open.
+            if (current != operation) return@launch
+            // Retry an interrupted confirmed activation or live write while the journal is open.
             if (uploadFailure == null) {
                 retryDelayMillis = 3_000L
                 resumeSync()

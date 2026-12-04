@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { fixtureJournal as journal, fixturePath as prefix, migrationNoteId } from './fixture-journal';
-import { readMigrationPayload, type MigrationPayloadRef } from './migration-payload';
+import { readMigrationPayloads, type MigrationPayloadRef } from './migration-payload';
 
 interface FixtureEnv {
   SYNC: D1Database;
@@ -77,7 +77,10 @@ export default {
         const id = path.slice(7);
         if (migration ? migrationNoteId.test(id) : uuid.safeParse(id).success) {
           const row = await env.SYNC.prepare(current).bind(journal, migration ? id : id.toLowerCase()).first<OutcomeRow>();
-          if (row) return json({ ...note(row), ...(migration ? await readMigrationPayload(env.SYNC, row) : {}) });
+          if (row) {
+            const payload = (await readMigrationPayloads(env.SYNC, [row])).get(0);
+            return json({ ...note(row), ...(payload ? { migration: payload } : {}) });
+          }
         }
       }
     }
@@ -183,7 +186,7 @@ async function changes(url: URL, db: D1Database, migration: boolean) {
   const items = results.filter((row) => row.cursor !== null);
   const page = items.slice(0, limit);
   return json({
-    changes: await Promise.all(page.map((row) => migrationChange(db, row))),
+    changes: await acceptedChanges(db, page),
     cursor: page.at(-1)?.cursor ?? after,
     more: items.length > limit,
   });
@@ -206,7 +209,7 @@ async function snapshot(db: D1Database, migration: boolean) {
       (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journal),
   ]);
   return json({
-    notes: await Promise.all(active.results.map((row) => migrationChange(db, row))),
+    notes: await acceptedChanges(db, active.results),
     retired: retired.results.map((row) => tombstone(row.note_id, row.revision)),
     cursor: checkpoint.results[0].cursor,
   });
@@ -223,9 +226,13 @@ async function compact(db: D1Database) {
   return json({ compacted: true });
 }
 
-async function migrationChange(db: D1Database, row: FeedRow) {
-  return row.text === null ? tombstone(row.note_id, row.revision)
-    : { noteId: row.note_id, revision: row.revision, text: row.text, ...await readMigrationPayload(db, row) };
+async function acceptedChanges(db: D1Database, rows: FeedRow[]) {
+  const migrations = await readMigrationPayloads(db, rows);
+  return rows.map((row, index) => {
+    if (row.text === null) return tombstone(row.note_id, row.revision);
+    const migration = migrations.get(index);
+    return { noteId: row.note_id, revision: row.revision, text: row.text, ...(migration ? { migration } : {}) };
+  });
 }
 
 function tombstone(noteId: string, revision: number) {
