@@ -1,7 +1,10 @@
 package io.github.twocoolchampion.activitylogger
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -68,6 +71,7 @@ private data class FixtureSnapshot(
     val paused: Boolean = false,
     val dropped: Boolean = false,
     val armed: Boolean = false,
+    val rejectedSyncVersion: Int? = null,
 )
 
 @Composable
@@ -78,6 +82,7 @@ private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) 
     val activeConnection = connection
     val store = remember(activeConnection) { app.fixtureSyncStore(activeConnection) }
     var snapshot by remember(store) { mutableStateOf<FixtureSnapshot?>(null) }
+    val blockedByInstalledVersion = snapshot?.rejectedSyncVersion == BuildConfig.FIXTURE_SYNC_VERSION
     var editing by remember(store) { mutableStateOf<FixtureEditor?>(null) }
     var recovery by remember(store) { mutableStateOf<FixtureRecovery?>(null) }
     var configuring by remember { mutableStateOf(false) }
@@ -89,7 +94,8 @@ private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) 
 
     suspend fun refresh() {
         snapshot = withContext(Dispatchers.IO) {
-            FixtureSnapshot(store.notes(), store.deletedRecoveries(), store.paused(), store.replyDropped(), store.armed())
+            FixtureSnapshot(store.notes(), store.deletedRecoveries(), store.paused(), store.replyDropped(), store.armed(),
+                store.rejectedSyncVersion())
         }
     }
     suspend fun sync(showFailure: Boolean) {
@@ -115,8 +121,8 @@ private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) 
     LaunchedEffect(store, connectionLoaded) {
         if (connectionLoaded) refresh()
     }
-    LaunchedEffect(activeConnection, snapshot?.paused, editing != null, configuring) {
-        if (activeConnection != null && snapshot?.paused == false && editing == null && !configuring) {
+    LaunchedEffect(activeConnection, snapshot?.paused, blockedByInstalledVersion, editing != null, configuring) {
+        if (activeConnection != null && snapshot?.paused == false && !blockedByInstalledVersion && editing == null && !configuring) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
                     sync(showFailure = false)
@@ -134,7 +140,7 @@ private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) 
             return
         }
         if (editor.text !in fixtureTexts) {
-            notice = "Enter one of the synthetic walk notes exactly, including the period."
+            notice = "Enter one of the synthetic notes exactly, including the period."
             return
         }
         scope.launch {
@@ -181,9 +187,20 @@ private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) 
                     JournalBackButton(onClick = exit)
                     Text("Synthetic sync", style = MaterialTheme.typography.titleLarge)
                 }
-                Text("Use the fixture Worker and a synthetic walk note.")
+                Text("Use the fixture Worker and a synthetic note.")
                 val state = snapshot
                 if (state != null) {
+                    if (activeConnection != null && state.rejectedSyncVersion != null) {
+                        Text("Update required to sync", color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = {
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/2coolchampion/activity-logger/releases")))
+                            } catch (_: ActivityNotFoundException) {
+                                notice = "Open Activity Logger releases in a browser to update."
+                            }
+                        }) { Text("Update app") }
+                    }
                     if (state.notes.isEmpty()) Button(onClick = {
                         notice = null
                         editing = FixtureEditor(NoteEditor.new(), null)

@@ -42,6 +42,31 @@ class FixtureSyncStoreTest {
         }
     }
 
+    @Test fun rejectedVersionAndQueuedEditSurviveReopenUntilCloudSyncResumes() {
+        val pending = FixtureSyncStore(context, path).use { store ->
+            store.applyPage(null, FixturePage(listOf(note(1, 5)), "base", false))
+            store.setRejectedSyncVersion(1)
+            store.save(id, "Adjusted the rear brake.", 1)
+            assertFalse(store.paused())
+            store.nextRequest()!!
+        }
+        FixtureSyncStore(context, path).use { store ->
+            assertEquals(1, store.rejectedSyncVersion())
+            assertEquals("base", store.cursor())
+            assertEquals(pending, store.nextRequest())
+            assertEquals("Adjusted the rear brake.", store.notes().single().text)
+            assertTrue(store.notes().single().pending)
+            store.setRejectedSyncVersion(null)
+            store.finish(pending, FixtureOutcome.Accepted(FixtureVersion(id, 2, pending.text)))
+        }
+        FixtureSyncStore(context, path).use { store ->
+            assertNull(store.rejectedSyncVersion())
+            assertNull(store.nextRequest())
+            assertEquals("Adjusted the rear brake.", store.notes().single().text)
+            assertFalse(store.notes().single().pending)
+        }
+    }
+
     @Test fun overlappingVersionsSurviveReopenAndFurtherChanges() {
         val pending = FixtureSyncStore(context, path).use { store ->
             store.applyPage(null, FixturePage(listOf(note(2, 10)), "base", false))
@@ -106,24 +131,34 @@ class FixtureSyncStoreTest {
         }
     }
 
-    @Test fun v1FixtureUpgradeKeepsCachedNoteCursorAndExactPendingOperation() {
-        val pending = FixtureSyncStore(context, path).use { store ->
-            store.applyPage(null, FixturePage(listOf(note(1, 5)), "first", false))
-            store.save(id, note(2, 10).text, 1)
-            store.nextRequest()!!
-        }
-        SQLiteDatabase.openDatabase(path.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
-            // Recreate the v1 shape with the same persisted rows and schema version.
-            db.execSQL("DROP TABLE retired")
-            db.version = 1
-        }
-        FixtureSyncStore(context, path).use { store ->
-            assertEquals("first", store.cursor())
-            assertEquals(1, store.notes().single().revision)
-            assertEquals(pending, store.nextRequest())
-            store.applyPage("first", FixturePage(listOf(FixtureTombstone(id, 2)), "deleted", false))
-            assertTrue(store.notes().isEmpty())
-            assertEquals(pending, store.nextRequest())
+    @Test fun olderFixtureUpgradesKeepCachedNoteCursorAndExactPendingOperation() {
+        for (oldVersion in 1..2) {
+            val oldPath = File(folder.root, "fixture-v$oldVersion.db")
+            val pending = FixtureSyncStore(context, oldPath).use { store ->
+                store.applyPage(null, FixturePage(listOf(note(1, 5)), "first", false))
+                store.save(id, note(2, 10).text, 1)
+                store.nextRequest()!!
+            }
+            SQLiteDatabase.openDatabase(oldPath.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+                // Recreate the prior schema while retaining the queued request and checkpoint.
+                if (oldVersion == 1) db.execSQL("DROP TABLE retired")
+                db.execSQL("ALTER TABLE checkpoint RENAME TO new_checkpoint")
+                db.execSQL("""CREATE TABLE checkpoint (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), cursor TEXT, paused INTEGER NOT NULL, drop_reply INTEGER NOT NULL
+                )""")
+                db.execSQL("INSERT INTO checkpoint SELECT id, cursor, paused, drop_reply FROM new_checkpoint")
+                db.execSQL("DROP TABLE new_checkpoint")
+                db.version = oldVersion
+            }
+            FixtureSyncStore(context, oldPath).use { store ->
+                assertEquals("first", store.cursor())
+                assertEquals(1, store.notes().single().revision)
+                assertEquals(pending, store.nextRequest())
+                assertNull(store.rejectedSyncVersion())
+                store.applyPage("first", FixturePage(listOf(FixtureTombstone(id, 2)), "deleted", false))
+                assertTrue(store.notes().isEmpty())
+                assertEquals(pending, store.nextRequest())
+            }
         }
     }
 

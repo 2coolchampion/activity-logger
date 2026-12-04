@@ -12,7 +12,9 @@ import java.io.File
 import java.util.UUID
 
 internal const val FIXTURE_JOURNAL = "synthetic-walk"
-internal val fixtureTexts = setOf("Walked 5 minutes.", "Walked 10 minutes.", "Walked 15 minutes.", "Walked 20 minutes.")
+internal val fixtureTexts = setOf(
+    "Walked 5 minutes.", "Walked 10 minutes.", "Walked 15 minutes.", "Walked 20 minutes.", "Adjusted the rear brake.",
+)
 
 internal sealed interface FixtureChange
 internal data class FixtureVersion(val noteId: String, val revision: Int, val text: String) : FixtureChange
@@ -38,7 +40,7 @@ internal sealed interface FixtureOutcome {
 internal class FixtureSyncStore(
     context: Context,
     file: File = defaultFile(context),
-) : SQLiteOpenHelper(context, file.absolutePath, null, 2) {
+) : SQLiteOpenHelper(context, file.absolutePath, null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE accepted (note_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL, text TEXT NOT NULL)")
         db.execSQL("""CREATE TABLE pending (
@@ -50,15 +52,17 @@ internal class FixtureSyncStore(
             accepted_text TEXT, incoming_text TEXT NOT NULL
         )""")
         db.execSQL("""CREATE TABLE checkpoint (
-            id INTEGER PRIMARY KEY CHECK(id = 1), cursor TEXT, paused INTEGER NOT NULL, drop_reply INTEGER NOT NULL
+            id INTEGER PRIMARY KEY CHECK(id = 1), cursor TEXT, paused INTEGER NOT NULL, drop_reply INTEGER NOT NULL,
+            rejected_sync_version INTEGER
         )""")
         db.execSQL("INSERT INTO checkpoint (id, paused, drop_reply) VALUES (1, 0, 0)")
         createRetiredTable(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) { "Unsupported synthetic database upgrade $oldVersion to $newVersion" }
-        createRetiredTable(db)
+        check(oldVersion in 1..2 && newVersion == 3) { "Unsupported synthetic database upgrade $oldVersion to $newVersion" }
+        if (oldVersion == 1) createRetiredTable(db)
+        db.execSQL("ALTER TABLE checkpoint ADD COLUMN rejected_sync_version INTEGER")
     }
 
     private fun createRetiredTable(db: SQLiteDatabase) {
@@ -177,6 +181,13 @@ internal class FixtureSyncStore(
             }
         }
     }
+
+    fun rejectedSyncVersion(): Int? = readableDatabase
+        .rawQuery("SELECT rejected_sync_version FROM checkpoint WHERE id = 1", null).first { getIntOrNull(0) }
+
+    fun setRejectedSyncVersion(version: Int?) = writableDatabase.execSQL(
+        "UPDATE checkpoint SET rejected_sync_version = ? WHERE id = 1", arrayOf(version),
+    )
 
     fun paused(): Boolean = pauseMode() != 0
     fun replyDropped(): Boolean = pauseMode() == 2

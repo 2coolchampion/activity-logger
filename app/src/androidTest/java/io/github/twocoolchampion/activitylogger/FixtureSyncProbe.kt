@@ -100,6 +100,35 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                     copy("Copy accepted version", "Walked 15 minutes.")
                     copy("Copy offline edit", "Walked 20 minutes.")
                 }
+                "update-blocked-edit" -> {
+                    click("Resume sync")
+                    node("Update required to sync")
+                    node("Update app")
+                    edit("Walked 5 minutes.", "Adjusted the rear brake.")
+                    node("Saved on this device")
+                }
+                "update-offline-restart" -> {
+                    node("Update required to sync")
+                    node("Update app")
+                    node("Saved on this device")
+                    reopen("Adjusted the rear brake.")
+                    click("Drop next reply")
+                    node("Next write reply will be dropped.")
+                }
+                "update-replay" -> {
+                    node("Retry saved write")
+                    node("Walked 15 minutes.")
+                    node("Adjusted the rear brake.")
+                    node("Saved on this device")
+                }
+                "update-retry" -> {
+                    click("Retry saved write")
+                    node("Walked 15 minutes.")
+                    node("Synced · revision 2")
+                    reopen("Adjusted the rear brake.")
+                    check(!isVisible("Update required to sync"))
+                    check(!isVisible("Saved on this device"))
+                }
                 "delete-offline-edit" -> {
                     node("Synced · revision 3")
                     click("Pause sync")
@@ -240,6 +269,10 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
     }
 
     private fun node(text: String) = awaitNode(text) { it.text?.toString() == text }
+
+    private fun isVisible(label: String): Boolean =
+        sequenceOf(automation.rootInActiveWindow).plus(automation.windows.asSequence().map { it.root })
+            .any { findInFixture(it) { node -> node.text?.toString() == label } != null }
 
     private fun awaitNode(description: String, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 90_000

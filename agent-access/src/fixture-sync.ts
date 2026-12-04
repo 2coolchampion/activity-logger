@@ -5,6 +5,7 @@ interface FixtureEnv {
   SYNC: D1Database;
   FIXTURE_KEY_A?: string;
   FIXTURE_KEY_B?: string;
+  FIXTURE_SUPPORTED_SYNC_VERSIONS?: string;
   SYNCED_QUERY_FIXTURE?: string;
 }
 
@@ -36,7 +37,7 @@ const operation = z.union([
   z.strictObject({
     ...operationIdentity,
     baseRevision: z.int().positive().nullable(),
-    text: z.enum(['Walked 5 minutes.', 'Walked 10 minutes.', 'Walked 15 minutes.', 'Walked 20 minutes.']),
+    text: z.enum(['Walked 5 minutes.', 'Walked 10 minutes.', 'Walked 15 minutes.', 'Walked 20 minutes.', 'Adjusted the rear brake.']),
     occurredAt: z.iso.datetime({ offset: true }).refine((value) => !/\.\d{4}/.test(value)).optional(),
   }),
   z.strictObject({ ...operationIdentity, baseRevision: z.int().positive(), kind: z.literal('delete') }),
@@ -53,6 +54,11 @@ export default {
     if (url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return error('not_found', 404);
     const client = authenticate(request, env);
     if (!client) return error('unauthorized', 401);
+    const supported = env.FIXTURE_SUPPORTED_SYNC_VERSIONS;
+    const version = request.headers.get('X-Fixture-Sync-Version') ?? '1';
+    if (supported !== undefined && !supported.split(',').map((item) => item.trim()).includes(version)) {
+      return error('update_required', 426);
+    }
     const path = url.pathname.slice(prefix.length);
     if (request.method === 'POST' && path === '/operations') {
       return write(request, env.SYNC, client, env.SYNCED_QUERY_FIXTURE === 'true');

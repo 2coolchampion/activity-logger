@@ -8,22 +8,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function startFixtureWorker(t) {
+export async function startFixtureWorker(t, { supportedVersions = '1,2' } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-sync-'));
   let child;
   let relay;
   let androidOffline = false;
   const androidWrites = [];
+  const androidRequests = [];
   t.after(async () => {
     if (relay) {
       relay.closeAllConnections();
       await new Promise((resolve) => relay.close(resolve));
     }
-    if (child?.pid && child.exitCode === null && child.signalCode === null) {
-      const exited = new Promise((resolve) => child.once('close', resolve));
-      child.kill();
-      await exited;
-    }
+    await stopWorker();
     await rm(dir, { recursive: true, force: true });
   });
   const port = await new Promise((resolve, reject) => {
@@ -35,15 +32,35 @@ export async function startFixtureWorker(t) {
   const workerOrigin = `http://127.0.0.1:${port}`;
   const key = { a: randomBytes(32).toString('hex'), b: randomBytes(32).toString('hex') };
   const envFile = join(dir, '.dev.vars');
-  await writeFile(envFile, `FIXTURE_KEY_A=${key.a}\nFIXTURE_KEY_B=${key.b}\n`, { mode: 0o600 });
   const wrangler = ['node_modules/wrangler/bin/wrangler.js'];
   const config = ['--config', 'wrangler.fixture.jsonc', '--local', '--persist-to', dir];
   execFileSync(process.execPath, [...wrangler, 'd1', 'migrations', 'apply', 'SYNC', ...config], { stdio: 'pipe' });
-  child = spawn(process.execPath, [...wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
-    '--env-file', envFile], { stdio: ['ignore', 'pipe', 'pipe'] });
-  // Drain Wrangler's pipes without sending credential or request details to shared logs.
-  child.stdout.resume();
-  child.stderr.resume();
+
+  async function stopWorker() {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('close', resolve));
+      child.kill();
+      await exited;
+    }
+  }
+
+  let enrolledAndroidKey = key.a;
+  async function restartWorker(versions, { revokeAndroid = false } = {}) {
+    await stopWorker();
+    if (revokeAndroid) enrolledAndroidKey = randomBytes(32).toString('hex');
+    await writeFile(envFile, `FIXTURE_KEY_A=${enrolledAndroidKey}\nFIXTURE_KEY_B=${key.b}\n`, { mode: 0o600 });
+    child = spawn(process.execPath, [...wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
+      '--env-file', envFile, '--var', `FIXTURE_SUPPORTED_SYNC_VERSIONS:${versions}`], { stdio: ['ignore', 'pipe', 'pipe'] });
+    // Drain Wrangler's pipes without sending credential or request details to shared logs.
+    child.stdout.resume();
+    child.stderr.resume();
+    const version = versions.split(',').at(-1);
+    for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
+      if (await request('b', '', { version }).then((response) => response.status === 200, () => false)) return;
+      await delay(100);
+    }
+    assert.fail(`The fixture Worker did not start with sync versions ${versions}`);
+  }
 
   const certPath = join(dir, 'fixture.pem');
   const keyPath = join(dir, 'fixture.key');
@@ -52,7 +69,9 @@ export async function startFixtureWorker(t) {
     '-keyout', keyPath, '-out', certPath], { stdio: 'ignore' });
   const cert = await readFile(certPath);
   relay = createHttpsServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
-    if (androidOffline && incoming.headers.authorization === `Bearer ${key.a}`) {
+    const isAndroid = incoming.headers.authorization === `Bearer ${key.a}`;
+    const version = incoming.headers['x-fixture-sync-version'];
+    if (androidOffline && isAndroid) {
       outgoing.socket.destroy();
       return;
     }
@@ -64,14 +83,16 @@ export async function startFixtureWorker(t) {
         method: incoming.method,
         headers: {
           ...(incoming.headers.authorization ? { authorization: incoming.headers.authorization } : {}),
+          ...(version === undefined ? {} : { 'x-fixture-sync-version': version }),
           ...(incoming.headers['content-type'] ? { 'content-type': incoming.headers['content-type'] } : {}),
         },
         body: payload,
       });
       const body = await response.text();
+      if (isAndroid) androidRequests.push({ path: incoming.url, status: response.status, version });
       if (incoming.url === '/v1/fixture/operations' && response.ok) {
         const result = JSON.parse(body);
-        if (incoming.headers.authorization === `Bearer ${key.a}`) androidWrites.push({ payload, result });
+        if (isAndroid) androidWrites.push({ payload, result });
         // This fault is available only in the local TLS relay. The Worker has no fault endpoint.
         if (incoming.headers['x-fixture-drop-reply'] === '1' && ['accepted', 'deleted'].includes(result.kind)) {
           outgoing.socket.destroy();
@@ -95,6 +116,7 @@ export async function startFixtureWorker(t) {
         headers: {
           ...(client ? { Authorization: `Bearer ${key[client]}` } : {}),
           ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(init.version === undefined ? {} : { 'X-Fixture-Sync-Version': init.version }),
           ...(init.drop ? { 'X-Fixture-Drop-Reply': '1' } : {}),
         },
       }, async (response) => {
@@ -111,15 +133,9 @@ export async function startFixtureWorker(t) {
       request.end(init.body ? JSON.stringify(init.body) : undefined);
     });
   }
-  let ready = false;
-  for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
-    ready = await request('a', '').then((response) => response.status === 200, () => false);
-    if (ready) break;
-    await delay(100);
-  }
-  assert.ok(ready, 'The fixture Worker did not start');
+  await restartWorker(supportedVersions);
   return {
-    origin, key, cert, request, androidWrites,
+    origin, key, cert, request, restartWorker, androidWrites, androidRequests,
     androidOffline(offline) { androidOffline = offline; },
     async dropReply(client, body) {
       await assert.rejects(request(client, '/operations', { method: 'POST', body, drop: true }), { code: 'ECONNRESET' });

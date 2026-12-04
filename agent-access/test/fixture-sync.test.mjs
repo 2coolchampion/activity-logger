@@ -6,6 +6,41 @@ import { startFixtureWorker } from './fixture-worker.mjs';
 
 const input = (noteId, baseRevision, text) => ({ journalId: 'synthetic-walk', operationId: randomUUID(), noteId, baseRevision, text });
 
+test('the Worker requires an update on authenticated reads and writes for an unsupported fixture version', async (t) => {
+  const { request, restartWorker } = await startFixtureWorker(t, { supportedVersions: '2' });
+  const create = input(randomUUID(), null, 'Walked 5 minutes.');
+  const edit = input(create.noteId, 1, 'Walked 10 minutes.');
+  const write = (client, body, version) => request(client, '/operations', { method: 'POST', body, version });
+  const update = { status: 426, body: { error: 'update_required' } };
+
+  const seeded = await write('b', create, '2');
+  assert.equal(seeded.body.kind, 'accepted');
+  const current = seeded.body.note;
+  for (const path of ['/changes', '/snapshot', `/notes/${create.noteId}`]) {
+    assert.deepEqual(await request('a', path, { version: '1' }), update);
+    assert.deepEqual(await request('a', path), update);
+    assert.equal((await request('b', path, { version: '2' })).status, 200);
+  }
+  assert.deepEqual(await write('a', edit, '1'), update);
+  assert.deepEqual((await request('b', '/changes', { version: '2' })).body.changes, [current]);
+  for (const version of ['1', '2']) {
+    assert.equal((await request(null, '/changes', { version })).status, 401);
+    assert.equal((await write(null, edit, version)).status, 401);
+  }
+
+  const accepted = await write('a', edit, '2');
+  assert.deepEqual(accepted.body, { kind: 'accepted', note: { noteId: create.noteId, revision: 2, text: edit.text } });
+  assert.deepEqual(await write('a', edit, '2'), accepted);
+  const expectedFeed = [current, accepted.body.note];
+  assert.deepEqual((await request('b', '/changes', { version: '2' })).body.changes, expectedFeed);
+  await restartWorker('2', { revokeAndroid: true });
+  for (const version of ['1', '2']) {
+    assert.equal((await request('a', '/changes', { version })).status, 401);
+    assert.equal((await write('a', edit, version)).status, 401);
+  }
+  assert.deepEqual((await request('b', '/changes', { version: '2' })).body.changes, expectedFeed);
+});
+
 test('lost reply, overlapping writes and later replay preserve exactly one accepted feed entry per write', async (t) => {
   const { request, dropReply } = await startFixtureWorker(t);
   const noteId = randomUUID();

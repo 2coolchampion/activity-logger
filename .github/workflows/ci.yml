@@ -93,6 +93,9 @@ jobs:
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           adb shell svc data disable
+          ./gradlew :app:assembleDebug -PfixtureSyncUpgradeFrom
+          export FIXTURE_UNSUPPORTED_APK="$RUNNER_TEMP/activity-logger-sync-v1.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$FIXTURE_UNSUPPORTED_APK"
           ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.require_offline=true
           adb shell cmd connectivity airplane-mode disable
           adb shell svc wifi enable
