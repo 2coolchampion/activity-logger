@@ -369,9 +369,13 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     }
 
     private fun click(label: String, matches: (AccessibilityNodeInfo) -> Boolean = { describes(it, label) }) {
-        var target: AccessibilityNodeInfo? = node(label) { it.isEnabled && matches(it) }
-        while (target != null && !target.isClickable) target = target.parent
-        check(target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { "Could not click $label" }
+        // A visible label can precede an enabled control while Compose applies the latest input.
+        node("clickable $label") { candidate ->
+            if (!candidate.isEnabled || !matches(candidate)) return@node false
+            var target: AccessibilityNodeInfo? = candidate
+            while (target != null && !target.isClickable) target = target.parent
+            target?.let { it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
+        }
     }
 
     private fun node(
