@@ -1,0 +1,112 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer as createHttpsServer } from 'node:https';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+
+export async function startStagingWorker(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'activity-logger-stage-'));
+  const config = ['--config', 'wrangler.staging-fixture.jsonc', '--local', '--persist-to', dir];
+  const ownerCode = randomBytes(32).toString('hex');
+  const fixtureKey = randomBytes(32).toString('hex');
+  const otherKey = randomBytes(32).toString('hex');
+  const stageKey = randomBytes(32).toString('hex');
+  const envFile = join(dir, '.dev.vars');
+  await writeFile(envFile,
+    `OWNER_ACCESS_CODE=${ownerCode}\nFIXTURE_KEY_A=${fixtureKey}\nFIXTURE_KEY_B=${otherKey}\nMIGRATION_STAGE_KEY=${stageKey}\n`,
+    { mode: 0o600 });
+  const wrangler = 'node_modules/wrangler/bin/wrangler.js';
+  function wrangle(...args) {
+    return execFileSync(process.execPath, [wrangler, ...args, ...config], { stdio: 'pipe' });
+  }
+  let worker;
+  t.after(async () => {
+    if (worker?.pid && worker.exitCode === null && worker.signalCode === null) {
+      const exited = new Promise((resolve) => worker.once('close', resolve));
+      worker.kill();
+      await exited;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+  for (const binding of ['STAGE', 'SYNC', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
+  wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy-setup.sql');
+  wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query.sql');
+  wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy.sql');
+  const port = await new Promise((resolve, reject) => {
+    const reservation = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+      const port = reservation.address().port;
+      reservation.close(() => resolve(port));
+    });
+  });
+  const origin = `http://127.0.0.1:${port}`;
+  worker = spawn(process.execPath, [wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
+    '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],
+  { stdio: ['ignore', 'pipe', 'pipe'] });
+  worker.stdout.resume();
+  worker.stderr.resume();
+  for (let attempt = 0; attempt < 100 && worker.exitCode === null; attempt++) {
+    const ready = await fetch(`${origin}/v1/staging-fixture`, { headers: { Authorization: `Bearer ${stageKey}` } })
+      .then((response) => response.ok, () => false);
+    if (ready) return { dir, origin, ownerCode, fixtureKey, stageKey, wrangle };
+    await delay(100);
+  }
+  throw new Error('The local staging Worker did not start');
+}
+
+// The Android app sees the same HTTPS path as a fixture deployment. Fault injection stays in the test relay.
+export async function stageHttpsRelay(t, { dir, origin }) {
+  const certPath = join(dir, 'stage-relay.pem');
+  const keyPath = join(dir, 'stage-relay.key');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
+    '-subj', '/CN=activity-logger-stage-fixture', '-addext', 'subjectAltName=IP:127.0.0.1',
+    '-keyout', keyPath, '-out', certPath], { stdio: 'ignore' });
+  const cert = await readFile(certPath);
+  const requests = [];
+  let fault;
+  const relay = createHttpsServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
+    try {
+      const chunks = [];
+      if (incoming.method === 'POST') for await (const chunk of incoming) chunks.push(chunk);
+      const body = incoming.method === 'POST' ? Buffer.concat(chunks).toString('utf8') : undefined;
+      const batch = incoming.method === 'POST' && incoming.url.endsWith('/batches');
+      const attempt = batch ? { path: incoming.url, body } : undefined;
+      if (attempt) requests.push(attempt);
+      const interruption = batch ? fault : undefined;
+      if (interruption === 'before-commit') {
+        outgoing.socket.destroy();
+        return;
+      }
+      const response = await fetch(origin + incoming.url, {
+        method: incoming.method,
+        headers: {
+          ...(incoming.headers.authorization ? { authorization: incoming.headers.authorization } : {}),
+          ...(incoming.headers['content-type'] ? { 'content-type': incoming.headers['content-type'] } : {}),
+        },
+        body,
+      });
+      const result = await response.text();
+      if (attempt) attempt.status = response.status;
+      if (interruption === 'after-commit' && response.ok) {
+        outgoing.socket.destroy();
+        return;
+      }
+      outgoing.writeHead(response.status, { 'Content-Type': 'application/json' }).end(result);
+    } catch {
+      outgoing.writeHead(502).end('{}');
+    }
+  });
+  await new Promise((resolve, reject) => relay.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    relay.closeAllConnections();
+    await new Promise((resolve) => relay.close(resolve));
+  });
+  return {
+    origin: `https://127.0.0.1:${relay.address().port}`,
+    cert,
+    requests,
+    interruptBatches(when) { fault = when; },
+  };
+}

@@ -10,6 +10,8 @@ internal object MigrationFixture {
     const val VOICE_ID = "fixture-tone"
     const val DRAFT_ID = "fixture-draft"
     const val LEGACY_ID = "fixture-legacy"
+    const val STAGING_DELETE_ID = "fixture-staging-delete"
+    const val STAGING_DELETE_TEXT = "Discard this synthetic note during staging"
     const val FIRST_TEXT = "🌱 e\u0301\n"
     const val FORMATTED_TEXT = "🌱 e\u0301\n雪"
     const val STYLES = "[[\"b\",0,2],[\"i\",3,5]]"
@@ -40,7 +42,7 @@ internal object MigrationFixture {
         listOf(NoteChange.baseline(LEGACY_TEXT, LEGACY_SAVE)),
     )
 
-    fun seed(history: VoiceHistory, audio: ByteArray, now: Long) {
+    fun seed(history: VoiceHistory, audio: ByteArray?, now: Long) {
         val unicode = NoteEditor(FORMATTED_ID, FIRST_TEXT, CREATED, ZONE, draft = false)
         check(history.saveNote(unicode, done = true, atMillis = FIRST_EDIT, burstGapMillis = EDIT_GAP))
         check(history.saveNote(unicode.copy(text = FORMATTED_TEXT, formatJson = STYLES), done = true,
@@ -52,8 +54,10 @@ internal object MigrationFixture {
         history.moveToTrash(TRASHED_ID, now)
         check(history.saveNote(unicode.copy(id = DRAFT_ID, text = "Unfinished synthetic draft", draft = true),
             done = false, atMillis = FIRST_EDIT))
-        history.begin(VOICE_ID).writeBytes(audio)
-        history.markStarted(VOICE_ID, CREATED + 100_000L)
-        check(history.finish(VOICE_ID, interrupted = false))
+        if (audio != null) {
+            history.begin(VOICE_ID).writeBytes(audio)
+            history.markStarted(VOICE_ID, CREATED + 100_000L)
+            check(history.finish(VOICE_ID, interrupted = false))
+        }
     }
 }

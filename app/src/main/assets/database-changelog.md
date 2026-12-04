@@ -1,3 +1,7 @@
+## 2026-12-04 · Database v3 · Disposable staging protocol v1 · Drive backups v1 and v2
+
+The staged-upload fixture keeps one app-private journal and its private staging session across Android restarts. Its SQLite outbox records saved text and later edits and deletions in the same transactions as the local journal changes. Event and batch numbers count work within a stage. Payload offsets count UTF-16 code units. Saved note timestamps keep their existing Unix millisecond meaning and capture time zone. Verification compares the exact saved text, metadata, ordered history, and staged deletions at a named checkpoint. The ordinary journal database remains v3, and Drive backups and restore use formats v1 and v2.
+
 ## 2026-12-04 · Database v3 · Disposable sync Worker migration 0004 · Drive backups v1 and v2
 
 The disposable query fixture stores a 30-day text grant for one authenticated connection. Approval, expiry, and revocation use Unix milliseconds. A query started with a grant retains that grant ID and stops serving the result after expiry or revocation. Existing queries keep their one-run approvals. The fixture cutover suspends legacy selected-copy publication and agent reads while preserving the stored copies for owner cleanup. Grant times record access decisions and cannot be compared to journal edit times. Android journal storage and Drive restore continue to use database v3 and backup formats v1 and v2.

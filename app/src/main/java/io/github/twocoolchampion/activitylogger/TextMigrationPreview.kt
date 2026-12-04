@@ -6,6 +6,16 @@ import org.json.JSONObject
 
 internal data class MigrationNote(val log: TextLog, val changes: List<NoteChange>)
 
+internal fun MigrationNote.stageJson() = JSONObject()
+    .put("id", log.id)
+    .put("text", log.text)
+    .put("formatting", log.formatJson)
+    .put("created_at_ms", log.startedAtMillis)
+    .put("updated_at_ms", log.updatedAtMillis)
+    .put("legacy_saved_time", log.legacyUpdatedAt)
+    .put("zone_id_at_capture", log.zoneId)
+    .put("history", JSONArray().apply { changes.forEach { put(it.backupJson()) } })
+
 internal data class TextMigrationPreview(val checkpointId: String, val notes: List<MigrationNote>)
 
 /** A point-in-time copy of saved text. Verification never queries the live journal. */
@@ -34,20 +44,7 @@ internal class TextMigrationCheckpoint(private val saved: List<MigrationNote>) {
             require(note == expected) { "A preview note differs from the saved checkpoint." }
             note
         }
-        val manifest = JSONArray().apply {
-            ordered.forEach { note ->
-                val log = note.log
-                put(JSONObject()
-                    .put("id", log.id)
-                    .put("text", log.text)
-                    .put("formatting", log.formatJson)
-                    .put("created_at_ms", log.startedAtMillis)
-                    .put("updated_at_ms", log.updatedAtMillis)
-                    .put("legacy_saved_time", log.legacyUpdatedAt)
-                    .put("zone_id_at_capture", log.zoneId)
-                    .put("history", JSONArray().apply { note.changes.forEach { put(it.backupJson()) } }))
-            }
-        }
+        val manifest = JSONArray().apply { ordered.forEach { put(it.stageJson()) } }
         return TextMigrationPreview(sha256(manifest.toString().byteInputStream()), ordered)
     }
 

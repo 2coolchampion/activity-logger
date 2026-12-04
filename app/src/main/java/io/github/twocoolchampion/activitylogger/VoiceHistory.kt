@@ -50,12 +50,20 @@ internal data class TextLog(
     val legacyUpdatedAt: Boolean = false,
 ) : JournalEntry
 
-internal class VoiceHistory(private val context: Context, private val waveforms: VoiceWaveforms? = null) {
+internal class VoiceHistory(
+    private val context: Context,
+    private val waveforms: VoiceWaveforms? = null,
+    enableMigrationStage: Boolean = false,
+) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
     private val stagedRecordings = File(restoreStage, "recordings")
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
+    val migrationStage = if (enableMigrationStage) MigrationStageStore {
+        open()
+        database.writableDatabase
+    } else null
     private var opened = false
     private val pendingRecovery = mutableSetOf<String>()
     val feedVersion = MutableStateFlow(0L)
@@ -70,6 +78,7 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
     fun open() {
         if (opened && pendingRecovery.isEmpty()) return
         if (!opened) {
+            migrationStage?.initialize(database.writableDatabase)
             recoverRestore(database.writableDatabase)
             cleanDiscarded(database.writableDatabase)
             database.writableDatabase.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
@@ -159,8 +168,11 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
             for (id in ids) {
                 val selection = "id = ? AND $condition"
                 val bindings = arrayOf(id, *args)
+                val stage = migrationStage?.takeIf { it.active(db) }
+                val savedNote = stage != null && queryNote("WHERE id = ?", arrayOf(id))?.draft == false
                 val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
                 val note = db.update("text_logs", values, selection, bindings)
+                if (note > 0 && savedNote) stage?.record(db, id, migrationNote(id))
                 if (voice + note > 0) affected.add(id)
             }
             db.setTransactionSuccessful()
@@ -380,6 +392,7 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
                 val delta = TextDelta.between(prior?.text.orEmpty(), editor.text, editor.editOffset, editor.editRemovedCount)
                 appendChange(db, editor.id, atMillis, burstGapMillis, delta)
             }
+            if (!draft) migrationStage?.takeIf { it.active(db) }?.record(db, editor.id, migrationNote(editor.id))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -433,22 +446,46 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
         // The text and its history share a snapshot even when another connection is writing.
         db.beginTransactionNonExclusive()
         try {
-            val saved = db.rawQuery(
-                "SELECT $NOTE_COLUMNS FROM text_logs WHERE draft = 0 AND trashed_at IS NULL ORDER BY id", null,
-            ).use { rows ->
-                buildList {
-                    while (rows.moveToNext()) {
-                        val note = rows.toNote()
-                        add(MigrationNote(note, readNoteChanges(note.id) { it.toList() }))
-                    }
-                }
-            }
+            val saved = migrationNotes(db)
             db.setTransactionSuccessful()
             return TextMigrationCheckpoint(saved)
         } finally {
             db.endTransaction()
         }
     }
+
+    @Synchronized
+    fun startMigrationUpload(checkpointId: String, connection: FixtureConnection) {
+        val stage = checkNotNull(migrationStage)
+        open()
+        val db = database.writableDatabase
+        db.stageTransaction {
+            val snapshot = TextMigrationCheckpoint(migrationNotes(db)).preview()
+            check(snapshot.checkpointId == checkpointId) { "Refresh the preview before uploading changed text." }
+            stage.start(db, connection, snapshot.notes)
+        }
+    }
+
+    @Synchronized
+    fun stagedMigrationCheckpoint(): MigrationStageCheckpoint? {
+        val stage = checkNotNull(migrationStage)
+        open()
+        val db = database.writableDatabase
+        return db.stageTransaction { stage.checkpoint(db) { TextMigrationCheckpoint(migrationNotes(db)).preview().notes } }
+    }
+
+    private fun migrationNotes(db: SQLiteDatabase): List<MigrationNote> = db.rawQuery(
+        "SELECT $NOTE_COLUMNS FROM text_logs WHERE draft = 0 AND trashed_at IS NULL ORDER BY id", null,
+    ).use { rows ->
+        buildList {
+            while (rows.moveToNext()) add(migrationNote(rows.toNote()))
+        }
+    }
+
+    private fun migrationNote(id: String): MigrationNote? = queryNote("WHERE id = ?", arrayOf(id))
+        ?.takeUnless { it.draft || it.trashedAtMillis != null }?.let(::migrationNote)
+
+    private fun migrationNote(note: TextLog) = MigrationNote(note, readNoteChanges(note.id) { it.toList() })
 
     @Synchronized
     fun backupFingerprints(fingerprint: (BackupLog, Sequence<NoteChange>) -> String): Map<String, String> {
@@ -553,7 +590,14 @@ internal class VoiceHistory(private val context: Context, private val waveforms:
             try {
                 restoreEligibility(db).requireEmpty()
                 if (journal.logs.isEmpty()) return
-                for (entry in journal.logs) insertRestoredLog(db, entry)
+                val stage = migrationStage?.takeIf { it.active(db) }
+                for (entry in journal.logs) {
+                    insertRestoredLog(db, entry)
+                    if (stage != null && entry.note != null && !entry.metadata.draft) {
+                        val id = entry.metadata.id
+                        stage.record(db, id, checkNotNull(migrationNote(id)))
+                    }
+                }
                 markRestorePromotion()
                 if (files.exists()) check(files.delete()) { "The recordings directory is in use." }
                 check(stagedRecordings.renameTo(files)) { "Could not activate the restored recordings." }

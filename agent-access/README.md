@@ -27,6 +27,12 @@ npm test
 
 The suite starts a disposable local Worker and database. It covers OAuth discovery, PKCE, consent, refresh and revocation. An MCP client reads fixtures on both supported protocol versions and verifies visibility after publishing, replacing and removing synthetic phone notes.
 
+### Verify resumable private text staging
+
+The staging test starts a separate local Worker and D1 binding from `wrangler.staging-fixture.jsonc`. From **Menu → Local migration preview → Open staged upload journal**, Android previews a disposable journal and opens the private staging upload with a fixture-only HTTPS origin and key. Each acknowledged batch belongs to one stage. The Worker recomputes an exact checkpoint from its stored batches, and Android compares it with its own journal and staged deletions.
+
+Run the Android connected tests on a disposable emulator to build the fixture APKs. From `agent-access/`, run `node --test test/android-staging-probe.mjs` with `ANDROID_SERIAL` set to the emulator. The staging test harness applies the fixture migrations and runs `fixtures/synced-query-legacy-setup.sql` on its disposable `NOTES` database before seeding the isolation checks. The probe drops requests before commit and replies after commit using a loopback HTTPS relay. It uses the normal editor and Trash to exercise later saves, restarts Android, verifies the resumed stage, and checks that altered staging data fails verification. The local Worker suite also verifies that ordinary readers cannot see staged text.
+
 For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order. A remote automated run using these fixtures takes `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` from the shell. Use a disposable fixture deployment for that run.
 
 ## Maintain the deployed Worker
