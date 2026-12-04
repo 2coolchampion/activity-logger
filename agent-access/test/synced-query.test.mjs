@@ -1,9 +1,152 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { authorize, onlyText, registerClient, startQueryWorker, submitApproval } from './query-worker.mjs';
+import { authorize, authorizeTools, onlyText, registerClient, startQueryWorker, submitApproval } from './query-worker.mjs';
 
 const range = { from: '2026-11-30', to: '2026-12-02', time_zone: 'Europe/Zagreb', time_field: 'created_at' };
+const grantPath = '/owner/synced-read-grants';
+const day = 24 * 60 * 60 * 1000;
+
+test('a named grant opens fresh queries for one connection and revocation retires their pages and details', { timeout: 60000 }, async (t) => {
+  const worker = await startQueryWorker(t, { clock: true });
+  const now = await (await fetch(worker.origin + '/test/clock')).json();
+  await setClock(worker, now);
+  const registration = await registerClient(worker.origin);
+  const agent = await authorize(t, worker, registration, 'notes:synced-query');
+  const other = await authorize(t, worker, registration, 'notes:synced-query');
+  const legacy = await authorize(t, worker, registration, 'notes:read');
+  const independent = await approve(worker, agent, range);
+
+  const grantQuery = await request(agent, range);
+  const earlierPending = await request(agent, range);
+  const proof = await review(worker, grantQuery.approval_url);
+  const earlierProof = await review(worker, earlierPending.approval_url);
+  const widened = await submitApproval(grantQuery.approval_url, { decision: 'grant', proof });
+  assert.equal(widened.status, 200);
+  assert.match(await widened.text(), /30 days|30-day/);
+  assert.equal((await submitApproval(grantQuery.approval_url, { decision: 'grant', proof })).status, 409);
+  assert.equal((await submitApproval(earlierPending.approval_url, { decision: 'grant', proof: earlierProof })).status, 409);
+
+  const grantedPage = await list(agent, grantQuery, { limit: 1 });
+  assert.deepEqual(grantedPage.notes.map(({ preview }) => preview), ['Picked up the bike.']);
+  const fresh = await request(agent, { ...range, from: '2026-04-04', to: '2026-04-04', time_zone: 'UTC' });
+  assert.deepEqual(fresh, { status: 'approved', execution_id: fresh.execution_id });
+  assert.deepEqual((await list(agent, fresh)).notes.map(({ preview }) => preview),
+    ['UTC just below upper.', 'UTC just above lower.', 'UTC lower.']);
+  assert.equal((await request(other, range)).status, 'pending');
+  assert.equal((await details(other, grantQuery, [grantedPage.notes[0].ref])).isError, true);
+  await assert.rejects(legacy.call('request_synced_notes', range), /Tool request_synced_notes not found/);
+
+  const gate = worker.origin + grantPath;
+  assert.doesNotMatch(await (await fetch(gate)).text(), /Home server/);
+  assert.equal((await submitApproval(gate, { action: 'view', code: '0'.repeat(64) })).status, 403);
+  const listed = await submitApproval(gate, { action: 'view', code: worker.ownerCode });
+  assert.equal(listed.status, 200);
+  const html = await listed.text();
+  assert.match(html, /OpenCode · Home server &#60;fixture&#62;/);
+  assert.ok(html.includes(new Date(now + 30 * day).toISOString()));
+  const grant = html.match(/name="grant" value="([^"]+)"/)?.[1];
+  const deadline = html.match(/name="deadline" value="([^"]+)"/)?.[1];
+  const managementProof = html.match(/name="proof" value="([^"]+)"/)?.[1];
+  assert.ok(grant && deadline && managementProof);
+  const mutation = { grant, deadline, proof: managementProof };
+  const renamed = await submitApproval(gate, { ...mutation, action: 'rename', label: 'Home & archive' });
+  assert.equal(renamed.status, 200);
+  assert.match(await renamed.text(), /Home &#38; archive/);
+
+  const [revoked, rotation] = await Promise.all([
+    submitApproval(gate, { ...mutation, action: 'revoke' }),
+    refresh(worker, agent.registration, agent.tokens.refresh_token),
+  ]);
+  assert.equal(revoked.status, 200);
+  assert.doesNotMatch(await revoked.text(), /Home &#38; archive/);
+  assert.equal(rotation.status, 200);
+  const rotated = await authorizeTools(t, worker, (await rotation.json()).access_token);
+  assert.equal((await request(rotated, range)).status, 'pending');
+  assert.equal((await agent.call('list_synced_notes', {
+    execution_id: grantQuery.execution_id, cursor: grantedPage.next_cursor,
+  })).isError, true);
+  assert.equal((await details(rotated, grantQuery, [grantedPage.notes[0].ref])).isError, true);
+  assert.equal((await list(agent, independent)).status, 'approved');
+
+  const next = await request(rotated, range);
+  assert.equal((await submitApproval(next.approval_url,
+    { decision: 'grant', proof: await review(worker, next.approval_url) })).status, 200);
+  assert.equal((await details(rotated, grantQuery, [grantedPage.notes[0].ref])).isError, true);
+
+  const legacyBounds = { from: '2026-12-01T00:00:00Z', to: '2026-12-03T00:00:00Z' };
+  const publishUrl = worker.origin + '/sharing/notes';
+  const ownerHeaders = { Authorization: `Bearer ${worker.ownerCode}` };
+  const ownerCopy = {
+    id: 'phone-cutover-fixture', created_at_ms: Date.parse(legacyBounds.from), capture_zone: 'UTC',
+    edited_at_ms: null, legacy_saved_at_ms: null, body: 'Owner selected this old copy.',
+  };
+  const publish = (note) => fetch(publishUrl, { method: 'PUT',
+    headers: { ...ownerHeaders, 'Content-Type': 'application/json' }, body: JSON.stringify({ notes: [note] }) });
+  assert.equal((await publish(ownerCopy)).status, 204);
+  assert.equal((await legacy.call('list_shared_notes', legacyBounds)).structuredContent.notes.length, 2);
+
+  worker.wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query-cutover.sql');
+  await assert.rejects(legacy.call('list_shared_notes', legacyBounds), /403|suspended/i);
+  assert.equal((await publish({ ...ownerCopy, body: 'Replacement selected copy.' })).status, 403);
+  const availableCopies = await (await fetch(publishUrl, { headers: ownerHeaders })).json();
+  assert.deepEqual(availableCopies.notes.map(({ preview }) => preview), [ownerCopy.body]);
+  assert.equal((await fetch(`${publishUrl}/${ownerCopy.id}`, { method: 'DELETE', headers: ownerHeaders })).status, 204);
+  for (const [connection, run] of [[agent, independent], [rotated, next]]) {
+    assert.deepEqual((await list(connection, run)).notes.map(({ preview }) => preview),
+      ['Picked up the bike.', 'Packed lunch.']);
+  }
+
+  worker.wrangle('d1', 'execute', 'SYNC', '--command',
+    "UPDATE synced_fixture_journals SET active = 0 WHERE journal = 'synthetic-walk'");
+  assert.equal((await publish(ownerCopy)).status, 403);
+  await assert.rejects(legacy.call('list_shared_notes', legacyBounds), /403|suspended/i);
+  assert.equal((await rotated.call('list_synced_notes', { execution_id: next.execution_id })).isError, true);
+});
+
+test('synced credentials refresh after inactivity but pages and references stop at the exact grant deadline', { timeout: 60000 }, async (t) => {
+  const worker = await startQueryWorker(t, { clock: true });
+  const now = await (await fetch(worker.origin + '/test/clock')).json();
+  await setClock(worker, now);
+  const registration = await registerClient(worker.origin);
+  const idle = await authorize(t, worker, registration, 'notes:synced-query');
+  const nearDeadline = await authorize(t, worker, registration, 'notes:synced-query');
+  const legacy = await authorize(t, worker, registration, 'notes:read');
+  // An owner can decide near the end of the pending approval window.
+  const lateRequest = await request(nearDeadline, range);
+  const approvedAt = now + 9 * 60 * 1000;
+  await setClock(worker, approvedAt);
+  await widen(worker, lateRequest);
+  await widen(worker, await request(idle, range));
+
+  await setClock(worker, now + 6 * day);
+  const legacyRotation = await refresh(worker, registration, legacy.tokens.refresh_token);
+  assert.equal(legacyRotation.status, 200);
+  const legacyToken = (await legacyRotation.json()).refresh_token;
+  await setClock(worker, now + 8 * day);
+  assert.equal((await refresh(worker, registration, legacyToken)).status, 400);
+
+  await setClock(worker, now + 10 * day);
+  const resumed = await authorizeTools(t, worker, await refreshAccess(worker, registration, idle.tokens.refresh_token));
+  const resumedQuery = await request(resumed, range);
+  assert.equal(resumedQuery.status, 'approved');
+  assert.equal((await list(resumed, resumedQuery)).notes[0].preview, 'Picked up the bike.');
+
+  await setClock(worker, approvedAt + 30 * day - 1);
+  const lateClient = await authorizeTools(t, worker,
+    await refreshAccess(worker, registration, nearDeadline.tokens.refresh_token));
+  const last = await request(lateClient, range);
+  const page = await list(lateClient, last, { limit: 1 });
+  assert.ok(page.next_cursor);
+  assert.equal(onlyText(await details(lateClient, last, [page.notes[0].ref])).notes[0].text, 'Picked up the bike.');
+
+  await setClock(worker, approvedAt + 30 * day);
+  assert.equal((await request(lateClient, range)).status, 'pending');
+  assert.equal((await lateClient.call('list_synced_notes', {
+    execution_id: last.execution_id, cursor: page.next_cursor,
+  })).isError, true);
+  assert.equal((await details(lateClient, last, [page.notes[0].ref])).isError, true);
+});
 
 test('only the owner can review and decide a connection’s exact pending query', { timeout: 60000 }, async (t) => {
   const worker = await startQueryWorker(t);
@@ -281,6 +424,29 @@ async function approve(worker, agent, range) {
   const proof = await review(worker, pending.approval_url);
   assert.equal((await submitApproval(pending.approval_url, { decision: 'approve', proof })).status, 200);
   return pending;
+}
+
+async function widen(worker, pending) {
+  const proof = await review(worker, pending.approval_url);
+  assert.equal((await submitApproval(pending.approval_url, { decision: 'grant', proof })).status, 200);
+}
+
+async function setClock(worker, time) {
+  const response = await fetch(worker.origin + '/test/clock', { method: 'PUT', body: JSON.stringify(time) });
+  assert.equal(response.status, 200);
+  assert.equal(await response.json(), time);
+}
+
+function refresh(worker, registration, refreshToken) {
+  return fetch(worker.origin + '/oauth/token', { method: 'POST', body: new URLSearchParams({
+    grant_type: 'refresh_token', client_id: registration.clientId, refresh_token: refreshToken,
+  }) });
+}
+
+async function refreshAccess(worker, registration, refreshToken) {
+  const response = await refresh(worker, registration, refreshToken);
+  assert.equal(response.status, 200);
+  return (await response.json()).access_token;
 }
 
 async function fixtureGet(worker, path) {

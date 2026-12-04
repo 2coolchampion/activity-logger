@@ -16,7 +16,7 @@ export function createSyncedQueryServer(db: D1Database, origin: string, owner: s
   const server = new McpServer({ name: 'activity-logger', version: '0.1.0' });
 
   server.registerTool('request_synced_notes', {
-    description: 'Ask the owner to approve one synced-text query. Present approval_url so the owner can review it in a browser. After approval, use execution_id to list results.',
+    description: 'Request a synced-text query. If the owner has granted access, use execution_id to list results. Otherwise present approval_url so the owner can decide in a browser.',
     inputSchema: z.strictObject({
       from: bound.describe('Inclusive local YYYY-MM-DD or inclusive RFC 3339 timestamp with offset.'),
       to: bound.describe('Inclusive local YYYY-MM-DD or exclusive RFC 3339 timestamp with offset. Use the same format as from.'),
@@ -26,9 +26,10 @@ export function createSyncedQueryServer(db: D1Database, origin: string, owner: s
   }, async (input) => {
     const scope = normalizeScope(input);
     if (!scope) return error('Use an IANA time zone and two ordered bounds in the same format.');
-    const executionId = await makeRequest(db, owner, connection, scope);
+    const { id: executionId, status } = await makeRequest(db, owner, connection, scope);
     return result({
-      status: 'pending', execution_id: executionId, approval_url: `${origin}${approvalPath}${executionId}`,
+      status, execution_id: executionId,
+      ...(status === 'pending' ? { approval_url: `${origin}${approvalPath}${executionId}` } : {}),
     });
   });
 
@@ -44,7 +45,7 @@ export function createSyncedQueryServer(db: D1Database, origin: string, owner: s
   }, async ({ execution_id, cursor, limit = 10, include_metadata = false }) => {
     if (!cursor) await startExecution(db, owner, connection, execution_id, Date.now());
     const { request, items } = await pageExecution(db, owner, connection, execution_id, Date.now(), cursor, limit);
-    if (!request) return error('This query or cursor is unavailable.');
+    if (!request) return error('This query or cursor is unavailable. Start a fresh request to check authorization.');
     if (request.status !== 'executed') return result({ status: request.status });
     const page = items.slice(0, limit);
     const notes = page.map((item) => ({

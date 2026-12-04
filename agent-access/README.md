@@ -102,7 +102,7 @@ Resume sync on Android. The original disappears. Open **Recover deleted edits**,
 
 The fixture's Client B can run `node fixtures/sync-client.mjs compact` to trim its feed to the latest checkpoint. A client with an older retained cursor gets HTTP 410 (`resync_required`). `node fixtures/sync-client.mjs snapshot` returns the accepted notes, retired identities and checkpoint. Resume with `feed CHECKPOINT`. Compact only while running a disposable fixture proof, since it forces other stale fixture readers to refresh.
 
-## Test one approved synced-text query
+## Test approved synced-text reads
 
 Use the separate local query fixture and a new persistence directory. The fixture
 combines synthetic accepted revisions with a separately seeded selected-copy
@@ -148,8 +148,9 @@ Run `opencode mcp auth activity-logger-fixture` and use the local owner code in
 the browser. Ask OpenCode to request synced notes created from November 30
 through December 2, 2026 in Europe/Zagreb. Open the `approval_url` from the tool
 result and enter the owner code to review the connection, dataset, date field
-and bounds. Select **Approve once** or **Deny**. The browser confirms the
-decision. The agent can then call `list_synced_notes` with that `execution_id`.
+and bounds. Select **Approve once**, **Deny**, or **Grant 30 days**. The browser
+confirms the decision. The agent can then call `list_synced_notes` with that
+`execution_id`.
 
 - With two local date inputs, both displayed dates are inclusive. With two RFC
   3339 inputs, the lower instant is inclusive and the upper instant is exclusive.
@@ -174,3 +175,29 @@ decision. The agent can then call `list_synced_notes` with that `execution_id`.
   Send it to `POST /v1/fixture/operations` with a fixture key.
   `fixtures/synced-query-delete-lunch.sql` simulates withdrawing lunch from
   current visibility while keeping its fixture history for the isolation test.
+
+### Verify the 30-day grant and fixture cutover
+
+Choose **Grant 30 days** from a pending query. Open **Manage synced-text access**
+and authenticate with the fixture owner code to see the connection name, scope,
+and exact expiry. Rename the connection, then request a new date range from the
+same OpenCode connection. The tool returns an approved execution without an
+approval link. Use **Revoke access** and verify that the connection’s next
+request needs approval and that its grant-backed pages and references stop
+resolving. A separately approved one-time run retains its own lifetime.
+
+Synced connection credentials can refresh after up to 31 days of inactivity.
+The read grant expires exactly 30 days after owner approval. Credential renewal
+keeps the connection authenticated and does not change the read deadline. The
+Worker suite uses a loopback-only clock entry point to verify idle day 10, near
+day 30, the exact grant deadline, and the legacy seven-day credential lifetime.
+
+Run the cutover simulation on the same disposable fixture after verifying a
+legacy selected-copy read and both one-time and 30-day approval flows. It activates the fixture and
+suspends legacy selected-copy publication and agent reads. The owner can still
+inspect and remove stored copies with the app’s authenticated sharing API.
+
+```sh
+npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" \
+  --config wrangler.query-fixture.jsonc --file fixtures/synced-query-cutover.sql
+```

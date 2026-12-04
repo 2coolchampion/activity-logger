@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 
-export async function startQueryWorker(t, { previousSeed } = {}) {
+export async function startQueryWorker(t, { previousSeed, clock = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-query-'));
   const config = ['--config', 'wrangler.query-fixture.jsonc', '--local', '--persist-to', dir];
   const ownerCode = randomBytes(32).toString('hex');
@@ -59,7 +59,8 @@ export async function startQueryWorker(t, { previousSeed } = {}) {
     });
   });
   const origin = `http://127.0.0.1:${port}`;
-  worker = spawn(process.execPath, [wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
+  worker = spawn(process.execPath, [wrangler, 'dev', ...(clock ? ['test/query-clock-worker.ts'] : []),
+    ...config, '--ip', '127.0.0.1', '--port', String(port),
     '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
   // Wrangler output can contain browser and credential details. Keep it out of the test report.
@@ -120,12 +121,16 @@ export async function authorize(t, worker, registration, scope) {
     }),
   }));
   assert.ok(tokens.access_token && tokens.refresh_token);
+  return { ...await authorizeTools(t, worker, tokens.access_token), tokens, registration };
+}
+
+export async function authorizeTools(t, worker, accessToken) {
   const client = new Client({ name: 'query-fixture-test', version: '1' }, { versionNegotiation: { mode: 'legacy' } });
-  await client.connect(new StreamableHTTPClientTransport(new URL(resource), {
-    requestInit: { headers: { Authorization: `Bearer ${tokens.access_token}` } },
+  await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', worker.origin), {
+    requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
   }));
   t.after(() => client.close());
-  return { client, tokens, registration, call: (name, args) => client.callTool({ name, arguments: args }) };
+  return { client, call: (name, args) => client.callTool({ name, arguments: args }) };
 }
 
 export function onlyText(result) {
