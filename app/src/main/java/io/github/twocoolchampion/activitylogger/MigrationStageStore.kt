@@ -58,6 +58,10 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
             sequence INTEGER PRIMARY KEY REFERENCES migration_stage_events(sequence),
             deleted_revision INTEGER NOT NULL
         )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_conflicts (
+            sequence INTEGER PRIMARY KEY REFERENCES migration_stage_events(sequence),
+            conflict_revision INTEGER NOT NULL
+        )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_parts (
             sequence INTEGER NOT NULL REFERENCES migration_stage_events(sequence), offset INTEGER NOT NULL,
             payload TEXT NOT NULL, finished INTEGER NOT NULL, PRIMARY KEY (sequence, offset)
@@ -97,7 +101,10 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
             val stopping = stop(db)
             val state = session(db)
             if (state != null) {
-                val recovered = db.rawQuery("SELECT 1 FROM migration_stage_recovery LIMIT 1", null).use { it.moveToFirst() }
+                val recovered = db.rawQuery("""SELECT 1 FROM migration_stage_recovery
+                    UNION ALL SELECT 1 FROM migration_stage_conflicts conflict WHERE EXISTS
+                    (SELECT 1 FROM migration_stage_parts WHERE sequence = conflict.sequence) LIMIT 1""", null)
+                    .use { it.moveToFirst() }
                 MigrationStageStatus(state.batches, state.sequence != lastSequence(db), verified(state), activation(db), recovered, stopping)
             } else if (stopping == MigrationStageStop.CANCELLED) {
                 MigrationStageStatus(0, false, null, null, false, stopping)
@@ -248,7 +255,7 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         }
     }
 
-    fun acknowledge(batch: MigrationStageBatch, deletedRevision: Long? = null) {
+    fun acknowledge(batch: MigrationStageBatch, deletedRevision: Long? = null, conflictRevision: Long? = null) {
         val db = writableDatabase()
         db.stageTransaction {
             val state = checkNotNull(session(db))
@@ -256,13 +263,20 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
             check(state.batches == batch.number - 1 && pending(db) == batch.body)
             val accepted = JSONObject(batch.body)
             val final = accepted.getBoolean("final")
+            check(deletedRevision == null || (final && deletedRevision > 0 && conflictRevision == null))
+            check(conflictRevision == null || (final && conflictRevision > 0))
             val offset = if (final) 0 else accepted.getInt("offset") + accepted.getString("part").length
             val sequence = if (final) accepted.getLong("sequence") else state.sequence
             if (deletedRevision != null && !accepted.isNull("part")) {
-                check(final && deletedRevision > 0)
                 db.insertOrThrow("migration_stage_recovery", null, ContentValues().apply {
                     put("sequence", sequence)
                     put("deleted_revision", deletedRevision)
+                })
+            }
+            if (conflictRevision != null) {
+                db.insertOrThrow("migration_stage_conflicts", null, ContentValues().apply {
+                    put("sequence", sequence)
+                    put("conflict_revision", conflictRevision)
                 })
             }
             db.execSQL("""UPDATE migration_stage_session SET batches = ?, sequence = ?, offset = ?, pending = NULL
@@ -271,7 +285,9 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
     }
 
     fun recoveredEdits(): List<String> = writableDatabase().rawQuery(
-        """SELECT part.sequence, part.payload FROM migration_stage_recovery recovery
+        """SELECT part.sequence, part.payload FROM (
+            SELECT sequence FROM migration_stage_recovery UNION ALL SELECT sequence FROM migration_stage_conflicts
+            ) recovery
             JOIN migration_stage_parts part ON part.sequence = recovery.sequence
             ORDER BY part.sequence DESC, part.offset""", null,
     ).use { rows ->
@@ -305,11 +321,15 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         val recovery = db.rawQuery("SELECT sequence, deleted_revision FROM migration_stage_recovery", null).use { rows ->
             buildMap { while (rows.moveToNext()) put(rows.getLong(0), rows.getLong(1)) }.toMutableMap()
         }
+        val conflicts = db.rawQuery("SELECT sequence, conflict_revision FROM migration_stage_conflicts", null).use { rows ->
+            buildMap { while (rows.moveToNext()) put(rows.getLong(0), rows.getLong(1)) }.toMutableMap()
+        }
         var sequence = 0L
         readJournalEvents(db) { event, id, payload ->
             check(event == ++sequence) { "The local migration journal has a missing change." }
             val digest = payload?.let(::payloadDigest)
             val rejectedAt = recovery.remove(event)
+            val conflictedAt = conflicts.remove(event)
             if (event <= activated.checkpoint.sequence) beginning[id] = digest
             current[id] = digest
             when {
@@ -317,11 +337,16 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
                     check(payload != null && event in (activated.checkpoint.sequence + 1)..state.sequence)
                     recovered.append("$event $id $rejectedAt $digest\n")
                 }
+                conflictedAt != null -> {
+                    check(event in (activated.checkpoint.sequence + 1)..state.sequence)
+                    recovered.append("$event $id conflict $conflictedAt ${digest ?: "deleted"}\n")
+                }
                 event <= state.sequence -> accepted[id] = digest
                 else -> outstanding.append("$event $id ${digest ?: "deleted"}\n")
             }
         }
-        check(sequence >= state.sequence && recovery.isEmpty() && stageManifest(beginning) == activated.checkpoint.manifest) {
+        check(sequence >= state.sequence && recovery.isEmpty() && conflicts.isEmpty() &&
+            stageManifest(beginning) == activated.checkpoint.manifest) {
             "The verified activation or recovery records are incomplete on this device."
         }
         val local = localNotes.associate { it.log.id to payloadDigest(it.stageJson().toString()) }

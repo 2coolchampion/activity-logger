@@ -178,13 +178,11 @@ internal class VoiceHistory(
                 val selection = "id = ? AND $condition"
                 val bindings = arrayOf(id, *args)
                 val stage = localOutbox(db)
-                val savedNote = (stage != null || replacementCache != null) && queryNote("WHERE id = ?", arrayOf(id))?.draft == false
+                val savedNote = stage != null && queryNote("WHERE id = ?", arrayOf(id))?.draft == false
                 val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
                 val note = db.update("text_logs", values, selection, bindings)
                 if (note > 0 && savedNote) {
-                    val current = migrationNote(id)
-                    stage?.record(db, id, current)
-                    replacementCache?.record(db, id, current)
+                    stage?.record(db, id, migrationNote(id))
                 }
                 if (voice + note > 0) affected.add(id)
             }
@@ -220,7 +218,8 @@ internal class VoiceHistory(
                 db.update(
                     "voice_logs", state, "id = ? AND trashed_at IS NOT NULL AND state IN ('saved', 'interrupted')", args,
                 )
-                db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
+                val deleted = db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
+                if (deleted > 0) replacementCache?.record(db, id, null)
             }
             db.setTransactionSuccessful()
         } finally {
@@ -507,11 +506,16 @@ internal class VoiceHistory(
     }
 
     private fun writeAcceptedText(db: SQLiteDatabase, accepted: AcceptedText) {
+        val local = queryNote("WHERE id = ?", arrayOf(accepted.id))
+        val trashedAt = local?.trashedAtMillis
+        if (accepted.note == null && local?.trashedAtMillis != null && !local.draft) {
+            checkNotNull(replacementCache).preserve(db, MigrationNote(local, readNoteChanges(local.id) { it.toList() }))
+        }
         db.delete("text_logs", "id = ?", arrayOf(accepted.id))
-        accepted.note?.let { insertAcceptedText(db, it) }
+        accepted.note?.let { insertAcceptedText(db, it, trashedAt) }
     }
 
-    private fun insertAcceptedText(db: SQLiteDatabase, note: MigrationNote) {
+    private fun insertAcceptedText(db: SQLiteDatabase, note: MigrationNote, trashedAt: Long? = null) {
         val log = note.log
         db.insertOrThrow("text_logs", null, ContentValues().apply {
             put("id", log.id)
@@ -519,6 +523,7 @@ internal class VoiceHistory(
             put("zone_id", log.zoneId)
             put("text", log.text)
             put("updated_at", log.updatedAtMillis)
+            put("trashed_at", trashedAt)
             put("draft", false)
             put("format_json", log.formatJson)
             put("legacy_updated_at", log.legacyUpdatedAt)

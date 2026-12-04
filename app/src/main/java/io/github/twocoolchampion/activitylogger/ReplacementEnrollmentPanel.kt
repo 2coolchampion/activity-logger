@@ -1,6 +1,8 @@
 package io.github.twocoolchampion.activitylogger
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -56,12 +58,13 @@ internal fun ReplacementEnrollmentPanel(model: ReplacementEnrollmentModel, close
         Text(if (review == null) "Join a synced journal" else "Review synced journal",
             style = MaterialTheme.typography.headlineSmall)
         if (review != null) {
-            val last = review.latestAcceptedChangeAtMs?.let {
-                DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault())
+            val latest = review.latestAcceptedChangeAtMs?.let {
+                val last = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault())
                     .format(Instant.ofEpochMilli(it))
-            } ?: "No accepted changes yet"
+                "Latest accepted cloud change: $last"
+            } ?: "Latest accepted change time unavailable"
             Text(review.journalName, style = MaterialTheme.typography.titleLarge)
-            Text("Latest accepted cloud change: $last")
+            Text(latest)
             if (review.oldPhoneEnrolled) {
                 Text("Old phone: Enrolled")
                 Text("Your old phone may have notes saved only on that device.")
@@ -102,6 +105,7 @@ internal fun ReplacementEnrollmentPanel(model: ReplacementEnrollmentModel, close
 
 @Composable
 internal fun ReplacementJournalBanner(model: ReplacementEnrollmentModel) {
+    val context = LocalContext.current
     var showRecovered by remember { mutableStateOf(false) }
     Column(Modifier.padding(vertical = 8.dp)) {
         Text(checkNotNull(model.enrolled).journalName, style = MaterialTheme.typography.titleLarge)
@@ -114,7 +118,13 @@ internal fun ReplacementJournalBanner(model: ReplacementEnrollmentModel) {
             title = { Text("Saved edits") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    model.recovered.forEach { Text(it) }
+                    model.recovered.forEach { text ->
+                        Text(text)
+                        TextButton(onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("Saved edit", text))
+                        }) { Text("Copy saved text") }
+                    }
                 }
             },
             confirmButton = { TextButton(onClick = { showRecovered = false }) { Text("Close") } },

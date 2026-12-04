@@ -145,7 +145,7 @@ internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
             title = { Text("Recover unsynced text") },
             text = {
                 Column {
-                    Text("These saves are available here after their note was deleted in sync.")
+                    Text("These saves are available here after the cloud accepted a different version or deleted the note.")
                     LazyColumn(Modifier.heightIn(max = 280.dp)) {
                         items(edits) { text ->
                             Text(text)

@@ -11,16 +11,16 @@ internal class MigrationStageRejected(val reason: String) : IOException(
     else "The fixture could not accept this checkpoint.",
 )
 
-internal data class MigrationBatchReceipt(val deletedRevision: Long?)
+internal data class MigrationBatchReceipt(val deletedRevision: Long?, val conflictRevision: Long? = null)
 
 internal class MigrationStageClient(private val connection: FixtureConnection, private val session: String) {
     fun checkConnection() {
         check(request("").getString("protocol") == "staged-text-v1") { "Select the private migration fixture." }
     }
 
-    fun send(batch: MigrationStageBatch, live: Boolean = false): Long? {
+    fun send(batch: MigrationStageBatch, live: Boolean = false): MigrationBatchReceipt {
         val path = if (live) "live-batches" else "batches"
-        return readBatchReceipt(batch, request("/$session/$path", batch.body)).deletedRevision
+        return readBatchReceipt(batch, request("/$session/$path", batch.body))
     }
 
     fun cancel() {
@@ -49,7 +49,10 @@ internal class MigrationStageClient(private val connection: FixtureConnection, p
 
     private fun readBatchReceipt(batch: MigrationStageBatch, outcome: JSONObject): MigrationBatchReceipt {
         check(outcome.getLong("acknowledged") == batch.number) { "The fixture did not confirm the requested batch." }
-        return MigrationBatchReceipt(if (outcome.has("deletedRevision")) outcome.getLong("deletedRevision") else null)
+        val deleted = if (outcome.has("deletedRevision")) outcome.getLong("deletedRevision") else null
+        val conflict = if (outcome.has("conflictRevision")) outcome.getLong("conflictRevision") else null
+        check(deleted == null || conflict == null)
+        return MigrationBatchReceipt(deleted, conflict)
     }
 
     fun verify(checkpoint: MigrationStageCheckpoint) {
@@ -90,6 +93,7 @@ internal class MigrationStageClient(private val connection: FixtureConnection, p
             http.connectTimeout = 5_000
             http.readTimeout = 5_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
+            http.setRequestProperty("X-Migration-Conflict-Receipts", "1")
             if (body != null) {
                 val bytes = body.toByteArray(Charsets.UTF_8)
                 http.requestMethod = "POST"

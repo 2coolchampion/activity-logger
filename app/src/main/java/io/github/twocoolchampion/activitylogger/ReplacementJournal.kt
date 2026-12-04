@@ -126,12 +126,26 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
         val (revision, retired) = db.rawQuery(
             "SELECT write_revision, retired FROM replacement_revisions WHERE id = ?", arrayOf(id),
         ).use { if (it.moveToFirst()) it.optionalLong(0) to (it.getInt(1) != 0) else null to false }
-        if (note == null && (retired || (revision == null && !pending(db)))) return
+        if (note == null && (retired || (revision == null && !hasPendingNote(db, id)))) return
+        append(db, id, note, revision, recovered = retired)
+    }
+
+    fun preserve(db: SQLiteDatabase, note: MigrationNote) {
+        check(db.inTransaction())
+        append(db, note.log.id, note, revision = null, recovered = true)
+    }
+
+    private fun hasPendingNote(db: SQLiteDatabase, id: String): Boolean = db.rawQuery(
+        """SELECT 1 FROM replacement_events WHERE sequence > (SELECT sequence FROM replacement_enrollment)
+            AND recovered = 0 AND note_id = ? LIMIT 1""", arrayOf(id),
+    ).use { it.moveToFirst() }
+
+    private fun append(db: SQLiteDatabase, id: String, note: MigrationNote?, revision: Long?, recovered: Boolean) {
         val sequence = db.insertOrThrow("replacement_events", null, ContentValues().apply {
             put("note_id", id)
             put("base_revision", revision)
             put("deleted", note == null)
-            put("recovered", retired)
+            put("recovered", recovered)
         })
         if (note == null) return
         val payload = note.stageJson().toString()

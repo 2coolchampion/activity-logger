@@ -72,6 +72,59 @@ class ReplacementJournalTest {
         reopened.close()
     }
 
+    @Test
+    fun `trash and restore stay local while permanent deletion queues the accepted revision`() {
+        val note = joinedNote()
+        val id = note.log.id
+        val history = replacement.history
+        history.moveToTrash(id, 4_000)
+        assertNull(replacement.nextBatch())
+        assertEquals(4_000L, history.getNote(id)?.trashedAtMillis)
+
+        val edited = note.copy(log = note.log.copy(text = "An updated walk", updatedAtMillis = 3_000),
+            changes = listOf(NoteChange.baseline("An updated walk", 3_000)))
+        assertTrue(replacement.apply(CHECKPOINT, ReplacementPage(listOf(AcceptedText(id, 3, edited)), NEXT, false)))
+        assertEquals(4_000L, history.getNote(id)?.trashedAtMillis)
+        history.restore(id, 5_000)
+        assertNull(replacement.nextBatch())
+        assertEquals(edited.log, history.getNote(id))
+        assertEquals(edited.changes, history.noteChanges(id))
+
+        history.moveToTrash(id, 6_000)
+        history.deletePermanently(setOf(id))
+        assertNull(history.getNote(id))
+        val queued = checkNotNull(replacement.nextBatch())
+        val request = JSONObject(queued.body)
+        assertTrue(request.isNull("part"))
+        assertEquals(3L, request.getLong("baseRevision"))
+        replacement.acknowledge(queued, ReplacementBatchOutcome.Accepted(4))
+        assertTrue(replacement.apply(NEXT, ReplacementPage(listOf(AcceptedText(id, 4, null)), CHECKPOINT, false)))
+        assertTrue(replacement.recoveredText().isEmpty())
+        replacement.close()
+    }
+
+    @Test
+    fun `remote retirement keeps a recovery copy of a trashed note and blocks restore`() {
+        val note = joinedNote()
+        val id = note.log.id
+        val history = replacement.history
+        history.moveToTrash(id, 4_000)
+        assertTrue(replacement.apply(CHECKPOINT, ReplacementPage(listOf(AcceptedText(id, 3, null)), NEXT, false)))
+        history.restore(id, 5_000)
+        assertNull(history.getNote(id))
+        assertNull(replacement.nextBatch())
+        assertEquals(listOf(note.log.text), replacement.recoveredText())
+        replacement.close()
+    }
+
+    private fun joinedNote(): MigrationNote {
+        val note = TextLog("fixture-river", 1_000L, "Europe/Zagreb", null, "Walked by the river. 🌱", 2_000L,
+            false, "[]", true)
+        val history = listOf(NoteChange.baseline(note.text, 2_000L))
+        replacement.join(enrollment, ReplacementSnapshot.verify(snapshot(note, history), enrollment.journalId))
+        return MigrationNote(note, history)
+    }
+
     private fun snapshot(log: TextLog, history: List<NoteChange>): JSONObject {
         val note = JSONObject().put("noteId", log.id).put("revision", 2).put("text", log.text)
             .put("migration", MigrationNote(log, history).stageJson())
@@ -82,5 +135,6 @@ class ReplacementJournalTest {
 
     private companion object {
         const val CHECKPOINT = "e9c2a983-12e4-424c-8a6e-47fee031dfba"
+        const val NEXT = "a71ae614-a782-419b-b72c-90d60ec3c992"
     }
 }

@@ -348,7 +348,7 @@ internal class MigrationFixtureJournal(
             MigrationStageStop.ROLLBACK_PENDING -> {
                 val rollback = client.rollback()
                 stage.pendingBatch()?.let { batch ->
-                    client.reconcile(batch)?.let { stage.acknowledge(batch, it.deletedRevision) }
+                    client.reconcile(batch)?.let { stage.acknowledge(batch, it.deletedRevision, it.conflictRevision) }
                 }
                 history.completeMigrationRollback(rollback)
             }
@@ -376,8 +376,8 @@ internal class MigrationFixtureJournal(
             currentCoroutineContext().ensureActive()
             val batch = stage.nextBatch() ?: return
             if (stage.stopRequested()) return
-            val deletedRevision = client.send(batch, live)
-            stage.acknowledge(batch, deletedRevision)
+            val receipt = client.send(batch, live)
+            stage.acknowledge(batch, receipt.deletedRevision, receipt.conflictRevision)
         }
     }
 
