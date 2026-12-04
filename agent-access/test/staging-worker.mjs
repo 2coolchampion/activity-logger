@@ -73,7 +73,7 @@ export async function startStagingWorker(t, { activation = false, previousStage 
 }
 
 // The Android app sees the same HTTPS path as a fixture deployment. Fault injection stays in the test relay.
-export async function stageHttpsRelay(t, { dir, origin }) {
+export async function stageHttpsRelay(t, { dir, origin }, { afterSnapshot } = {}) {
   const certPath = join(dir, 'stage-relay.pem');
   const keyPath = join(dir, 'stage-relay.key');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -83,6 +83,7 @@ export async function stageHttpsRelay(t, { dir, origin }) {
   const requests = [];
   const activationRequests = [];
   const liveRequests = [];
+  const fixtureRequests = [];
   const faults = new Map();
   let holdStatusAfterActivation = false;
   const relay = createHttpsServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
@@ -96,6 +97,7 @@ export async function stageHttpsRelay(t, { dir, origin }) {
       if (operation === 'batches') requests.push(attempt);
       if (operation === 'activation') activationRequests.push(attempt);
       if (operation === 'live-batches') liveRequests.push(attempt);
+      if (incoming.url.startsWith('/v1/fixture/')) fixtureRequests.push(attempt);
       const interruption = faults.get(path);
       if (interruption === 'before-commit') {
         outgoing.socket.destroy();
@@ -111,6 +113,7 @@ export async function stageHttpsRelay(t, { dir, origin }) {
       });
       const result = await response.text();
       attempt.status = response.status;
+      if (response.ok && incoming.url === '/v1/fixture/snapshot') await afterSnapshot?.();
       if (interruption === 'after-commit' && response.ok) {
         if (path === 'activation' && holdStatusAfterActivation) faults.set('activation-status', 'before-commit');
         outgoing.socket.destroy();
@@ -132,6 +135,7 @@ export async function stageHttpsRelay(t, { dir, origin }) {
     requests,
     activationRequests,
     liveRequests,
+    fixtureRequests,
     interruptBatches(when) { faults.set('batches', when); },
     interruptActivation(when, { holdStatus = false } = {}) {
       faults.set('activation', when);

@@ -5,9 +5,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -19,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -29,18 +30,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 @Composable
 internal fun FixtureRecoveryJoin(journal: MigrationFixtureJournal, onBack: () -> Unit) {
     var origin by remember { mutableStateOf("") }
     var credential by remember { mutableStateOf("") }
-    var working by remember { mutableStateOf(false) }
-    var failure by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val working = journal.joiningRecovery
     val connection = FixtureConnection.parse(origin, credential)
     Scaffold { insets ->
         Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(20.dp),
@@ -54,23 +49,9 @@ internal fun FixtureRecoveryJoin(journal: MigrationFixtureJournal, onBack: () ->
             OutlinedTextField(credential, { credential = it }, label = { Text("Fixture read key") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !working)
             OutlinedButton(enabled = connection != null && !working, onClick = {
-                val selected = checkNotNull(connection)
-                working = true
-                failure = null
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) { journal.joinRecoveryFixture(selected) }
-                        journal.finishRecoveryJoin()
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        failure = error.message ?: "The fixture checkpoint could not be verified."
-                    } finally {
-                        working = false
-                    }
-                }
+                journal.joinRecoveryFixture(checkNotNull(connection))
             }) { Text(if (working) "Verifying accepted checkpoint…" else "Join fixture journal") }
-            failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            journal.recoveryJoinFailure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
     }
 }
@@ -79,10 +60,11 @@ internal fun FixtureRecoveryJoin(journal: MigrationFixtureJournal, onBack: () ->
 internal fun DriveRecoveryEntries(
     entries: List<RecoveredDriveEntry>,
     onCopy: (String) -> Unit,
-    onOpen: (String) -> Unit,
-    onPlay: (VoiceLog, File) -> Unit,
+    playingPath: String?,
+    onPlay: (File) -> Unit,
 ) {
     val date = remember { DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM) }
+    var acceptedDetail by remember(entries) { mutableStateOf<TextLog?>(null) }
     Text("Verified backup recovery", style = MaterialTheme.typography.titleLarge)
     if (entries.isEmpty()) Text("This backup contains no saved entries.")
     for (entry in entries) {
@@ -103,16 +85,37 @@ internal fun DriveRecoveryEntries(
                 val update = if (original.legacyUpdatedAt) "Legacy save" else "Last edit"
                 Text("$update ${capturedAt(original.updatedAtMillis)}")
                 if (entry.state == RecoveryDisposition.ACCEPTED) {
-                    Text("Current text: ${checkNotNull(entry.accepted).text.ifEmpty { "Cleared saved note" }}")
-                    TextButton(onClick = { onOpen(original.id) }) { Text("Open current note") }
+                    TextButton(onClick = { acceptedDetail = checkNotNull(entry.accepted) }) {
+                        Text("View accepted note")
+                    }
                 } else if (original.text.isNotBlank()) {
-                    TextButton(onClick = { onCopy(original.text) }) { Text("Copy recovered text to a new note") }
+                    TextButton(onClick = { onCopy(original.text) }) {
+                        Text(if (entry.state == RecoveryDisposition.RETIRED) "Copy deleted note to a new note"
+                        else "Copy backup-only text to a new note")
+                    }
                 }
             }
             is VoiceLog -> {
                 Text(durationLabel(original.durationMillis))
-                TextButton(onClick = { onPlay(original, checkNotNull(entry.audio)) }) { Text("Play backup recording") }
+                val audio = checkNotNull(entry.audio)
+                TextButton(onClick = { onPlay(audio) }) {
+                    Text(if (playingPath == audio.absolutePath) "Pause backup recording" else "Play backup recording")
+                }
             }
         }
+    }
+    acceptedDetail?.let { note ->
+        AlertDialog(
+            onDismissRequest = { acceptedDetail = null },
+            title = { Text("Accepted note at the joined checkpoint") },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    Text(note.text.ifEmpty { "Cleared saved note" })
+                    val edited = Instant.ofEpochMilli(note.updatedAtMillis).atZone(ZoneId.of(note.zoneId))
+                    Text("${if (note.legacyUpdatedAt) "Legacy save" else "Last edit"} ${date.format(edited)}")
+                }
+            },
+            confirmButton = { TextButton(onClick = { acceptedDetail = null }) { Text("Close accepted note") } },
+        )
     }
 }

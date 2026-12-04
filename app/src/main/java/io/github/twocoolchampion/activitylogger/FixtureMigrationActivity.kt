@@ -95,6 +95,10 @@ internal class MigrationFixtureJournal(
     private val driveRecovery by lazy { EnrolledDriveRecovery(context, File(root, "drive-recovery"), engine) }
     var enrolled by mutableStateOf(false)
         private set
+    var joiningRecovery by mutableStateOf(false)
+        private set
+    var recoveryJoinFailure by mutableStateOf<String?>(null)
+        private set
     var checkpoint: TextMigrationCheckpoint? = null
     var preview by mutableStateOf<TextMigrationPreview?>(null)
     var verificationFailure by mutableStateOf<String?>(null)
@@ -171,12 +175,31 @@ internal class MigrationFixtureJournal(
 
     fun joinRecoveryFixture(connection: FixtureConnection) {
         check(recovery)
-        val checkpoint = EnrolledFixtureReader(connection).verifiedCheckpoint()
-        history.installEnrolledFixture(checkpoint)
+        if (enrolled || joiningRecovery) return
+        joiningRecovery = true
+        recoveryJoinFailure = null
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val checkpoint = EnrolledFixtureReader(connection).verifiedCheckpoint()
+                    currentCoroutineContext().ensureActive()
+                    installRecoveryFixture(checkpoint)
+                }
+                enrolled = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                recoveryJoinFailure = failure.message ?: "The fixture checkpoint could not be verified."
+            } finally {
+                joiningRecovery = false
+            }
+        }
     }
 
-    fun finishRecoveryJoin() {
-        enrolled = true
+    @Synchronized
+    private fun installRecoveryFixture(checkpoint: VerifiedFixtureCheckpoint) {
+        check(!closed)
+        history.installEnrolledFixture(checkpoint)
     }
 
     fun inspectRecovery(generation: BackupGeneration): List<RecoveredDriveEntry> {

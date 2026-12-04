@@ -39,8 +39,9 @@ internal fun FixtureBackupScreen(
     journal: MigrationFixtureJournal,
     onBack: () -> Unit,
     onCopy: (String) -> Unit,
-    onOpen: (String) -> Unit,
-    onPlay: (VoiceLog, File) -> Unit,
+    playingPath: String?,
+    stopPlayback: () -> Unit,
+    onPlay: (File) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
@@ -83,23 +84,30 @@ internal fun FixtureBackupScreen(
                 Text("Backup and restore", style = MaterialTheme.typography.headlineSmall)
             }
             Text("Fixture Drive storage · offline")
-            OutlinedButton(enabled = !working, onClick = { runOnIo(journal::generations) { generations = it } }) {
+            OutlinedButton(enabled = !working, onClick = {
+                stopPlayback()
+                runOnIo(journal::generations) {
+                    generations = it
+                    inspected = null
+                }
+            }) {
                 Text("List fixture backups")
             }
             if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
             message?.let {
                 Text(it, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             }
-            generations?.let { available ->
+            generations?.takeIf { inspected == null }?.let { available ->
                 BackupGenerationList(available, working, date) { generation ->
                     if (journal.recovery) {
+                        stopPlayback()
                         runOnIo({ journal.inspectRecovery(generation) }) { inspected = it }
                     } else {
                         runOnIo({ journal.history.restoreEligibility().requireEmpty() }) { selection = generation }
                     }
                 }
             }
-            inspected?.let { DriveRecoveryEntries(it, onCopy, onOpen, onPlay) }
+            inspected?.let { DriveRecoveryEntries(it, onCopy, playingPath, onPlay) }
         }
     }
     selection?.let { generation ->

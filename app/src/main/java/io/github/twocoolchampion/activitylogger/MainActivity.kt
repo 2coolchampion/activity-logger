@@ -265,10 +265,18 @@ open class MainActivity : ComponentActivity() {
                     if (fixture == null) BackupScreen(onBack = { showBackup = false })
                     else FixtureBackupScreen(
                         fixture,
-                        onBack = { playback.stop(); showBackup = false },
-                        onCopy = { text -> showBackup = false; openNote(seed = text, recovered = true) },
-                        onOpen = { id -> showBackup = false; openNote(existingId = id) },
-                        onPlay = { log, file -> playback.toggle("recovery:${log.id}", file) },
+                        onBack = {
+                            playback.stop()
+                            showBackup = false
+                        },
+                        onCopy = { text ->
+                            showBackup = false
+                            openNote(seed = text, recovered = true)
+                        },
+                        playingPath = playback.status.collectAsStateWithLifecycle().value?.takeIf { it.playing }?.id
+                            ?.takeIf { it.startsWith("recovery:") }?.removePrefix("recovery:"),
+                        stopPlayback = playback::stop,
+                        onPlay = { file -> playback.toggle("recovery:${file.absolutePath}", file) },
                     )
                     return@JournalTheme
                 }

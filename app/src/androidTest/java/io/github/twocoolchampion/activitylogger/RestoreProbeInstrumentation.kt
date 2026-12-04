@@ -23,6 +23,14 @@ class RestoreProbeInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        val recoveryPhase = probeArguments.getString("drive_recovery_phase")
+        if (recoveryPhase != null) {
+            runProbe(1, recoveryPhase, total = 1) {
+                MigrationPreviewProbe(this, requireOffline = false).runDriveRecovery(recoveryPhase, probeArguments)
+            }
+            finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })
+            return
+        }
         val migrationPhase = probeArguments.getString("migration_phase")
         if (migrationPhase != null) {
             runProbe(1, migrationPhase, total = 1) {

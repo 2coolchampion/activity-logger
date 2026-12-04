@@ -159,6 +159,144 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
         }
     }
 
+    fun runDriveRecovery(phase: String, args: Bundle) {
+        val root = File(context.noBackupFilesDir, MigrationFixtureJournal.RECOVERY_DIRECTORY)
+        val join = phase == "join-and-inspect"
+        require(join || phase == "reopen-and-copy")
+        if (join) {
+            check(root.deleteRecursively())
+            trustFixtureCertificate(Base64.decode(args.getString("fixture_cert"), Base64.DEFAULT))
+        }
+        val launcher = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val monitor = instrumentation.addMonitor(FixtureMigrationActivity::class.java.name, null, false)
+        try {
+            openMenu("Local migration preview")
+            click("Open enrolled recovery journal")
+            val activity = instrumentation.waitForMonitorWithTimeout(monitor, 30_000) as? FixtureMigrationActivity
+                ?: error("The fixture menu did not open the enrolled journal")
+            try {
+                val journal = activity.migrationFixture
+                if (join) {
+                    node("Join activated fixture")
+                    setText(node("fixture origin") { it.isEditable && !it.isPassword }, args.getString("fixture_origin")!!)
+                    setText(node("fixture reader") { it.isEditable && it.isPassword }, args.getString("fixture_key")!!)
+                    click("Join fixture journal")
+                }
+                node("Enrolled fixture journal")
+                val acceptedText = MigrationFixture.FORMATTED_TEXT + " after snapshot"
+                val before = checkNotNull(journal.history.enrolledFixtureCheckpoint())
+                val expectedCursor = args.getString("fixture_cursor")
+                check(if (join) before.cursor != expectedCursor else before.cursor == expectedCursor)
+                check(before.accepted.getValue(MigrationFixture.FORMATTED_ID).text == acceptedText)
+                check(before.accepted.getValue(MigrationFixture.CLEARED_ID).text.isEmpty())
+                check(before.retired == setOf(MigrationFixture.STAGING_DELETE_ID))
+                check(journal.history.getNote(MigrationFixture.STAGING_DELETE_ID) == null)
+                check(journal.history.getNote(MigrationFixture.PRE_SYNC_ID) == null)
+                val cloudNote = before.accepted.getValue(MigrationFixture.FORMATTED_ID)
+                check(cloudNote.zoneId == MigrationFixture.ZONE && cloudNote.startedAtMillis == MigrationFixture.CREATED)
+                check(cloudNote.formatJson == MigrationFixture.STYLES)
+                check(journal.history.noteChanges(cloudNote.id).any { it.inserted == " after snapshot" })
+
+                val prior = VoiceHistory(MigrationFixtureContext(context, File(root, "older-local-copy")))
+                try {
+                    check(prior.getNote(MigrationFixture.FORMATTED_ID)?.text == MigrationFixture.OLDER_LOCAL_TEXT)
+                    check(prior.getNote(MigrationFixture.PRE_SYNC_ID) == null)
+                } finally {
+                    prior.close()
+                }
+
+                val pendingText = "$acceptedText · unsent local edit"
+                if (join) {
+                    check(journal.history.enrolledFixturePendingCount() == 0)
+                    setEditorText(acceptedText, pendingText)
+                    editorText(pendingText)
+                    click("Back")
+                }
+                noteCard(pendingText)
+                val pending = checkNotNull(journal.history.getNote(cloudNote.id))
+                check(pending.text == pendingText && !pending.draft && journal.history.enrolledFixturePendingCount() == 1)
+
+                openBackups()
+                click("Fixture recovery v2") { it.text?.endsWith(" · Fixture recovery v2") == true }
+                node("Verified backup recovery")
+                val v2 = journal.generations().single { it.folderId == "fixture-recovery" }
+                val inspected = journal.inspectRecovery(v2).associateBy { it.original.id }
+                check(inspected.getValue(cloudNote.id).accepted == cloudNote)
+                check(inspected.getValue(cloudNote.id).history == MigrationFixture.formatted.changes)
+                check((inspected.getValue(cloudNote.id).original as TextLog).formatJson == MigrationFixture.STYLES)
+                check((inspected.getValue(MigrationFixture.CLEARED_ID).original as TextLog).text.isEmpty())
+                check(inspected.getValue(MigrationFixture.STAGING_DELETE_ID).state == RecoveryDisposition.RETIRED)
+                val purged = inspected.getValue(MigrationFixture.PRE_SYNC_ID)
+                check(purged.state == RecoveryDisposition.UNVERIFIED)
+                check((purged.original as TextLog).text == MigrationFixture.PRE_SYNC_TEXT)
+                val long = inspected.getValue(MigrationFixture.LONG_RECOVERY_ID)
+                check(long.history.size == EDITS_PER_CHUNK + 1)
+                check(long.history.last().offset == EDITS_PER_CHUNK * "雪🌱".length)
+                check(long.history.last().groupId == EDITS_PER_CHUNK + 1)
+                val recording = inspected.getValue(MigrationFixture.VOICE_ID)
+                val voice = recording.original as VoiceLog
+                check(voice.startedAtMillis == MigrationFixture.CREATED)
+                check(voice.zoneId == MigrationFixture.ZONE && voice.durationMillis == 500L)
+                verifyRestoredRecording(checkNotNull(recording.audio))
+                val legacy = journal.generations().single { it.folderId == "fixture-v1" }
+                val legacyEntry = journal.inspectRecovery(legacy).single { it.original.id == MigrationFixture.LEGACY_ID }
+                check(legacyEntry.original == MigrationFixture.legacy.log)
+                check(legacyEntry.history == MigrationFixture.legacy.changes)
+                if (!join) {
+                    for (folder in listOf("fixture-missing", "fixture-corrupt")) {
+                        val damaged = journal.generations().single { it.folderId == folder }
+                        check(runCatching { journal.inspectRecovery(damaged) }.isFailure)
+                    }
+                    check(journal.inspectRecovery(v2).associateBy { it.original.id } == inspected)
+                }
+
+                val entriesBeforeCopy = journal.history.journalSnapshot()
+                check(journal.history.enrolledFixtureCheckpoint() == before)
+                check(journal.history.enrolledFixturePendingCount() == 1)
+                if (!join) {
+                    scrollRecoveryTo("View accepted note")
+                    click("View accepted note")
+                    node("Accepted note at the joined checkpoint")
+                    node(acceptedText, activeWindowOnly = true)
+                    click("Close accepted note")
+                    scrollRecoveryTo("Copy deleted note to a new note")
+                    click("Copy deleted note to a new note")
+                    editorText(MigrationFixture.STAGING_DELETE_TEXT)
+                    click("Back")
+                    noteCard(MigrationFixture.STAGING_DELETE_TEXT)
+                    val copied = (journal.history.journalSnapshot() - entriesBeforeCopy.toSet()).single() as TextLog
+                    check(copied.text == MigrationFixture.STAGING_DELETE_TEXT && !copied.draft)
+                    check(copied.id != MigrationFixture.STAGING_DELETE_ID && copied.startedAtMillis > MigrationFixture.CREATED)
+                    check(journal.history.noteChanges(copied.id).single().inserted == copied.text)
+                    check(journal.history.getNote(MigrationFixture.STAGING_DELETE_ID) == null)
+                    check(journal.history.getNote(MigrationFixture.PRE_SYNC_ID) == null)
+                    check(journal.history.getNote(cloudNote.id) == pending)
+                    check(journal.history.enrolledFixtureCheckpoint() == before)
+                    check(journal.history.enrolledFixturePendingCount() == 2)
+                }
+            } finally {
+                instrumentation.runOnMainSync { activity.finish() }
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            instrumentation.runOnMainSync { launcher.finish() }
+        }
+    }
+
+    private fun scrollRecoveryTo(label: String) {
+        repeat(12) {
+            val root = checkNotNull(automation.rootInActiveWindow)
+            if (find(root) { describes(it, label) } != null) return
+            val scroller = checkNotNull(find(root) { node ->
+                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
+            }) { "The backup recovery list could not scroll toward $label" }
+            check(scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+            SystemClock.sleep(300)
+        }
+        error("Could not reach $label in the backup recovery list")
+    }
+
     fun runStaging(phase: String, args: Bundle) {
         trustFixtureCertificate(Base64.decode(args.getString("fixture_cert"), Base64.DEFAULT))
         if (phase == "stage-interrupt-before-commit") {
