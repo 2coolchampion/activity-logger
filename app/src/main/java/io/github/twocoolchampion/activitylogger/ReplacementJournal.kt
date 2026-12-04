@@ -27,13 +27,18 @@ internal class ReplacementJournal(context: Context) {
     fun nextBatch() = cache.nextBatch()
     fun acknowledge(batch: MigrationStageBatch, result: ReplacementBatchOutcome?) = cache.acknowledge(batch, result)
     fun recoveredText() = cache.recoveredText()
+    fun conflictedDeletions() = cache.conflictedDeletions()
+    fun dismissDeletionConflicts(conflicts: List<ReplacementDeletionConflict>) = cache.dismissDeletionConflicts(conflicts)
     fun close() = history.close()
 }
 
 internal sealed interface ReplacementBatchOutcome {
     data class Accepted(val revision: Long) : ReplacementBatchOutcome
-    data object Rejected : ReplacementBatchOutcome
+    data class Conflict(val revision: Long) : ReplacementBatchOutcome
+    data class Deleted(val revision: Long) : ReplacementBatchOutcome
 }
+
+internal data class ReplacementDeletionConflict(val noteId: String, val revision: Long)
 
 internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
     fun initialize(db: SQLiteDatabase) {
@@ -53,6 +58,9 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
         db.execSQL("""CREATE TABLE IF NOT EXISTS replacement_parts (
             sequence INTEGER NOT NULL REFERENCES replacement_events(sequence) ON DELETE CASCADE,
             offset INTEGER NOT NULL, payload TEXT NOT NULL, finished INTEGER NOT NULL, PRIMARY KEY (sequence, offset)
+        )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS replacement_deletion_conflicts (
+            note_id TEXT PRIMARY KEY NOT NULL, revision INTEGER NOT NULL
         )""")
     }
 
@@ -206,12 +214,36 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
                         WHERE sequence > ? AND note_id = ? AND recovered = 0""", arrayOf(outcome.revision, sequence, id))
                     db.delete("replacement_events", "sequence = ?", arrayOf(sequence.toString()))
                 }
-                ReplacementBatchOutcome.Rejected -> {
-                    db.execSQL("UPDATE replacement_events SET recovered = 1 WHERE sequence = ?", arrayOf(sequence))
+                is ReplacementBatchOutcome.Conflict, is ReplacementBatchOutcome.Deleted -> {
+                    if (sent.isNull("part")) {
+                        if (outcome is ReplacementBatchOutcome.Conflict) {
+                            db.execSQL("INSERT OR REPLACE INTO replacement_deletion_conflicts (note_id, revision) VALUES (?, ?)",
+                                arrayOf<Any>(id, outcome.revision))
+                        }
+                        db.delete("replacement_events", "sequence = ?", arrayOf(sequence.toString()))
+                    } else {
+                        db.execSQL("UPDATE replacement_events SET recovered = 1 WHERE sequence = ?", arrayOf(sequence))
+                    }
                 }
             }
             db.execSQL("UPDATE replacement_enrollment SET batch = ?, sequence = ?, offset = 0, wire_sequence = wire_sequence + 1 WHERE slot = 1",
                 arrayOf(batch.number, sequence))
+        }
+    }
+
+    fun conflictedDeletions(): List<ReplacementDeletionConflict> = database().rawQuery(
+        "SELECT note_id, revision FROM replacement_deletion_conflicts ORDER BY note_id", null,
+    ).use { rows ->
+        buildList { while (rows.moveToNext()) add(ReplacementDeletionConflict(rows.getString(0), rows.getLong(1))) }
+    }
+
+    fun dismissDeletionConflicts(conflicts: List<ReplacementDeletionConflict>) {
+        val db = database()
+        db.stageTransaction {
+            for (conflict in conflicts) {
+                db.delete("replacement_deletion_conflicts", "note_id = ? AND revision = ?",
+                    arrayOf(conflict.noteId, conflict.revision.toString()))
+            }
         }
     }
 

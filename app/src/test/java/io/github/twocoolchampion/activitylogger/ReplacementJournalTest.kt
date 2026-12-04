@@ -117,6 +117,31 @@ class ReplacementJournalTest {
         replacement.close()
     }
 
+    @Test
+    fun `a rejected permanent deletion reports the kept cloud revision after reopening`() {
+        val note = joinedNote()
+        val id = note.log.id
+        replacement.history.moveToTrash(id, 4_000)
+        replacement.history.deletePermanently(setOf(id))
+        replacement.acknowledge(checkNotNull(replacement.nextBatch()), ReplacementBatchOutcome.Conflict(3))
+        assertTrue(replacement.apply(CHECKPOINT, ReplacementPage(listOf(AcceptedText(id, 3, note)), NEXT, false)))
+        replacement.close()
+
+        val reopened = ReplacementJournal(context)
+        val notices = listOf(ReplacementDeletionConflict(id, 3))
+        assertEquals(notices, reopened.conflictedDeletions())
+        assertEquals(note.log, reopened.history.getNote(id))
+        reopened.dismissDeletionConflicts(notices)
+        reopened.history.moveToTrash(id, 5_000)
+        reopened.history.deletePermanently(setOf(id))
+        reopened.acknowledge(checkNotNull(reopened.nextBatch()), ReplacementBatchOutcome.Deleted(4))
+        assertTrue(reopened.apply(NEXT, ReplacementPage(listOf(AcceptedText(id, 4, null)), CHECKPOINT, false)))
+        assertNull(reopened.history.getNote(id))
+        assertNull(reopened.nextBatch())
+        assertTrue(reopened.conflictedDeletions().isEmpty())
+        reopened.close()
+    }
+
     private fun joinedNote(): MigrationNote {
         val note = TextLog("fixture-river", 1_000L, "Europe/Zagreb", null, "Walked by the river. 🌱", 2_000L,
             false, "[]", true)

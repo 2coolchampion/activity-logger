@@ -110,6 +110,10 @@ internal fun ReplacementJournalBanner(model: ReplacementEnrollmentModel) {
     Column(Modifier.padding(vertical = 8.dp)) {
         Text(checkNotNull(model.enrolled).journalName, style = MaterialTheme.typography.titleLarge)
         if (model.savedOnDevice) Text("Saved on this device. Waiting to sync.")
+        if (model.deletionConflicts.isNotEmpty()) {
+            Text("A newer cloud version was kept for a note you tried to delete.")
+            TextButton(onClick = model::dismissDeletionConflicts) { Text("Dismiss") }
+        }
         if (model.recovered.isNotEmpty()) TextButton(onClick = { showRecovered = true }) { Text("View saved edits") }
     }
     if (showRecovered) {

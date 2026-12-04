@@ -66,6 +66,8 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
         private set
     var recovered by mutableStateOf(emptyList<String>())
         private set
+    var deletionConflicts by mutableStateOf(emptyList<ReplacementDeletionConflict>())
+        private set
 
     private var returned: Intent? = null
 
@@ -75,6 +77,7 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
                 enrolled = withContext(Dispatchers.IO) { journal.enrollment() }
                 if (enrolled != null) {
                     withContext(Dispatchers.IO) { pendingFile.delete() }
+                    refreshRecovery()
                     return@launch
                 }
                 attempt = withContext(Dispatchers.IO) {
@@ -241,6 +244,14 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
         }
     }
 
+    fun dismissDeletionConflicts() {
+        val shown = deletionConflicts
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { journal.dismissDeletionConflicts(shown) }
+            deletionConflicts = deletionConflicts - shown.toSet()
+        }
+    }
+
     suspend fun synchronize() {
         val enrollment = enrolled ?: return
         val client = ReplacementClient(enrollment.connection)
@@ -249,15 +260,21 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
                 try {
                     withContext(Dispatchers.IO) { sync(client) }
                     savedOnDevice = false
-                    recovered = withContext(Dispatchers.IO) { journal.recoveredText() }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     savedOnDevice = withContext(Dispatchers.IO) { journal.pending() }
                 }
+                refreshRecovery()
             }
             delay(2_000)
         }
+    }
+
+    private suspend fun refreshRecovery() {
+        val (texts, conflicts) = withContext(Dispatchers.IO) { journal.recoveredText() to journal.conflictedDeletions() }
+        recovered = texts
+        deletionConflicts = conflicts
     }
 
     private suspend fun sync(client: ReplacementClient) {

@@ -125,9 +125,12 @@ internal class ReplacementClient(private val connection: FixtureConnection) {
             "acceptedRevision" -> ReplacementBatchOutcome.Accepted(reply.getLong("acceptedRevision").also {
                 check(it == (if (body.isNull("baseRevision")) 1L else body.getLong("baseRevision") + 1))
             })
-            else -> ReplacementBatchOutcome.Rejected
+            "conflictRevision" -> ReplacementBatchOutcome.Conflict(revision(reply, "conflictRevision"))
+            else -> ReplacementBatchOutcome.Deleted(revision(reply, "deletedRevision"))
         }
     }
+
+    private fun revision(reply: JSONObject, field: String): Long = reply.getLong(field).also { check(it > 0) }
 
     private fun installation(id: String) = JSONObject().put("installationId", id)
 
