@@ -27,7 +27,13 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
   const issuer = await json(await fetch(`${origin}/.well-known/oauth-authorization-server`));
   assert.equal(issuer.client_id_metadata_document_supported, true);
   const redirectUri = 'http://127.0.0.1:49152/callback';
-  if (!process.env.WORKFLOW_ORIGIN) assert.ok(issuer.registration_endpoint);
+  if (!process.env.WORKFLOW_ORIGIN) {
+    assert.ok(issuer.registration_endpoint);
+    assert.deepEqual(issuer.scopes_supported, ['notes:read', 'offline_access']);
+    for (const path of ['/v1/fixture', '/owner/synced-query/10000000-0000-4000-8000-000000000022']) {
+      assert.equal((await fetch(origin + path)).status, 404);
+    }
+  }
   let clientId = 'https://opencode.ai/oauth/opencode/client.json';
   if (issuer.registration_endpoint) {
     const registration = await json(await fetch(issuer.registration_endpoint, {

@@ -1,3 +1,7 @@
+## 2026-12-03 · Database v3 · Disposable sync Worker migration 0003 · Drive backups v1 and v2
+
+The disposable query fixture records creation and last recorded content-edit times in Unix milliseconds and keeps the capture time zone on accepted revisions. The optional synthetic operation time is stored in Unix milliseconds for intent retries. Existing fixture revisions keep unknown timestamps empty. An activation manifest controls visibility, and approved queries keep an ordered list of revision references until they expire. Fixture expiration times are also Unix milliseconds. Activity Logger's Android SQLite formats and Drive restore continue to use database v3 and backup formats v1 and v2. The fixture timestamps and reference rows are separate from phone journal history and Drive backups.
+
 ## 2026-12-02 · Database v3 · Synthetic sync database v1 · Drive backups v1 and v2
 
 The opt-in synthetic sync preview creates a separate SQLite database on first use. Stable note and operation IDs, accepted revisions, pending text and its original request, conflict versions, and a change-feed checkpoint live there. Revisions count accepted writes to that fixture note. The checkpoint is an opaque service value. Neither field is a timestamp or comparable to journal edit times. The preview creates an empty fixture on upgrade and keeps its files outside Drive backup and restore. The ordinary journal stays on database v3 and still restores backup generations v1 and v2.

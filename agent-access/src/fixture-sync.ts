@@ -1,9 +1,11 @@
 import { z } from 'zod';
+import { fixtureJournal as journal, fixturePath as prefix } from './fixture-journal';
 
 interface FixtureEnv {
   SYNC: D1Database;
   FIXTURE_KEY_A?: string;
   FIXTURE_KEY_B?: string;
+  SYNCED_QUERY_FIXTURE?: string;
 }
 
 interface OutcomeRow {
@@ -15,10 +17,9 @@ interface OutcomeRow {
   base_revision: number | null;
   incoming_text: string;
   accepted: number;
+  fixture_occurred_at_ms: number | null;
 }
 
-const journal = 'synthetic-walk';
-const prefix = '/v1/fixture';
 const keyPattern = /^[a-f0-9]{64}$/;
 const uuid = z.uuid();
 const operation = z.strictObject({
@@ -27,6 +28,9 @@ const operation = z.strictObject({
   noteId: uuid,
   baseRevision: z.int().positive().nullable(),
   text: z.enum(['Walked 5 minutes.', 'Walked 10 minutes.', 'Walked 15 minutes.', 'Walked 20 minutes.']),
+});
+const timedOperation = operation.extend({
+  occurredAt: z.iso.datetime({ offset: true }).refine((value) => !/\.\d{4}/.test(value)).optional(),
 });
 const current = `SELECT * FROM operations
   WHERE journal = ?1 AND note_id = ?2 AND accepted = 1
@@ -40,7 +44,9 @@ export default {
     const client = authenticate(request, env);
     if (!client) return error('unauthorized', 401);
     const path = url.pathname.slice(prefix.length);
-    if (request.method === 'POST' && path === '/operations') return write(request, env.SYNC, client);
+    if (request.method === 'POST' && path === '/operations') {
+      return write(request, env.SYNC, client, env.SYNCED_QUERY_FIXTURE === 'true');
+    }
     if (request.method === 'GET') {
       if (path === '') return json({ journal, client });
       if (path === '/changes') return changes(url, env.SYNC);
@@ -64,30 +70,43 @@ function authenticate(request: Request, env: FixtureEnv) {
   return null;
 }
 
-async function write(request: Request, db: D1Database, client: string) {
-  const parsed = operation.safeParse(await request.json().catch(() => null));
+async function write(request: Request, db: D1Database, client: string, queryFixture: boolean) {
+  const parsed = timedOperation.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return error('invalid_operation', 400);
-  const { operationId, noteId, baseRevision, text } = parsed.data;
+  const { operationId, noteId, baseRevision, text, occurredAt } = parsed.data;
+  if (occurredAt !== undefined && (!queryFixture || !Number.isFinite(Date.parse(occurredAt)))) {
+    return error('invalid_operation', 400);
+  }
+  const suppliedTime = occurredAt === undefined ? null : Date.parse(occurredAt);
+  const timestamp = suppliedTime ?? Date.now();
   // One SQLite write decides against the current accepted revision and records the result.
   // D1 executes it and the outcome read as a transaction. The unique operation key makes
   // concurrent retries return the same immutable row without another accepted revision.
   const [, outcome] = await db.batch<OutcomeRow>([
     db.prepare(`WITH latest AS (${current}),
       baseline AS (SELECT (SELECT result_revision FROM latest) AS revision,
-        (SELECT result_text FROM latest) AS text),
+        (SELECT result_text FROM latest) AS text,
+        (SELECT created_at_ms FROM latest) AS created_at_ms,
+        (SELECT capture_zone FROM latest) AS capture_zone,
+        (SELECT edited_at_ms FROM latest) AS edited_at_ms),
       decision AS (SELECT *, revision IS ?5 AS accepts FROM baseline)
       INSERT INTO operations (journal, note_id, operation_id, client, base_revision, incoming_text,
-        accepted, result_revision, result_text, cursor)
+        accepted, result_revision, result_text, cursor, fixture_occurred_at_ms,
+        created_at_ms, edited_at_ms, capture_zone)
       SELECT ?1, ?2, ?3, ?4, ?5, ?6, accepts,
         CASE WHEN accepts THEN coalesce(revision, 0) + 1 ELSE revision END,
         CASE WHEN accepts THEN ?6 ELSE text END,
-        CASE WHEN accepts THEN ?7 ELSE NULL END
+        CASE WHEN accepts THEN ?7 ELSE NULL END, ?8,
+        CASE WHEN accepts AND revision IS NULL THEN ?9 ELSE created_at_ms END,
+        CASE WHEN accepts AND revision IS NOT NULL AND ?6 IS NOT text THEN ?9 ELSE edited_at_ms END,
+        CASE WHEN accepts AND revision IS NULL THEN 'UTC' ELSE capture_zone END
       FROM decision WHERE true ON CONFLICT (journal, operation_id) DO NOTHING`)
-      .bind(journal, noteId, operationId, client, baseRevision, text, crypto.randomUUID()),
+      .bind(journal, noteId, operationId, client, baseRevision, text, crypto.randomUUID(), suppliedTime, timestamp),
     db.prepare('SELECT * FROM operations WHERE journal = ? AND operation_id = ?').bind(journal, operationId),
   ]);
   const row = outcome.results[0];
-  if (row.client !== client || row.note_id !== noteId || row.base_revision !== baseRevision || row.incoming_text !== text) {
+  if (row.client !== client || row.note_id !== noteId || row.base_revision !== baseRevision
+    || row.incoming_text !== text || row.fixture_occurred_at_ms !== suppliedTime) {
     return error('operation_id_reused', 409);
   }
   return row.accepted
