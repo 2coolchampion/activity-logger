@@ -14,6 +14,7 @@ try {
   } else {
     const url = new URL(process.env.FIXTURE_ORIGIN ?? '');
     const key = process.env.FIXTURE_KEY_B ?? '';
+    const version = process.env.FIXTURE_SYNC_VERSION;
     if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash ||
       !/^[a-f0-9]{64}$/.test(key)) throw new Error('Set the fixture HTTPS origin and Client B credential in the environment.');
     const path = command === 'feed' ? `/changes?limit=1${value ? `&after=${encodeURIComponent(value)}` : ''}`
@@ -25,7 +26,10 @@ try {
     const response = await fetch(`${url.origin}/v1/fixture${path}`, {
       ...(command === 'send' ? { method: 'POST', body: JSON.stringify(await stdin()) } : {}),
       ...(command === 'compact' ? { method: 'POST' } : {}),
-      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${key}`, 'Content-Type': 'application/json',
+        ...(version === undefined ? {} : { 'X-Fixture-Sync-Version': version }),
+      },
       redirect: 'error', signal: AbortSignal.timeout(10_000),
     });
     body = await response.json();

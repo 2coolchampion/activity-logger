@@ -1,8 +1,12 @@
+import com.android.build.api.variant.BuildConfigField
+
 plugins {
     id("com.android.application")
     kotlin("android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val fixtureSyncUpgradeFrom = providers.gradleProperty("fixtureSyncUpgradeFrom").isPresent
 
 android {
     namespace = "io.github.twocoolchampion.activitylogger"
@@ -16,6 +20,7 @@ android {
         versionName = "0.6.0"
         testInstrumentationRunner = "io.github.twocoolchampion.activitylogger.RestoreProbeInstrumentation"
         buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "false")
+        buildConfigField("int", "FIXTURE_SYNC_VERSION", "2")
         buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "false")
     }
 
@@ -53,6 +58,16 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        // The connected fixture installs this APK before the usual debug APK on the same device.
+        if (fixtureSyncUpgradeFrom) {
+            checkNotNull(variant.buildConfigFields).put("FIXTURE_SYNC_VERSION", BuildConfigField("int", "1", null))
+            variant.outputs.forEach { output -> output.versionCode.set(output.versionCode.get() - 1) }
+        }
     }
 }
 

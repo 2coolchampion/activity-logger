@@ -1,3 +1,7 @@
+## 2026-12-04 · Database v3 · Synthetic sync database v3 · Drive backups v1 and v2
+
+The Android synthetic sync checkpoint records the last sync version the fixture Worker rejected. The version is a protocol number, independent of note revisions and timestamps. The synthetic v1 and v2 databases upgrade in place, keeping accepted notes, pending writes, recovery entries, and the feed checkpoint. A compatible response clears the saved rejection. The synthetic database stays outside Drive backup and restore, and ordinary journal storage still uses v3 with Drive backup formats v1 and v2.
+
 ## 2026-12-04 · Database v3 · Disposable staging protocol v1 · Drive backups v1 and v2
 
 The staged-upload fixture keeps one app-private journal and its private staging session across Android restarts. Its SQLite outbox records saved text and later edits and deletions in the same transactions as the local journal changes. Event and batch numbers count work within a stage. Payload offsets count UTF-16 code units. Saved note timestamps keep their existing Unix millisecond meaning and capture time zone. Verification compares the exact saved text, metadata, ordered history, and staged deletions at a named checkpoint. The ordinary journal database remains v3, and Drive backups and restore use formats v1 and v2.
