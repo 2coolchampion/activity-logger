@@ -54,13 +54,15 @@ internal class VoiceHistory(
     private val context: Context,
     private val waveforms: VoiceWaveforms? = null,
     enableMigrationStage: Boolean = false,
+    enableEnrolledFixture: Boolean = false,
 ) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
     private val stagedRecordings = File(restoreStage, "recordings")
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
-    val migrationStage = if (enableMigrationStage) MigrationStageStore {
+    private val enrolledFixture = EnrolledFixtureStore().takeIf { enableEnrolledFixture }
+    val migrationStage = if (enableMigrationStage || enableEnrolledFixture) MigrationStageStore {
         open()
         database.writableDatabase
     } else null
@@ -79,6 +81,7 @@ internal class VoiceHistory(
         if (opened && pendingRecovery.isEmpty()) return
         if (!opened) {
             migrationStage?.initialize(database.writableDatabase)
+            enrolledFixture?.initialize(database.writableDatabase)
             recoverRestore(database.writableDatabase)
             cleanDiscarded(database.writableDatabase)
             database.writableDatabase.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
@@ -168,7 +171,7 @@ internal class VoiceHistory(
             for (id in ids) {
                 val selection = "id = ? AND $condition"
                 val bindings = arrayOf(id, *args)
-                val stage = migrationStage?.takeIf { it.active(db) }
+                val stage = localOutbox(db)
                 val savedNote = stage != null && queryNote("WHERE id = ?", arrayOf(id))?.draft == false
                 val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
                 val note = db.update("text_logs", values, selection, bindings)
@@ -392,7 +395,7 @@ internal class VoiceHistory(
                 val delta = TextDelta.between(prior?.text.orEmpty(), editor.text, editor.editOffset, editor.editRemovedCount)
                 appendChange(db, editor.id, atMillis, burstGapMillis, delta)
             }
-            if (!draft) migrationStage?.takeIf { it.active(db) }?.record(db, editor.id, migrationNote(editor.id))
+            if (!draft) localOutbox(db)?.record(db, editor.id, migrationNote(editor.id))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -417,6 +420,48 @@ internal class VoiceHistory(
         }
         insertChange(db, id, change)
     }
+
+    @Synchronized
+    fun installEnrolledFixture(checkpoint: VerifiedFixtureCheckpoint) {
+        val enrollment = checkNotNull(enrolledFixture)
+        open()
+        val db = database.writableDatabase
+        db.stageTransaction {
+            restoreEligibility(db).requireEmpty()
+            enrollment.install(db, checkpoint)
+            for (entry in checkpoint.entries) {
+                val (note, history) = entry.note ?: continue
+                db.insertOrThrow("text_logs", null, ContentValues().apply {
+                    put("id", note.id)
+                    put("started_at", note.startedAtMillis)
+                    put("zone_id", note.zoneId)
+                    put("text", note.text)
+                    put("updated_at", note.updatedAtMillis)
+                    put("draft", false)
+                    put("format_json", note.formatJson)
+                    put("legacy_updated_at", note.legacyUpdatedAt)
+                })
+                history.forEach { insertChange(db, note.id, it) }
+            }
+        }
+        refresh()
+    }
+
+    @Synchronized
+    fun enrolledFixtureCheckpoint(): EnrolledFixtureCheckpoint? {
+        val enrollment = enrolledFixture ?: return null
+        open()
+        return enrollment.read(database.readableDatabase)
+    }
+
+    @Synchronized
+    fun enrolledFixturePendingCount(): Int {
+        open()
+        return checkNotNull(enrolledFixture).pendingCount(database.readableDatabase)
+    }
+
+    private fun localOutbox(db: SQLiteDatabase): MigrationStageStore? =
+        migrationStage?.takeIf { it.active(db) || enrolledFixture?.cursor(db) != null }
 
     private fun insertChange(db: SQLiteDatabase, id: String, change: NoteChange) {
         db.insertOrThrow("note_changes", null, ContentValues().apply {
@@ -590,7 +635,7 @@ internal class VoiceHistory(
             try {
                 restoreEligibility(db).requireEmpty()
                 if (journal.logs.isEmpty()) return
-                val stage = migrationStage?.takeIf { it.active(db) }
+                val stage = localOutbox(db)
                 for (entry in journal.logs) {
                     insertRestoredLog(db, entry)
                     if (stage != null && entry.note != null && !entry.metadata.draft) {

@@ -125,6 +125,10 @@ internal class FixtureSyncClient(private val connection: FixtureConnection) {
         return page.more
     }
 
+    fun readEnrolledSnapshot() = request("/snapshot")
+
+    fun readEnrolledPage(after: String) = request("/changes?after=${Uri.encode(after)}")
+
     private fun request(path: String, payload: String? = null): JSONObject {
         val http = URL("${connection.origin}/v1/fixture$path").openConnection() as HttpsURLConnection
         try {

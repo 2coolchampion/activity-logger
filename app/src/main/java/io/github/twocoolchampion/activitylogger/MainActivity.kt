@@ -141,6 +141,10 @@ open class MainActivity : ComponentActivity() {
                         return@JournalTheme
                     }
                 }
+                if (fixture?.recovery == true && !fixture.enrolled) {
+                    FixtureRecoveryJoin(fixture, onBack = ::finish)
+                    return@JournalTheme
+                }
                 if (chooseFixture) {
                     AlertDialog(
                         onDismissRequest = { chooseFixture = false },
@@ -152,6 +156,10 @@ open class MainActivity : ComponentActivity() {
                                     chooseFixture = false
                                     startActivity(FixtureMigrationActivity.stagingIntent(this@MainActivity))
                                 }) { Text("Open staged upload journal") }
+                                TextButton(onClick = {
+                                    chooseFixture = false
+                                    startActivity(FixtureMigrationActivity.recoveryIntent(this@MainActivity))
+                                }) { Text("Open enrolled recovery journal") }
                             }
                         },
                         confirmButton = {
@@ -255,7 +263,13 @@ open class MainActivity : ComponentActivity() {
                 if (showBackup && !preferRecording) {
                     BackHandler { showBackup = false }
                     if (fixture == null) BackupScreen(onBack = { showBackup = false })
-                    else FixtureBackupScreen(fixture, onBack = { showBackup = false })
+                    else FixtureBackupScreen(
+                        fixture,
+                        onBack = { playback.stop(); showBackup = false },
+                        onCopy = { text -> showBackup = false; openNote(seed = text, recovered = true) },
+                        onOpen = { id -> showBackup = false; openNote(existingId = id) },
+                        onPlay = { log, file -> playback.toggle("recovery:${log.id}", file) },
+                    )
                     return@JournalTheme
                 }
                 journalUi.SaveableStateProvider("journal") {
@@ -331,7 +345,11 @@ open class MainActivity : ComponentActivity() {
                         } else null,
                         onFixtureMigration = if (fixture == null && BuildConfig.ENABLE_FIXTURE_MIGRATION &&
                             !recordFromWidget && !noteFromWidget) ({ chooseFixture = true }) else null,
-                        fixturePanel = if (fixture != null) ({ MigrationPreviewPanel(fixture) }) else null,
+                        fixturePanel = when {
+                            fixture?.recovery == true -> ({ Text(fixture.title, modifier = Modifier.padding(12.dp)) })
+                            fixture != null -> ({ MigrationPreviewPanel(fixture) })
+                            else -> null
+                        },
                         onAppearance = if (fixture == null) ({ showAppearance = true }) else null,
                         onHistorySettings = if (fixture == null) ({ showHistorySettings = true }) else null,
                         extras = if (showStarters) ({ CaptureTools(onNote = { seed -> openNote(seed = seed) }) }) else null,
@@ -410,7 +428,7 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openNote(existingId: String? = null, seed: String? = null) {
+    private fun openNote(existingId: String? = null, seed: String? = null, recovered: Boolean = false) {
         if (noteSession.opening || noteSession.editor.value != null) return
         notice.value = null
         playback.stop()
@@ -424,7 +442,9 @@ open class MainActivity : ComponentActivity() {
                     notice.value = ScreenNotice("This note is no longer available.")
                 } else {
                     noteSession.lastWrite = null
-                    noteSession.editor.value = savedNote?.let(NoteEditor::from) ?: NoteEditor.new(seed.orEmpty())
+                    noteSession.editor.value = savedNote?.let(NoteEditor::from) ?: NoteEditor.new(seed.orEmpty()).let {
+                        if (recovered) it.copy(unsavedSeed = null) else it
+                    }
                 }
             } catch (error: Exception) {
                 Log.w("NoteEditor", "Could not open note", error)
