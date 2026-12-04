@@ -22,12 +22,13 @@ function batch(number, id, note, extra = {}) {
   return { number, sequence: number, noteId: id, offset: 0, part: note === null ? null : JSON.stringify(note), final: true, ...extra };
 }
 
-function api(worker, path, key, body, reviewProof) {
+function api(worker, path, key, body, reviewProof, conflictReceipts = false) {
   return fetch(worker.origin + path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: {
       ...(key ? { Authorization: `Bearer ${key}` } : {}),
       ...(reviewProof ? { 'X-Replacement-Review-Proof': reviewProof } : {}),
+      ...(conflictReceipts ? { 'X-Migration-Conflict-Receipts': '1' } : {}),
       'Content-Type': 'application/json',
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -43,7 +44,7 @@ async function reply(response, status = 200) {
 async function activate(worker) {
   const session = randomUUID();
   const path = `/v1/staging-fixture/${session}`;
-  const old = (route, body) => api(worker, path + route, worker.stageKey, body);
+  const old = (route, body, conflictReceipts) => api(worker, path + route, worker.stageKey, body, undefined, conflictReceipts);
   const note = fixtureNote('fixture-river', 'Walked 25 minutes along the river. 🌱');
   const seed = batch(1, note.id, note);
   await reply(await old('/batches', seed));
@@ -190,11 +191,17 @@ test('enrolled writes preserve replay, protect competing revisions and leave the
   assert.deepEqual(await reply(await old('/live-batches', beforeStale)), { acknowledged: 2 });
   const stale = batch(3, note.id, fixtureNote(note.id, 'Walked 10 minutes along the river.'));
   for (let attempt = 0; attempt < 2; attempt++) {
-    assert.deepEqual(await reply(await old('/live-batches', stale), 409), { error: 'live_conflict' });
+    assert.deepEqual(await reply(await old('/live-batches', stale, true)), { acknowledged: 3, conflictRevision: 2 });
   }
+  assert.deepEqual(await reply(await old('/live-batches', stale), 409), { error: 'live_conflict' });
   assert.deepEqual(await reply(await old('/live-batches', beforeStale)), { acknowledged: 2 });
+  const chain = fixtureNote('fixture-chain', 'Oiled the bike chain.');
+  assert.deepEqual(await reply(await old('/live-batches', batch(4, chain.id, chain), true)), { acknowledged: 4 });
   const oldWrite = await reply(await first(`/changes?after=${after.cursor}`));
-  assert.deepEqual(oldWrite.changes, [{ noteId: bike.id, revision: 1, migration: bike, text: bike.text }]);
+  assert.deepEqual(oldWrite.changes, [
+    { noteId: bike.id, revision: 1, migration: bike, text: bike.text },
+    { noteId: chain.id, revision: 1, migration: chain, text: chain.text },
+  ]);
 
   const replacementWrite = fixtureNote('fixture-pump', 'Adjusted the rear brake.');
   const payload = JSON.stringify(replacementWrite);
@@ -215,8 +222,9 @@ test('enrolled writes preserve replay, protect competing revisions and leave the
   ]);
 
   assert.equal((await reply(await old('/rollback', {}))).state, 'rolled_back');
-  assert.deepEqual(await reply(await old('/reconcile', { number: stale.number, digest: digest(JSON.stringify(stale)) })),
-    { committed: false });
+  const receipt = { number: stale.number, digest: digest(JSON.stringify(stale)) };
+  assert.deepEqual(await reply(await old('/reconcile', receipt, true)), { acknowledged: 3, conflictRevision: 2 });
+  assert.deepEqual(await reply(await old('/reconcile', receipt)), { committed: false });
 });
 
 test('requires an active journal and rejects canceled, expired, wrong-installation and replayed approvals', { timeout: 60000 }, async (t) => {

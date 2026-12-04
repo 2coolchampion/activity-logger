@@ -13,6 +13,7 @@ const maxPartLength = 16 * 1024;
 const maxBodyBytes = 128 * 1024;
 // Android VoiceHistory applies the same current text limit. Full formatting/history stay fragmented.
 const maxNoteTextBytes = 512 * 1024;
+const conflictReceiptsHeader = 'X-Migration-Conflict-Receipts';
 const encoder = new TextEncoder();
 const batchFields = z.strictObject({
   number: z.int().positive(),
@@ -162,6 +163,10 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
   if (encoder.encode(body).length > maxBodyBytes) return error('batch_size', 413);
   const batch = parseBatch(body, installation !== undefined);
   if (!batch) return error('invalid_batch', 400);
+  const receipt = {
+    conflicts: installation !== undefined || request.headers.get(conflictReceiptsHeader) === '1',
+    acceptedRevision: installation !== undefined && batch.final,
+  };
   const prior = await storedBatch(db, session, batch.number).first<BatchRow>();
   if (!installation) {
     const activation = await readActivation(db);
@@ -172,7 +177,7 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
   }
   if (prior) {
     if (installation && !await migrationJournalActive(db)) return enrollmentError('unauthorized', 401);
-    return acknowledge(prior, batch.number, body, installation ? batch.final : undefined);
+    return acknowledge(prior, batch.number, body, receipt);
   }
   const event = live ? await liveEvent(db, session, batch, Boolean(installation)) : null;
   if (live && !event) return error('unexpected_batch', 409);
@@ -207,7 +212,7 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
   }
   const results = await db.batch<BatchRow>([...statements, storedBatch(db, session, batch.number)]);
   if (installation && !await migrationJournalActive(db)) return enrollmentError('unauthorized', 401);
-  return acknowledge(results.at(-1)?.results[0], batch.number, body, installation ? batch.final : undefined);
+  return acknowledge(results.at(-1)?.results[0], batch.number, body, receipt);
 }
 
 function readFinish(db: D1Database, session: string) {
@@ -260,8 +265,9 @@ async function reconcile(db: D1Database, session: string, request: Request) {
   if (number > outcome.through) return reply({ committed: false });
   const row = await storedBatch(db, session, number).first<BatchRow>();
   if (!row || await digest(row.request_body) !== expected) return error('different_retry', 409);
-  if (row.accepted === 0 && row.deleted_revision === null) return reply({ committed: false });
-  return acknowledge(row, number, row.request_body);
+  const conflicts = request.headers.get(conflictReceiptsHeader) === '1';
+  if (!conflicts && row.accepted === 0 && row.deleted_revision === null) return reply({ committed: false });
+  return acknowledge(row, number, row.request_body, { conflicts });
 }
 
 function storedBatch(db: D1Database, session: string, number: number) {
@@ -272,14 +278,15 @@ function storedBatch(db: D1Database, session: string, number: number) {
     WHERE b.session_id = ?1 AND b.batch_number = ?2`).bind(session, number, journal);
 }
 
-function acknowledge(stored: BatchRow | undefined, acknowledged: number, body: string, replacementFinal?: boolean) {
+function acknowledge(stored: BatchRow | undefined, acknowledged: number, body: string,
+  { conflicts, acceptedRevision }: { conflicts: boolean; acceptedRevision?: boolean }) {
   if (!stored) return error('unexpected_batch', 409);
   if (stored.request_body !== body) return error('different_retry', 409);
   if (stored.deleted_revision !== null) return reply({ acknowledged, deletedRevision: stored.deleted_revision });
   if (stored.accepted === 0) {
-    return replacementFinal ? reply({ acknowledged, conflictRevision: stored.result_revision }) : error('live_conflict', 409);
+    return conflicts ? reply({ acknowledged, conflictRevision: stored.result_revision }) : error('live_conflict', 409);
   }
-  if (replacementFinal) {
+  if (acceptedRevision) {
     if (!stored.accepted) return error('unexpected_batch', 409);
     return reply({ acknowledged, acceptedRevision: stored.result_revision });
   }
@@ -485,8 +492,8 @@ async function activate(env: Env, session: string, request: Request) {
 
 function acceptedWrites(events: string, source: 'activation' | 'old-phone' | 'replacement' = 'activation') {
   // The old staging client does not read a newer revision or send a base. Its
-  // last accepted revision is the only one it could have edited. Retain a
-  // stale request in its stream and leave its local save queued on conflict.
+  // last accepted revision is the only one it could have edited. Record the
+  // conflict so retries can resolve the batch without publishing stale text.
   const expected = source === 'old-phone' ? `(SELECT max(o.result_revision) FROM operations o
     WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.client = 'migration' AND o.accepted = 1)`
     : source === 'replacement' ? 'i.requested_base' : 'NULL';

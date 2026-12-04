@@ -77,6 +77,9 @@ five minutes. The resulting installation credential authorizes the snapshot,
 change feed, and ordered writes. The snapshot digest covers the exact payload
 and its feed checkpoint. The old phone stays enrolled until an explicit access
 change. Rolling the fixture back closes both pending and enrolled access.
+Staging clients that send `X-Migration-Conflict-Receipts: 1` receive a
+`conflictRevision` receipt for a stale live batch. They can preserve the
+conflicting text locally and continue sending later batches.
 
 From `agent-access/`, run `node --test test/replacement-enrollment.test.mjs`.
 The tests activate synthetic text in disposable D1, exercise browser sign-in,
