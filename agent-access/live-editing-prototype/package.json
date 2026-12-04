@@ -1,0 +1,21 @@
+{
+  "name": "activity-logger-live-editing-prototype",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "esbuild client.js --bundle --format=esm --outfile=public/client.js",
+    "demo": "npm run build && wrangler dev --local --ip 127.0.0.1",
+    "exercise": "npm run build && node exercise.mjs"
+  },
+  "dependencies": {
+    "yjs": "13.6.33"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.2",
+    "wrangler": "4.169.1"
+  }
+}

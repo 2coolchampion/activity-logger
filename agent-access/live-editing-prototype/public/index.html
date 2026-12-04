@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Two-client journal experiment</title>
+<style>
+:root { color-scheme: light; font-family: system-ui, sans-serif; color: #223b38; background: #eaf3ee; }
+main { max-width: 46rem; margin: 3rem auto; padding: 1.5rem; border: 1px solid #b2c7bf; background: #fbfdfa; }
+textarea, pre { width: 100%; box-sizing: border-box; padding: .8rem; border: 1px solid #b2c7bf; font: inherit; }
+textarea { min-height: 7rem; }
+button { margin: .25rem .4rem .25rem 0; padding: .4rem .6rem; color: #123b32; }
+pre { overflow: auto; font-size: .83rem; white-space: pre-wrap; }
+</style>
+<main>
+<h1>Two-client journal experiment</h1>
+<p>Compare saved revisions or a shared editable note. Save in both clients before sending to see what happens to overlapping edits.</p>
+<p id="identity"></p>
+<label for="text">Note text</label>
+<textarea id="text"></textarea>
+<section>
+<button id="save">Save on this client</button><button id="send">Send saved edit</button><button id="delete">Queue deletion</button>
+<button id="offline">Go offline</button><button id="online">Go online</button><button id="pull">Catch up</button>
+</section>
+<pre id="status" aria-live="polite"></pre>
+</main>
+<script type="module" src="/client.js"></script>
