@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { fixtureJournal as journal, fixturePath as prefix, migrationNoteId } from './fixture-journal';
+import { readMigrationPayload, type MigrationPayloadRef } from './migration-payload';
 
 interface FixtureEnv {
   SYNC: D1Database;
@@ -9,7 +10,7 @@ interface FixtureEnv {
   MIGRATION_ACTIVATION_FIXTURE?: true;
 }
 
-interface OutcomeRow {
+interface OutcomeRow extends MigrationPayloadRef {
   note_id: string;
   request_note_id: string | null;
   result_revision: number | null;
@@ -21,17 +22,15 @@ interface OutcomeRow {
   incoming_text: string;
   accepted: number;
   fixture_occurred_at_ms: number | null;
-  migration_payload?: string | null;
 }
 
 const keyPattern = /^[a-f0-9]{64}$/;
 const uuid = z.uuid();
-interface FeedRow {
+interface FeedRow extends MigrationPayloadRef {
   note_id: string;
   revision: number;
   text: string | null;
   cursor: string;
-  migration_payload?: string | null;
 }
 
 const operationIdentity = { journalId: z.literal(journal), operationId: uuid, noteId: uuid };
@@ -78,7 +77,7 @@ export default {
         const id = path.slice(7);
         if (migration ? migrationNoteId.test(id) : uuid.safeParse(id).success) {
           const row = await env.SYNC.prepare(current).bind(journal, migration ? id : id.toLowerCase()).first<OutcomeRow>();
-          if (row) return json(note(row));
+          if (row) return json({ ...note(row), ...(migration ? await readMigrationPayload(env.SYNC, row) : {}) });
         }
       }
     }
@@ -172,7 +171,7 @@ async function changes(url: URL, db: D1Database, migration: boolean) {
     )
     SELECT checkpoint.after_sequence, EXISTS (
       SELECT 1 FROM operations WHERE journal = ?1 AND cursor = ?2 AND accepted = 1
-    ) AS known_cursor, page.*${migration ? ', o.migration_payload' : ''}
+    ) AS known_cursor, page.*${migration ? ', o.operation_id, o.migration_first_batch, o.migration_last_batch' : ''}
     FROM checkpoint LEFT JOIN page ON true
     ${migration ? 'LEFT JOIN operations o ON o.sequence = page.sequence AND o.journal = page.journal' : ''}
     ORDER BY page.sequence`)
@@ -183,7 +182,11 @@ async function changes(url: URL, db: D1Database, migration: boolean) {
   }
   const items = results.filter((row) => row.cursor !== null);
   const page = items.slice(0, limit);
-  return json({ changes: page.map(change), cursor: page.at(-1)?.cursor ?? after, more: items.length > limit });
+  return json({
+    changes: await Promise.all(page.map((row) => migrationChange(db, row))),
+    cursor: page.at(-1)?.cursor ?? after,
+    more: items.length > limit,
+  });
 }
 
 async function snapshot(db: D1Database, migration: boolean) {
@@ -191,18 +194,19 @@ async function snapshot(db: D1Database, migration: boolean) {
   // describe the same journal state even if other clients write concurrently.
   const [active, retired, checkpoint] = await db.batch<FeedRow>([
     db.prepare(`WITH versions AS (
-      SELECT note_id, result_revision AS revision, result_text AS text, ${migration ? 'migration_payload,' : ''}
+      SELECT note_id, result_revision AS revision, result_text AS text,
+        ${migration ? 'operation_id, migration_first_batch, migration_last_batch,' : ''}
         row_number() OVER (PARTITION BY note_id ORDER BY result_revision DESC) AS position
       FROM operations AS o WHERE journal = ?1 AND accepted = 1 AND NOT EXISTS (
         SELECT 1 FROM retired_notes WHERE journal = o.journal AND note_id = o.note_id
       )
-    ) SELECT note_id, revision, text${migration ? ', migration_payload' : ''} FROM versions WHERE position = 1 ORDER BY note_id`).bind(journal),
+    ) SELECT * FROM versions WHERE position = 1 ORDER BY note_id`).bind(journal),
     db.prepare('SELECT note_id, revision FROM retired_notes WHERE journal = ? ORDER BY note_id').bind(journal),
     db.prepare(`SELECT coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?1 ORDER BY sequence DESC LIMIT 1),
       (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journal),
   ]);
   return json({
-    notes: active.results.map(change),
+    notes: await Promise.all(active.results.map((row) => migrationChange(db, row))),
     retired: retired.results.map((row) => tombstone(row.note_id, row.revision)),
     cursor: checkpoint.results[0].cursor,
   });
@@ -219,9 +223,9 @@ async function compact(db: D1Database) {
   return json({ compacted: true });
 }
 
-function change(row: FeedRow) {
+async function migrationChange(db: D1Database, row: FeedRow) {
   return row.text === null ? tombstone(row.note_id, row.revision)
-    : acceptedNote(row.note_id, row.revision, row.text, row.migration_payload);
+    : { noteId: row.note_id, revision: row.revision, text: row.text, ...await readMigrationPayload(db, row) };
 }
 
 function tombstone(noteId: string, revision: number) {
@@ -230,12 +234,8 @@ function tombstone(noteId: string, revision: number) {
 
 function note(row: OutcomeRow) {
   return row.result_revision !== null
-    ? acceptedNote(row.note_id, row.result_revision, row.result_text, row.migration_payload)
+    ? { noteId: row.note_id, revision: row.result_revision, text: row.result_text }
     : null;
-}
-
-function acceptedNote(noteId: string, revision: number, text: string | null, payload?: string | null) {
-  return { noteId, revision, text, ...(payload ? { migration: JSON.parse(payload) } : {}) };
 }
 
 function json(value: unknown, status = 200) {

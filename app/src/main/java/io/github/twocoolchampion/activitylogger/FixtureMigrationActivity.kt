@@ -17,7 +17,9 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -61,6 +63,8 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         else -> "Restore fixture journal"
     }
     private val ready = MutableStateFlow(false)
+    private var retry: Job? = null
+    private var retryDelayMillis = 3_000L
     private var prepared = false
     private var closed = false
 
@@ -206,6 +210,8 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
 
     private fun runUpload(fallback: String, action: suspend () -> Unit) {
         if (uploading) return
+        retry?.cancel()
+        retry = null
         uploading = true
         uploadFailure = null
         viewModelScope.launch {
@@ -216,12 +222,25 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             } catch (failure: Exception) {
                 uploadFailure = failure.message ?: fallback
             } finally {
-                uploading = false
-                refreshUploadStatus()
+                try {
+                    uploadStatus = withContext(Dispatchers.IO) { checkNotNull(history.migrationStage).status() }
+                } finally {
+                    uploading = false
+                }
             }
-            // A save can arrive as the last network request finishes. Recheck the
-            // durable outbox after releasing the operation slot.
-            if (uploadFailure == null) resumeSync()
+            // A save can arrive as the last request finishes. Recheck the outbox and
+            // retry an interrupted confirmed activation or live write while this journal is open.
+            if (uploadFailure == null) {
+                retryDelayMillis = 3_000L
+                resumeSync()
+            } else if (uploadStatus?.activation != null) {
+                retry = viewModelScope.launch {
+                    delay(retryDelayMillis)
+                    retryDelayMillis = (retryDelayMillis * 2).coerceAtMost(30_000L)
+                    retry = null
+                    resumeSync()
+                }
+            }
         }
     }
 

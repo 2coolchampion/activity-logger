@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import access from './index';
 import { fixtureJournal as journal, migrationNoteId } from './fixture-journal';
-import { legacyState } from './legacy-copy-cutover';
+import { readMigrationParts } from './migration-payload';
 
 type Env = Parameters<typeof access.fetch>[1] & { STAGE: D1Database; MIGRATION_STAGE_KEY?: string };
 const prefix = '/v1/staging-fixture';
@@ -9,6 +9,8 @@ const protocol = 'staged-text-v1';
 const keyPattern = /^[a-f0-9]{64}$/;
 const maxPartLength = 16 * 1024;
 const maxBodyBytes = 128 * 1024;
+// Android VoiceHistory applies the same current text limit. Full formatting/history stay fragmented.
+const maxNoteTextBytes = 512 * 1024;
 const encoder = new TextEncoder();
 const batchSchema = z.strictObject({
   number: z.int().positive(),
@@ -46,6 +48,16 @@ type Batch = z.infer<typeof batchSchema>;
 type Checkpoint = z.infer<typeof checkpointSchema>;
 type Activation = Checkpoint & { session_id: string; cursor: string; active: number };
 type StageState = { tail: number; generation: number };
+type StageNote = {
+  id: string;
+  sequence: number;
+  first: number;
+  last: number;
+  text: string | null;
+  created: number | null;
+  edited: number | null;
+  zone: string | null;
+};
 type BatchRow = { batch_number: number; request_body: string; deleted_revision?: number | null };
 
 export default {
@@ -57,6 +69,7 @@ export default {
     const key = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
     const expectedKey = env.MIGRATION_STAGE_KEY ?? '';
     if (origin !== env.PUBLIC_ORIGIN || !key || !keyPattern.test(expectedKey) ||
+      [env.OWNER_ACCESS_CODE, env.FIXTURE_KEY_A, env.FIXTURE_KEY_B].includes(expectedKey) ||
       !crypto.subtle.timingSafeEqual(encoder.encode(key), encoder.encode(expectedKey))) {
       return error('unauthorized', 401);
     }
@@ -94,22 +107,27 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
     return error('stage_closed', 409);
   }
   if (prior) return acknowledge(prior, batch.number, body);
-  if (live && !(await validLiveBatch(db, session, batch))) return error('unexpected_batch', 409);
+  const event = live ? await liveEvent(db, session, batch) : null;
+  if (live && !event) return error('unexpected_batch', 409);
 
   // The chosen route is enforced inside the commit. A stage request racing confirmation
   // cannot append to the sealed prefix or enter the accepted journal.
-  const gate = live ? 'EXISTS (SELECT 1 FROM migration_fixture_activation WHERE session_id = ?1 AND active = 1)'
+  const gate = live
+    ? 'EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?4 AND session_id = ?1 AND active = 1)'
     : 'NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?4)';
   const statements = [db.prepare(`INSERT INTO staged_text_batches (session_id, batch_number, request_body)
       SELECT ?1, ?2, ?3 WHERE ?2 = coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0) + 1
-        AND (${gate}) AND ?4 = '${journal}'
+        AND (${gate})
+        AND NOT EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?1 AND batch_number = ?2)
       ON CONFLICT (session_id, batch_number) DO NOTHING`).bind(session, batch.number, body, journal)];
-  if (live && batch.final) {
+  if (event?.note) {
+    const note = event.note;
     statements.push(db.prepare(acceptedWrites(`
-      SELECT e.* FROM migration_fixture_events e
-      JOIN staged_text_batches b ON b.session_id = e.session_id AND b.batch_number = e.through_batch
-      WHERE e.session_id = ?2 AND e.through_batch = ?3 AND b.request_body = ?4 AND e.complete = 1`))
-      .bind(journal, session, batch.number, body));
+      SELECT ?2 AS session_id, CAST(?3 AS INTEGER) AS event_number, ?4 AS note_id, ?5 AS first_batch,
+        ?6 AS last_batch, ?7 AS text, ?8 AS created_at_ms, ?9 AS edited_at_ms, ?10 AS capture_zone
+      WHERE EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?2 AND batch_number = ?6 AND request_body = ?11)
+      AND NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1 AND operation_id = ?2 || ':' || CAST(?3 AS INTEGER))`))
+      .bind(journal, session, note.sequence, note.id, note.first, note.last, note.text, note.created, note.edited, note.zone, body));
   }
   const results = await db.batch<BatchRow>([...statements, storedBatch(db, session, batch.number)]);
   return acknowledge(results.at(-1)?.results[0], batch.number, body);
@@ -129,22 +147,31 @@ function acknowledge(stored: BatchRow | undefined, number: number, body: string)
   return reply({ acknowledged: number, ...(stored.deleted_revision == null ? {} : { deletedRevision: stored.deleted_revision }) });
 }
 
-async function validLiveBatch(db: D1Database, session: string, batch: Batch) {
+async function liveEvent(db: D1Database, session: string, batch: Batch): Promise<{ note?: StageNote } | null> {
   const prior = await storedBatch(db, session, batch.number - 1).first<BatchRow>();
   const previous = prior && parseBatch(prior.request_body);
-  if (!previous && batch.number !== 1) return false;
+  if (!previous && batch.number !== 1) return null;
   const continued = previous && !previous.final;
-  if (batch.sequence !== (previous?.sequence ?? 0) + (continued ? 0 : 1)) return false;
+  if (batch.sequence !== (previous?.sequence ?? 0) + (continued ? 0 : 1)) return null;
   if (continued) {
-    if (batch.noteId !== previous.noteId || batch.offset !== previous.offset + previous.part!.length) return false;
-  } else if (batch.offset !== 0) return false;
-  if (!batch.final || batch.part === null) return true;
-  if (!continued) return validNote(batch.part, batch.noteId);
+    if (batch.noteId !== previous.noteId || batch.offset !== previous.offset + previous.part!.length) return null;
+  } else if (batch.offset !== 0) return null;
+  if (!batch.final) return {};
 
-  const prefix = await db.prepare(`SELECT group_concat(json_extract(request_body, '$.part'), '' ORDER BY batch_number) AS payload
-    FROM staged_text_batches WHERE session_id = ? AND json_extract(request_body, '$.sequence') = ? AND batch_number < ?`)
-    .bind(session, batch.sequence, batch.number).first<{ payload: string | null }>();
-  return prefix?.payload != null && validNote(prefix.payload + batch.part, batch.noteId);
+  let first = batch.number;
+  let payload = batch.part;
+  if (continued) {
+    const beginning = await db.prepare(`SELECT min(batch_number) AS first FROM staged_text_batches
+      WHERE session_id = ? AND json_extract(request_body, '$.sequence') = ? AND batch_number < ?`)
+      .bind(session, batch.sequence, batch.number).first<{ first: number }>();
+    if (!beginning || payload === null) return null;
+    first = beginning.first;
+    const parts = await readMigrationParts(db, session, first, batch.number - 1);
+    parts.push(payload);
+    payload = parts.join('');
+  }
+  const note = summarize(payload, batch.noteId, batch.sequence, first, batch.number);
+  return note ? { note } : null;
 }
 
 async function readStage(db: D1Database, session: string, through: number, activation = false) {
@@ -153,9 +180,10 @@ async function readStage(db: D1Database, session: string, through: number, activ
     coalesce((SELECT generation FROM staged_text_versions WHERE session_id = ?1), 0) AS generation`)
     .bind(session).first<StageState>();
   if (!state || state.tail < through || (activation && state.tail !== through)) return null;
-  const latest = new Map<string, string | null>();
+  const latest = new Map<string, { payload: string | null; note?: StageNote }>();
   const parts: string[] = [];
   let currentId: string | undefined;
+  let first = 0;
   let offset = 0;
   let sequence = 0;
   let number = 0;
@@ -168,6 +196,7 @@ async function readStage(db: D1Database, session: string, through: number, activ
       const batch = parseBatch(row.request_body);
       if (!batch || row.batch_number !== ++number || batch.number !== number || batch.sequence !== sequence + 1 ||
           batch.offset !== offset || (currentId !== undefined && currentId !== batch.noteId)) return null;
+      if (offset === 0) first = number;
       if (batch.part !== null) parts.push(batch.part);
       if (!batch.final) {
         currentId = batch.noteId;
@@ -175,8 +204,9 @@ async function readStage(db: D1Database, session: string, through: number, activ
         continue;
       }
       const payload = batch.part === null ? null : parts.join('');
-      if (payload !== null && !validNote(payload, batch.noteId, activation)) return null;
-      latest.set(batch.noteId, payload);
+      const note = activation ? summarize(payload, batch.noteId, batch.sequence, first, number) : undefined;
+      if (activation ? !note : payload !== null && parseJson(payload)?.id !== batch.noteId) return null;
+      latest.set(batch.noteId, { payload, note: note ?? undefined });
       parts.length = 0;
       currentId = undefined;
       offset = 0;
@@ -185,20 +215,24 @@ async function readStage(db: D1Database, session: string, through: number, activ
   }
   if (currentId !== undefined) return null;
   const lines = await Promise.all([...latest.keys()].sort().map(async (id) => {
-    const note = latest.get(id)!;
-    return note === null ? `deleted ${id}\n` : `note ${id} ${await digest(note)}\n`;
+    const { payload } = latest.get(id)!;
+    return payload === null ? `deleted ${id}\n` : `note ${id} ${await digest(payload)}\n`;
   }));
   return {
     generation: state.generation,
+    notes: [...latest.values()].flatMap(({ note }) => note ? [note] : []),
     checkpoint: { through, sequence, manifest: await digest(`${protocol}\n${lines.join('')}`) },
   };
 }
 
-function validNote(payload: string, id: string, strict = true) {
-  const note = parseJson(payload);
-  if (!strict) return note?.id === id;
-  const parsed = noteSchema.safeParse(note);
-  return parsed.success && parsed.data.id === id;
+function summarize(payload: string | null, id: string, sequence: number, first: number, last: number): StageNote | null {
+  const event = { id, sequence, first, last };
+  if (payload === null) return { ...event, text: null, created: null, edited: null, zone: null };
+  const parsed = noteSchema.safeParse(parseJson(payload));
+  if (!parsed.success || parsed.data.id !== id || encoder.encode(parsed.data.text).length > maxNoteTextBytes) return null;
+  const note = parsed.data;
+  return { ...event, text: note.text, created: note.created_at_ms,
+    edited: note.legacy_saved_time ? null : note.updated_at_ms, zone: note.zone_id_at_capture };
 }
 
 function parseBatch(body: string) {
@@ -244,12 +278,23 @@ async function activate(env: Env, session: string, request: Request) {
 
     // Check the generation in the write transaction. Any staged insert, update or deletion since
     // we started reading invalidates the proof. A successful insert seals that exact prefix.
-    const emptyJournal = 'NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1) AND NOT EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1)';
-    await db.prepare(`INSERT INTO migration_fixture_activation (journal, session_id, through_batch, through_event, manifest, cursor)
-      SELECT ?1, ?2, ?3, ?4, ?5, ?6
-      WHERE coalesce((SELECT generation FROM staged_text_versions WHERE session_id = ?2), 0) = ?7 AND ${emptyJournal}
-      ON CONFLICT (journal) DO NOTHING`)
-      .bind(journal, session, expected.through, expected.sequence, expected.manifest, crypto.randomUUID(), stage.generation).run();
+    const emptyJournal = `NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1)
+      AND NOT EXISTS (SELECT 1 FROM fixture_feed_floor WHERE journal = ?1)
+      AND NOT EXISTS (SELECT 1 FROM retired_notes WHERE journal = ?1)
+      AND NOT EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1)`;
+    const cursor = crypto.randomUUID();
+    await db.batch([
+      db.prepare(`INSERT INTO migration_fixture_activation (journal, session_id, through_batch, through_event, manifest, cursor)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6
+        WHERE coalesce((SELECT generation FROM staged_text_versions WHERE session_id = ?2), 0) = ?7 AND ${emptyJournal}
+        ON CONFLICT (journal) DO NOTHING`)
+        .bind(journal, session, expected.through, expected.sequence, expected.manifest, cursor, stage.generation),
+      ...stage.notes.map((note) => db.prepare(`INSERT INTO migration_activation_notes
+        (session_id, note_id, event_number, first_batch, last_batch, text, created_at_ms, edited_at_ms, capture_zone)
+        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+        WHERE EXISTS (SELECT 1 FROM migration_fixture_activation WHERE session_id = ?1 AND cursor = ?10)`)
+        .bind(session, note.id, note.sequence, note.first, note.last, note.text, note.created, note.edited, note.zone, cursor)),
+    ]);
     intent = await readActivation(db);
     if (!intent) return error('checkpoint_changed', 409);
   }
@@ -260,16 +305,17 @@ async function activate(env: Env, session: string, request: Request) {
   // before or after this monotonic fence. Retrying completes the same activation, never another one.
   const [, closed] = await env.NOTES.batch<{ suspended: number }>([
     env.NOTES.prepare('UPDATE synced_fixture_legacy_state SET suspended = 1 WHERE id = 1 AND suspended = 0'),
-    legacyState(env.NOTES),
+    env.NOTES.prepare('SELECT suspended FROM synced_fixture_legacy_state WHERE id = 1'),
   ]);
   if (closed.results[0]?.suspended !== 1) return error('legacy_fence_unavailable', 503);
 
   await db.batch([
-    db.prepare(acceptedWrites(`SELECT * FROM (
-        SELECT e.*, row_number() OVER (PARTITION BY e.note_id ORDER BY e.event_number DESC) AS position
-        FROM migration_fixture_events e JOIN migration_fixture_activation a ON a.session_id = e.session_id
-        WHERE a.journal = ?1 AND a.active = 0 AND e.event_number <= a.through_event
-      ) WHERE position = 1`)).bind(journal),
+    db.prepare(acceptedWrites(`SELECT n.* FROM migration_activation_notes n
+      JOIN migration_fixture_activation a ON a.session_id = n.session_id
+      WHERE a.journal = ?1 AND a.active = 0`)).bind(journal),
+    db.prepare(`DELETE FROM migration_activation_notes WHERE session_id = (
+      SELECT session_id FROM migration_fixture_activation WHERE journal = ?
+    )`).bind(journal),
     db.prepare(`INSERT INTO fixture_feed_floor (journal, sequence, cursor)
       SELECT a.journal, coalesce((SELECT max(sequence) FROM operations WHERE journal = a.journal), 0), a.cursor
       FROM migration_fixture_activation a WHERE a.journal = ? AND a.active = 0`).bind(journal),
@@ -293,18 +339,17 @@ function acceptedWrites(events: string) {
     )
     INSERT INTO operations (journal, note_id, operation_id, client, base_revision, incoming_text,
       accepted, result_revision, result_text, cursor, operation_kind, created_at_ms, edited_at_ms,
-      capture_zone, migration_payload, deleted_revision)
+      capture_zone, migration_first_batch, migration_last_batch, deleted_revision)
     SELECT ?1, note_id, session_id || ':' || event_number, 'migration', previous,
-      coalesce(json_extract(payload, '$.text'), ''), retired IS NULL,
+      coalesce(text, ''), retired IS NULL,
       CASE WHEN retired IS NULL THEN coalesce(previous, 0) + 1 ELSE retired END,
-      CASE WHEN retired IS NULL THEN coalesce(json_extract(payload, '$.text'), '') END,
+      CASE WHEN retired IS NULL THEN coalesce(text, '') END,
       CASE WHEN retired IS NULL THEN
         printf('%s-%s-4%s-8%s-%s', lower(hex(randomblob(4))), lower(hex(randomblob(2))),
           substr(lower(hex(randomblob(2))), 1, 3), substr(lower(hex(randomblob(2))), 1, 3), lower(hex(randomblob(6)))) END,
-      CASE WHEN payload IS NULL THEN 'delete' ELSE 'save' END,
-      json_extract(payload, '$.created_at_ms'),
-      CASE WHEN json_extract(payload, '$.legacy_saved_time') = 0 THEN json_extract(payload, '$.updated_at_ms') END,
-      json_extract(payload, '$.zone_id_at_capture'), payload, retired
+      CASE WHEN text IS NULL THEN 'delete' ELSE 'save' END, created_at_ms, edited_at_ms, capture_zone,
+      CASE WHEN text IS NOT NULL THEN first_batch END,
+      CASE WHEN text IS NOT NULL THEN last_batch END, retired
     FROM versions WHERE true ORDER BY event_number
     ON CONFLICT (journal, operation_id) DO NOTHING`;
 }

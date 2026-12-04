@@ -44,7 +44,9 @@ tampering, a committed activation with a lost reply, and recovery after restarti
 Android. Android checks `GET /v1/staging-fixture/<session>/activation` before
 reporting sync active or sending later saves. This path uses the staging Bearer
 credential. A confirmed sealing request can resume after the separate legacy copy
-database has closed publication and agent reads.
+database has closed publication and agent reads. The sealed checkpoint stays private
+until that same intent finishes promotion. Once the owner has confirmed, Android
+checks again after interruption while the journal is open.
 
 The staging fixture uses `wrangler.staging-fixture.jsonc`. Apply fixture migrations
 to `STAGE` and the selected-copy migration plus
@@ -54,9 +56,12 @@ uses an empty accepted journal. The integrated fixture does not load the
 pre-activated query sample into that journal. A second client authenticated with
 `FIXTURE_KEY_B` can read `GET /v1/fixture/snapshot` after activation. It returns
 saved notes, retired IDs, and the matching opaque `cursor`. Each migrated saved
-note also includes its exact `migration` payload. Continue by sending that cursor
-to `GET /v1/fixture/changes?after=<cursor>` for subsequent accepted revisions.
-Use the staging fixture only with disposable data.
+note also includes its exact `migration` payload, reconstructed from immutable
+fragments so long history does not have to fit in a D1 row. Continue by sending
+that cursor to `GET /v1/fixture/changes?after=<cursor>` for subsequent accepted
+revisions. The staging key writes one ordered Android stream. The ordinary
+fixture keys read that accepted journal. Use the staging fixture only with
+disposable data.
 
 For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order. A remote automated run using these fixtures takes `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` from the shell. Use a disposable fixture deployment for that run.
 

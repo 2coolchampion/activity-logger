@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { stageHttpsRelay, startStagingWorker } from './staging-worker.mjs';
 
 const app = 'io.github.twocoolchampion.activitylogger';
@@ -183,13 +184,25 @@ test('Android resumes a private text stage and activates the verified journal ac
   assert.equal(following.migration.zone_id_at_capture, originalUnicode.zone_id_at_capture);
   assert.equal(following.migration.formatting, formatEdit.note.formatting);
 
-  relay.interruptLive(undefined);
-  await phase('stage-activation-drain');
-  assert.ok(relay.liveRequests.slice(1).length && relay.liveRequests.every(({ body }) => body === relay.liveRequests[0].body));
+  // Keep the relay broken when this process starts, then restore it while the same journal is open.
+  const interrupted = relay.liveRequests.length;
+  await Promise.all([
+    phase('stage-activation-drain'),
+    (async () => {
+      try {
+        for (let attempt = 0; relay.liveRequests.length === interrupted && attempt < 160; attempt++) await delay(100);
+        assert.ok(relay.liveRequests.length > interrupted, 'The same open process must first encounter the interrupted network');
+      } finally {
+        relay.interruptLive(undefined);
+      }
+    })(),
+  ]);
+  assert.ok(relay.liveRequests.length > interrupted + 1 &&
+    relay.liveRequests.every(({ body }) => body === relay.liveRequests[0].body));
   assert.deepEqual(await (await ordinary(`/changes?after=${accepted.cursor}`)).json(), applied);
   assert.deepEqual(await (await ordinary(`/changes?after=${applied.cursor}`)).json(),
     { cursor: applied.cursor, changes: [], more: false });
-  t.diagnostic('Android reconciled by status before syncing. The second fixture client saw one later accepted revision after the activation cursor despite the lost save reply and restart.');
+  t.diagnostic('Android reconciled by status before syncing and drained after reconnect while the journal remained open. The second fixture client saw one later accepted revision after the activation cursor despite the lost save reply and restart.');
 });
 
 function stagedEvents(rows) {

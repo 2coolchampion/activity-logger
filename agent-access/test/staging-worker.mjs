@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer as createHttpsServer } from 'node:https';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function startStagingWorker(t, { activation = false } = {}) {
+export async function startStagingWorker(t, { activation = false, previousStage } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-stage-'));
   const config = ['--config', 'wrangler.staging-fixture.jsonc', '--local', '--persist-to', dir];
   const ownerCode = randomBytes(32).toString('hex');
@@ -31,6 +31,22 @@ export async function startStagingWorker(t, { activation = false } = {}) {
     }
     await rm(dir, { recursive: true, force: true });
   });
+  if (previousStage) {
+    // Use the exact #31 D1 migration filename so Wrangler creates its original ledger and table.
+    const previousConfig = join(dir, 'wrangler.staging-v1.json');
+    await writeFile(previousConfig, JSON.stringify({
+      name: 'activity-logger-staging-fixture',
+      main: resolve('src/staging-fixture.ts'),
+      compatibility_date: '2026-11-30',
+      d1_databases: [{ binding: 'STAGE', database_name: 'activity-logger-stage-fixture',
+        migrations_dir: resolve('test/fixtures/staging-v1') }],
+    }));
+    const previous = ['--config', previousConfig, '--local', '--persist-to', dir];
+    execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'STAGE', ...previous], { stdio: 'pipe' });
+    execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'STAGE', '--command', previousStage, ...previous], {
+      stdio: 'pipe',
+    });
+  }
   for (const binding of ['STAGE', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy-setup.sql');
   if (!activation) wrangle('d1', 'execute', 'STAGE', '--file', 'fixtures/synced-query.sql');

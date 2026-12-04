@@ -98,6 +98,14 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
       ON CONFLICT (session_id,batch_number) DO UPDATE SET request_body = excluded.request_body`);
   }
 
+  sql('NOTES', 'DELETE FROM synced_fixture_legacy_state WHERE id = 1');
+  const noFence = await stage('activation', checkpoint);
+  assert.equal(noFence.status, 503);
+  assert.deepEqual(await noFence.json(), { error: 'legacy_fence_unavailable' });
+  assert.deepEqual(await (await stage('activation')).json(), { ...checkpoint, state: 'prepared', cursor: null });
+  await privateState();
+  sql('NOTES', 'INSERT INTO synced_fixture_legacy_state (id, suspended) VALUES (1, 0)');
+
   // Force a failure in the promotion transaction after NOTES has closed its selected-copy paths.
   sql('STAGE', `CREATE TRIGGER test_interrupt_promotion BEFORE INSERT ON fixture_feed_floor
     BEGIN SELECT RAISE(ABORT, 'fixture promotion interrupted'); END`);
@@ -169,9 +177,9 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
   await send('live-batches', stale, { deletedRevision: 3 });
   await send('live-batches', stale, { deletedRevision: 3 });
   assert.equal((await fixed(`/notes/${note.id}`)).status, 404);
-  assert.deepEqual(sql('STAGE', `SELECT accepted, deleted_revision, migration_payload FROM operations
+  assert.deepEqual(sql('STAGE', `SELECT accepted, deleted_revision, migration_first_batch, migration_last_batch FROM operations
     WHERE note_id = '${note.id}' AND accepted = 0`),
-  [{ accepted: 0, deleted_revision: 3, migration_payload: payload }]);
+  [{ accepted: 0, deleted_revision: 3, migration_first_batch: 8, migration_last_batch: 8 }]);
   const previous = onlyText(await synced.call('list_synced_notes', { execution_id: pending.execution_id }));
   assert.equal(previous.notes.some(({ preview }) => preview === note.text), false);
   await send('live-batches', batch(9, 8, cleared.id, JSON.stringify(cleared)));
@@ -180,4 +188,77 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
     { noteId: note.id, revision: 3, deleted: true },
     { noteId: cleared.id, revision: 2, text: '', migration: cleared },
   ]);
+});
+
+test('upgrading a partly uploaded v1 stage preserves and activates history larger than a D1 row', { timeout: 180000 }, async (t) => {
+  const session = randomUUID();
+  const id = 'fixture-long-history';
+  const revisions = ['A', 'B', 'C', 'D'].map((letter) => letter.repeat(448 * 1024));
+  const history = revisions.map((text, index) => ({
+    sequence: index + 1, group_id: index + 1, at_ms: date + 10_000 * index,
+    kind: index === 0 ? 'insert' : 'replace', offset_utf16: 0,
+    removed: revisions[index - 1] ?? '', inserted: text, gap_ms: 3000,
+  }));
+  function note(index) {
+    return {
+      id, text: revisions[index], formatting: '[]', created_at_ms: date, updated_at_ms: history[index].at_ms,
+      legacy_saved_time: false, zone_id_at_capture: 'Europe/Zagreb', history: history.slice(0, index + 1),
+    };
+  }
+  function parts(payload, sequence, after) {
+    const batches = [];
+    for (let offset = 0; offset < payload.length; offset += 16 * 1024) {
+      const part = payload.slice(offset, offset + 16 * 1024);
+      batches.push({ number: after + batches.length + 1, sequence, noteId: id, offset, part, final: offset + part.length === payload.length });
+    }
+    return batches;
+  }
+  const starting = JSON.stringify(note(2));
+  const updated = JSON.stringify(note(3));
+  assert.ok(Buffer.byteLength(starting) > 2 * 1024 * 1024 && Buffer.byteLength(updated) > Buffer.byteLength(starting));
+  const stage = parts(starting, 1, 0);
+  const old = JSON.stringify(stage[0]);
+  const worker = await startStagingWorker(t, { activation: true, previousStage:
+    `INSERT INTO staged_text_batches VALUES ('${session}', 1, ${sqlString(old)})`,
+  });
+  const sql = (command) => JSON.parse(worker.wrangle('d1', 'execute', 'STAGE', '--json', '--command', command))
+    .flatMap((step) => step.results);
+  assert.deepEqual(sql("SELECT name FROM d1_migrations WHERE name IN ('0001_staged_text_batches.sql', '0005_verified_activation.sql') ORDER BY id"),
+    [{ name: '0001_staged_text_batches.sql' }, { name: '0005_verified_activation.sql' }]);
+  assert.deepEqual(sql('SELECT request_body FROM staged_text_batches'), [{ request_body: old }]);
+  const address = worker.origin + '/v1/staging-fixture/' + session;
+  const withKey = (key) => ({ Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' });
+  const write = (route, payload) => fetch(address + route, {
+    method: 'POST', headers: withKey(worker.stageKey), body: JSON.stringify(payload),
+  });
+  async function send(route, batches) {
+    for (const batch of batches) {
+      const response = await write(route, batch);
+      if (!response.ok) assert.fail(`Batch ${batch.number} returned HTTP ${response.status} ${await response.text()}`);
+      assert.deepEqual(await response.json(), { acknowledged: batch.number });
+    }
+  }
+  const incomplete = await fetch(address + '/checkpoint?through=1', { headers: withKey(worker.stageKey) });
+  assert.equal(incomplete.status, 409);
+  await send('/batches', stage); // Replays v1's existing first batch, then resumes from it.
+  const checkpoint = {
+    through: stage.length, sequence: 1, manifest: digest(`staged-text-v1\nnote ${id} ${digest(starting)}\n`),
+  };
+  assert.deepEqual(await (await fetch(address + `/checkpoint?through=${stage.length}`,
+    { headers: withKey(worker.stageKey) })).json(), checkpoint);
+  const activated = await write('/activation', checkpoint);
+  assert.equal(activated.status, 200);
+  const active = await activated.json();
+  assert.equal(active.state, 'active');
+  const read = (path) => fetch(worker.origin + '/v1/fixture' + path, { headers: withKey(worker.otherKey) });
+  const snapshot = await (await read('/snapshot')).json();
+  assert.equal(snapshot.cursor, active.cursor);
+  assert.deepEqual(snapshot.notes, [{ noteId: id, text: revisions[2], revision: 1, migration: note(2) }]);
+  const live = parts(updated, 2, stage.length);
+  await send('/live-batches', live);
+  await send('/live-batches', [live.at(-1)]);
+  const changes = await (await read(`/changes?after=${active.cursor}`)).json();
+  assert.deepEqual(changes.changes, [{ noteId: id, text: revisions[3], revision: 2, migration: note(3) }]);
+  assert.deepEqual(await (await read(`/notes/${id}`)).json(), changes.changes[0]);
+  assert.deepEqual(sql(`SELECT revision FROM fixture_feed WHERE journal = 'synthetic-walk'`), [{ revision: 2 }]);
 });
