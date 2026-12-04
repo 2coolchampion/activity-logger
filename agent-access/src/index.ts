@@ -14,12 +14,18 @@ const requiredTables = [
 export default createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC_JOURNAL: journal, RELEASE_SYNC: db }) => {
   if (RELEASE_SYNC_READS !== 'true' || !db || !journal || !/^[A-Za-z0-9_-]{1,128}$/.test(journal)) return;
   try {
-    // Missing migrations or an unavailable binding must leave the selected-copy service usable.
-    const tables = await db.prepare(`SELECT count(*) AS present FROM sqlite_schema
-      WHERE type = 'table' AND name IN (SELECT value FROM json_each(?))`)
-      .bind(JSON.stringify(requiredTables)).first<{ present: number }>();
-    if (tables?.present === requiredTables.length) return { db, journal, mode: 'release' };
+    // A migrated database still needs the configured journal's manifest. Its active
+    // state is checked again by the approval and read queries.
+    const provisioned = await db.prepare(`SELECT 1 AS ready FROM synced_fixture_journals
+      WHERE journal = ?1 AND active IN (0, 1)
+        AND (SELECT count(*) FROM sqlite_schema
+          WHERE type = 'table' AND name IN (SELECT value FROM json_each(?2))) = ?3
+        AND (SELECT count(*) FROM pragma_table_info('synced_query_requests')
+          WHERE name IN ('grant_id', 'credential_expires_at_ms')) = 2`)
+      .bind(journal, JSON.stringify(requiredTables), requiredTables.length).first<{ ready: number }>();
+    if (provisioned?.ready === 1) return { db, journal, mode: 'release' };
   } catch {
+    // Preserve legacy sharing if the journal binding or its schema is unavailable.
     return;
   }
 });

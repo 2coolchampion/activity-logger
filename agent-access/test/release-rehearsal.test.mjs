@@ -35,12 +35,25 @@ test('local release routing preserves existing copies and authorizes only the co
   await assertLegacyNotes(legacy);
 
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
+  await worker.start();
+  await assertLegacyDiscovery(worker);
+  await assertLegacyNotes(legacy);
+
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', 'fixtures/release-rehearsal.sql');
-  for (const vars of [{ RELEASE_SYNC_READS: 'false' }, { RELEASE_SYNC_JOURNAL: ' ' }]) {
+  for (const vars of [
+    { RELEASE_SYNC_READS: 'false' }, { RELEASE_SYNC_JOURNAL: ' ' }, { RELEASE_SYNC_JOURNAL: 'unprovisioned-journal' },
+  ]) {
     await worker.start(vars);
     await assertLegacyDiscovery(worker);
     await assertLegacyNotes(legacy);
   }
+  worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
+    'ALTER TABLE synced_query_requests DROP COLUMN credential_expires_at_ms');
+  await worker.start();
+  await assertLegacyDiscovery(worker);
+  await assertLegacyNotes(legacy);
+  worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
+    'ALTER TABLE synced_query_requests ADD COLUMN credential_expires_at_ms INTEGER');
 
   await worker.start({ SYNCED_QUERY_FIXTURE: 'true' });
   const discovery = await scopes(worker);
@@ -74,6 +87,11 @@ test('local release routing preserves existing copies and authorizes only the co
   assert.equal(next.next_cursor, null);
   const details = onlyText(await agent.call('get_synced_notes', { ...execution, refs: [page.notes[0].ref] }));
   assert.deepEqual(details.notes.map(({ text }) => text), ['Saved the release rehearsal bike ride.']);
+  const oldRequest = onlyText(await agent.call('request_synced_notes', query));
+  const oldReview = await submitApproval(oldRequest.approval_url, { decision: 'review', code: worker.ownerCode });
+  assert.equal(oldReview.status, 200);
+  const oldProof = (await oldReview.text()).match(/name="proof" value="([a-f0-9]+)"/)?.[1];
+  assert.ok(oldProof);
 
   await worker.start({ RELEASE_SYNC_JOURNAL: 'release-rehearsal-staged' });
   const stagedAgent = await authorize(t, worker, registration, syncedScope);
@@ -89,6 +107,8 @@ test('local release routing preserves existing copies and authorizes only the co
 
   await worker.start({ RELEASE_SYNC_JOURNAL: 'another-rehearsal-journal' });
   await assert.rejects(agent.call('list_synced_notes', execution), { name: 'InsufficientScopeError' });
+  assert.equal((await submitApproval(oldRequest.approval_url, { decision: 'review', code: worker.ownerCode })).status, 409);
+  assert.equal((await submitApproval(oldRequest.approval_url, { decision: 'approve', proof: oldProof })).status, 409);
   await assertLegacyNotes(legacy);
   const selectedCopy = {
     id: 'phone-rehearsal-copy', body: 'Selected copy remains separate.',

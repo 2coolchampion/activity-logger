@@ -159,12 +159,13 @@ through the existing routes.
 
 `wrangler.release-rehearsal.jsonc` explicitly enables synced reads for the
 synthetic journal. The default `wrangler.jsonc` keeps the legacy selected-copy
-service available. A missing flag, journal binding, journal identifier or
-schema leaves that legacy service available and synced reads disabled. The
+service available. A missing flag, journal binding, configured journal manifest
+or required schema leaves that legacy service available and synced reads disabled. The
 release entry point leaves the fixture sync and staging routes closed, including
 when fixture variables are set. The rehearsal seeds already-accepted synthetic
-revisions. First-phone enrollment, staging and activation from the regular
-Android journal are separate release work.
+revisions. The current Android activation flow still uses the existing staging
+fixture. First-phone enrollment, staging and activation from the regular Android
+journal are separate release work.
 
 ## Test approved synced-text reads
 
