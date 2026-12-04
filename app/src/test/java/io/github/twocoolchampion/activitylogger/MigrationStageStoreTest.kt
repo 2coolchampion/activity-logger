@@ -21,9 +21,13 @@ class MigrationStageStoreTest {
     @Test
     fun `a long Unicode history spans batches and preserves the pending body after reopen`() {
         val path = folder.newFile("staging.db")
-        val text = "🌱".repeat(16_490)
+        val text = "x" + "🌱".repeat(16_490)
         val note = MigrationNote(TextLog("long-note", 1, "UTC", null, text, 2, false, legacyUpdatedAt = true),
             listOf(NoteChange.baseline(text, 2)))
+        val payload = note.stageJson().toString()
+        val partLimit = 16 * 1024
+        assertTrue(payload[partLimit - 1].isHighSurrogate())
+        assertTrue(payload[partLimit].isLowSurrogate())
         val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
         val pending = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
@@ -32,6 +36,7 @@ class MigrationStageStoreTest {
             assertTrue(stage.status()?.pending == true)
             checkNotNull(stage.nextBatch())
         }
+        assertEquals(partLimit - 1, JSONObject(pending.body).getString("part").length)
         SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
             assertEquals(pending, stage.nextBatch())
@@ -49,7 +54,7 @@ class MigrationStageStoreTest {
                 sent++
             }
             assertTrue(sent > 1)
-            assertEquals(note.stageJson().toString(), reassembled.toString())
+            assertEquals(payload, reassembled.toString())
             val checkpoint = db.stageTransaction { stage.checkpoint(db) { listOf(note) } }
             assertNotNull(checkpoint)
             assertEquals(sent, checkpoint?.through)
