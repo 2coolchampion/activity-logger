@@ -63,7 +63,7 @@ jobs:
           packages: platforms;android-36 build-tools;36.0.0 emulator system-images;android-30;default;x86_64
           log-accepted-android-sdk-licenses: false
       - run: npm ci --prefix agent-access
-      - name: Run connected tests and the synthetic sync and staging proofs
+      - name: Run connected tests and the synthetic sync, staging, and activation proofs
         shell: bash
         run: |
           set -euo pipefail

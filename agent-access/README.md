@@ -33,6 +33,31 @@ The staging test starts a separate local Worker and D1 binding from `wrangler.st
 
 Run the Android connected tests on a disposable emulator to build the fixture APKs. From `agent-access/`, run `node --test test/android-staging-probe.mjs` with `ANDROID_SERIAL` set to the emulator. The staging test harness applies the fixture migrations and runs `fixtures/synced-query-legacy-setup.sql` on its disposable `NOTES` database before seeding the isolation checks. The probe drops requests before commit and replies after commit using a loopback HTTPS relay. It uses the normal editor and Trash to exercise later saves, restarts Android, verifies the resumed stage, and checks that altered staging data fails verification. The local Worker suite also verifies that ordinary readers cannot see staged text.
 
+### Verify activation of the staged fixture
+
+Run `node --test test/migration-activation.test.mjs` from `agent-access/` for the
+fresh-D1 activation, legacy cutoff, and authorized read proof. In a separate
+disposable fixture, follow **Menu → Local migration preview → Open staged upload
+journal**, verify the private upload, then confirm **Activate sync**. The emulator
+probe exercises this screen and the ordinary editor, including post-verification
+tampering, a committed activation with a lost reply, and recovery after restarting
+Android. Android checks `GET /v1/staging-fixture/<session>/activation` before
+reporting sync active or sending later saves. This path uses the staging Bearer
+credential. A confirmed sealing request can resume after the separate legacy copy
+database has closed publication and agent reads.
+
+The staging fixture uses `wrangler.staging-fixture.jsonc`. Apply fixture migrations
+to `STAGE` and the selected-copy migration plus
+`fixtures/synced-query-legacy-setup.sql` to `NOTES`. Migration 0005 preserves private
+batches in `STAGE`, which also holds the accepted journal tables. Fresh activation
+uses an empty accepted journal. The integrated fixture does not load the
+pre-activated query sample into that journal. A second client authenticated with
+`FIXTURE_KEY_B` can read `GET /v1/fixture/snapshot` after activation. It returns
+saved notes, retired IDs, and the matching opaque `cursor`. Each migrated saved
+note also includes its exact `migration` payload. Continue by sending that cursor
+to `GET /v1/fixture/changes?after=<cursor>` for subsequent accepted revisions.
+Use the staging fixture only with disposable data.
+
 For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order. A remote automated run using these fixtures takes `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` from the shell. Use a disposable fixture deployment for that run.
 
 ## Maintain the deployed Worker

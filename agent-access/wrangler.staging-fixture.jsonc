@@ -11,9 +11,8 @@
     "SYNCED_QUERY_FIXTURE": "true"
   },
   "d1_databases": [
-    { "binding": "STAGE", "database_name": "activity-logger-stage-fixture", "migrations_dir": "staging-fixture-migrations" },
-    { "binding": "NOTES", "database_name": "activity-logger-stage-shared-fixture" },
-    { "binding": "SYNC", "database_name": "activity-logger-stage-sync-fixture", "migrations_dir": "fixture-migrations" }
+    { "binding": "STAGE", "database_name": "activity-logger-stage-fixture", "migrations_dir": "fixture-migrations" },
+    { "binding": "NOTES", "database_name": "activity-logger-stage-shared-fixture" }
   ],
   "kv_namespaces": [{ "binding": "OAUTH_KV" }]
 }

@@ -17,7 +17,10 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -57,6 +60,7 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         seeded -> "Seeded fixture journal"
         else -> "Restore fixture journal"
     }
+    private val ready = MutableStateFlow(false)
     private var prepared = false
     private var closed = false
 
@@ -75,6 +79,17 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         private set
     var uploadFailure by mutableStateOf<String?>(null)
         private set
+
+    init {
+        if (staging) viewModelScope.launch {
+            combine(ready, history.feedVersion) { isReady, _ -> isReady }.collect { isReady ->
+                if (isReady) {
+                    refreshUploadStatus()
+                    resumeSync()
+                }
+            }
+        }
+    }
 
     @Synchronized
     fun prepare() {
@@ -98,6 +113,7 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             uploadStatus = checkNotNull(history.migrationStage).status()
         } else if (seeded) MigrationFixture.seed(history, audio, System.currentTimeMillis()) else history.open()
         prepared = true
+        ready.value = true
     }
 
     fun generations(): List<BackupGeneration> = engine.generations()
@@ -123,41 +139,89 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
     }
 
     fun upload(connection: FixtureConnection? = null) {
-        val stage = checkNotNull(history.migrationStage)
-        if (uploading) return
+        if (uploadStatus?.activation != null) return
         val previewId = preview?.checkpointId
+        runUpload("The fixture could not confirm the upload.") {
+            val stage = checkNotNull(history.migrationStage)
+            if (connection != null) {
+                MigrationStageClient(connection, session = "").checkConnection()
+                history.startMigrationUpload(checkNotNull(previewId), connection)
+            }
+            val client = stage.client()
+            stage.clearVerification()
+            while (true) {
+                sendPending(stage, client, live = false)
+                currentCoroutineContext().ensureActive()
+                val checkpoint = history.stagedMigrationCheckpoint() ?: continue
+                client.verify(checkpoint)
+                if (stage.recordVerification(checkpoint)) break
+            }
+        }
+    }
+
+    fun activate(checkpoint: MigrationStageCheckpoint) {
+        runUpload("The fixture could not confirm activation.") {
+            val stage = checkNotNull(history.migrationStage)
+            stage.confirmActivation(checkpoint)
+            reconcileAndSync(stage, MigrationActivation(checkpoint, cursor = null))
+        }
+    }
+
+    fun resumeSync() {
+        val status = uploadStatus ?: return
+        val activation = status.activation ?: return
+        if (activation.cursor != null && !status.pending) return
+        runUpload("The fixture could not confirm sync.") {
+            reconcileAndSync(checkNotNull(history.migrationStage), activation)
+        }
+    }
+
+    private suspend fun reconcileAndSync(stage: MigrationStageStore, activation: MigrationActivation) {
+        val client = stage.client()
+        val checkpoint = activation.checkpoint
+        if (activation.cursor == null) {
+            val cursor = try {
+                client.activation(checkpoint) ?: client.activate(checkpoint)
+            } catch (rejected: MigrationStageRejected) {
+                if (rejected.reason == "checkpoint_changed" && client.stillStaged()) stage.rejectActivation(checkpoint)
+                throw rejected
+            }
+            stage.recordActivation(checkpoint, cursor)
+        }
+        sendPending(stage, client, live = true)
+    }
+
+    private suspend fun sendPending(stage: MigrationStageStore, client: MigrationStageClient, live: Boolean) {
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val batch = stage.nextBatch() ?: return
+            val deletedRevision = client.send(batch, live)
+            stage.acknowledge(batch, deletedRevision)
+        }
+    }
+
+    suspend fun recoveredEdits(): List<String> = withContext(Dispatchers.IO) {
+        checkNotNull(history.migrationStage).recoveredEdits()
+    }
+
+    private fun runUpload(fallback: String, action: suspend () -> Unit) {
+        if (uploading) return
         uploading = true
         uploadFailure = null
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) {
-                    if (connection != null) {
-                        MigrationStageClient(connection, session = "").checkConnection()
-                        history.startMigrationUpload(checkNotNull(previewId), connection)
-                    }
-                    val client = stage.client()
-                    stage.clearVerification()
-                    while (true) {
-                        ensureActive()
-                        val batch = stage.nextBatch()
-                        if (batch != null) {
-                            client.send(batch)
-                            stage.acknowledge(batch)
-                            continue
-                        }
-                        val checkpoint = history.stagedMigrationCheckpoint() ?: continue
-                        client.verify(checkpoint)
-                        if (stage.recordVerification(checkpoint)) break
-                    }
-                }
+                withContext(Dispatchers.IO) { action() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                uploadFailure = failure.message ?: "The fixture could not confirm the upload."
+                uploadFailure = failure.message ?: fallback
             } finally {
                 uploading = false
                 refreshUploadStatus()
             }
+            // A save can arrive as the last network request finishes. Recheck the
+            // durable outbox after releasing the operation slot.
+            if (uploadFailure == null) resumeSync()
         }
     }
 

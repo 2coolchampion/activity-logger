@@ -9,11 +9,11 @@ const serial = process.env.ANDROID_SERIAL;
 const run = promisify(execFile);
 
 // The connected tests install the app and instrumentation APKs before this fixture runs.
-test('Android resumes a private text stage after interruption, later local saves, and process restart', { timeout: 240000 }, async (t) => {
+test('Android resumes a private text stage and activates the verified journal across lost replies and process restarts', { timeout: 360000 }, async (t) => {
   assert.match(serial ?? '', /^emulator-\d+$/, 'Select a disposable Android emulator with ANDROID_SERIAL');
   await adb('install', '-r', '../app/build/outputs/apk/debug/app-debug.apk');
   await adb('install', '-r', '../app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
-  const worker = await startStagingWorker(t);
+  const worker = await startStagingWorker(t, { activation: true });
   const relay = await stageHttpsRelay(t, worker);
   const reversePort = `tcp:${new URL(relay.origin).port}`;
   await adb('reverse', reversePort, reversePort);
@@ -122,6 +122,74 @@ test('Android resumes a private text stage after interruption, later local saves
       ON CONFLICT (session_id,batch_number) DO UPDATE SET request_body=excluded.request_body`);
     t.diagnostic(`Android rejected the ${breakage} data and kept the latest local work after restart.`);
   }
+
+  const session = unacknowledged.session_id;
+  const sessionUrl = worker.origin + '/v1/staging-fixture/' + session;
+  const ordinary = (path) => fetch(worker.origin + '/v1/fixture' + path,
+    { headers: { Authorization: `Bearer ${worker.otherKey}` } });
+  const result = () => fetch(sessionUrl + '/activation', {
+    headers: { Authorization: `Bearer ${worker.stageKey}` },
+  }).then((response) => response.json());
+  const health = () => ordinary('/snapshot').then((response) => response.status);
+
+  await phase('stage-resume-and-verify');
+  const altered = rows.findLast((row) => JSON.parse(row.request_body).noteId === 'fixture-unicode');
+  const alteredBatch = JSON.parse(altered.request_body);
+  const substituted = { ...alteredBatch, part: JSON.stringify({ ...JSON.parse(alteredBatch.part), text: 'Substituted after verification' }) };
+  stageSql(worker, `UPDATE staged_text_batches SET request_body = ${literal(JSON.stringify(substituted))}
+    WHERE batch_number = ${altered.batch_number}`);
+  await phase('stage-activation-reject');
+  assert.equal(relay.activationRequests.filter(({ method }) => method === 'POST').length, 1, 'Cancel must send no activation');
+  assert.equal(relay.activationRequests.at(-2).status, 409);
+  assert.deepEqual(await result(), { state: 'staged' });
+  assert.equal(await health(), 404);
+  stageSql(worker, `UPDATE staged_text_batches SET request_body = ${literal(altered.request_body)}
+    WHERE batch_number = ${altered.batch_number}`);
+  await phase('stage-resume-and-verify');
+  t.diagnostic('A changed stage blocked confirmed activation, and Android kept the local editor and all fixture notes available.');
+
+  relay.interruptActivation('after-commit', { holdStatus: true });
+  await phase('stage-activation-lost');
+  const accepted = await result();
+  assert.equal(accepted.state, 'active');
+  assert.ok(accepted.cursor && accepted.manifest);
+  assert.ok(relay.activationRequests.some(({ method, status }) => method === 'POST' && status === 200));
+  const snapshot = await (await ordinary('/snapshot')).json();
+  assert.equal(snapshot.cursor, accepted.cursor);
+  assert.deepEqual(new Map(snapshot.notes.map(({ noteId, migration }) => [noteId, migration])), expectedNotes);
+  assert.deepEqual(snapshot.retired, [{ noteId: 'fixture-staging-delete', revision: 1, deleted: true }]);
+  assert.equal(relay.liveRequests.length, 0, 'Unconfirmed Android activation must queue later saves locally');
+  const attemptedConfirmations = relay.activationRequests.filter(({ method }) => method === 'POST').length;
+  await phase('stage-activation-reopen-pending');
+  assert.equal(relay.activationRequests.filter(({ method }) => method === 'POST').length, attemptedConfirmations);
+  assert.equal(relay.liveRequests.length, 0);
+  t.diagnostic('The confirmed snapshot was accepted once while a fresh Android process stayed pending with a later local edit.');
+
+  relay.interruptStatus(undefined);
+  relay.interruptLive('after-commit');
+  await phase('stage-activation-reconcile');
+  assert.equal(relay.activationRequests.filter(({ method }) => method === 'POST').length, attemptedConfirmations);
+  assert.ok(relay.activationRequests.some(({ method, status }) => method === 'GET' && status === 200));
+  const applied = await (await ordinary(`/changes?after=${accepted.cursor}`)).json();
+  assert.ok(relay.liveRequests.length > 0 && relay.liveRequests.every(({ status }) => status === 200));
+  assert.equal(applied.changes.length, 1);
+  const [following] = applied.changes;
+  assert.equal(following.noteId, originalUnicode.id);
+  assert.equal(following.revision, 2);
+  assert.equal(following.text, formatEdit.note.text + ' queued across activation');
+  assert.deepEqual(following.migration.history.slice(0, -1), formatEdit.note.history);
+  assert.equal(following.migration.history.at(-1).inserted, ' queued across activation');
+  assert.equal(following.migration.created_at_ms, originalUnicode.created_at_ms);
+  assert.equal(following.migration.zone_id_at_capture, originalUnicode.zone_id_at_capture);
+  assert.equal(following.migration.formatting, formatEdit.note.formatting);
+
+  relay.interruptLive(undefined);
+  await phase('stage-activation-drain');
+  assert.ok(relay.liveRequests.slice(1).length && relay.liveRequests.every(({ body }) => body === relay.liveRequests[0].body));
+  assert.deepEqual(await (await ordinary(`/changes?after=${accepted.cursor}`)).json(), applied);
+  assert.deepEqual(await (await ordinary(`/changes?after=${applied.cursor}`)).json(),
+    { cursor: applied.cursor, changes: [], more: false });
+  t.diagnostic('Android reconciled by status before syncing. The second fixture client saw one later accepted revision after the activation cursor despite the lost save reply and restart.');
 });
 
 function stagedEvents(rows) {
