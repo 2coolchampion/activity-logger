@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Base64
 import android.view.accessibility.AccessibilityNodeInfo
@@ -299,16 +300,38 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     }
 
     private fun scrollRecoveryTo(label: String) {
-        repeat(12) {
-            val root = checkNotNull(automation.rootInActiveWindow)
-            if (find(root) { describes(it, label) } != null) return
-            val scroller = checkNotNull(find(root) { node ->
-                node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }
-            }) { "The backup recovery list could not scroll toward $label" }
-            check(scroller.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
-            SystemClock.sleep(300)
+        instrumentation.waitForIdleSync()
+        val screen = context.resources.displayMetrics
+        val x = screen.widthPixels / 2
+        val upper = screen.heightPixels * 2 / 5
+        val lower = screen.heightPixels * 4 / 5
+        fun search(start: Int, end: Int): Boolean {
+            repeat(12) {
+                val root = automation.rootInActiveWindow
+                if (root != null && find(root) { describes(it, label) } != null) return true
+                if (root == null || find(root) { describes(it, "Close accepted note") } != null) {
+                    SystemClock.sleep(250)
+                } else {
+                    ParcelFileDescriptor.AutoCloseInputStream(
+                        automation.executeShellCommand("input swipe $x $start $x $end 350"),
+                    ).use { it.readBytes() }
+                    SystemClock.sleep(200)
+                }
+            }
+            return false
         }
-        error("Could not reach $label in the backup recovery list")
+        check(search(lower, upper) || search(upper, lower)) {
+            val visible = mutableListOf<String>()
+            automation.rootInActiveWindow?.let { root ->
+                find(root) { node ->
+                    if (!node.isEditable && !node.isPassword && visible.size < 12) {
+                        node.text?.let { visible.add(it.toString().take(60)) }
+                    }
+                    false
+                }
+            }
+            "Could not reach $label in the backup recovery list. Visible labels: $visible"
+        }
     }
 
     fun runStaging(phase: String, args: Bundle) {
