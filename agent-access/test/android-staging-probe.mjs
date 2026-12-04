@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -10,7 +11,7 @@ const serial = process.env.ANDROID_SERIAL;
 const run = promisify(execFile);
 
 // The connected tests install the app and instrumentation APKs before this fixture runs.
-test('Android resumes a private text stage and activates the verified journal across lost replies and process restarts', { timeout: 360000 }, async (t) => {
+async function startAndroidStage(t) {
   assert.match(serial ?? '', /^emulator-\d+$/, 'Select a disposable Android emulator with ANDROID_SERIAL');
   await adb('install', '-r', '../app/build/outputs/apk/debug/app-debug.apk');
   await adb('install', '-r', '../app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
@@ -32,12 +33,13 @@ test('Android resumes a private text stage and activates the verified journal ac
     pids.add(pid);
     t.diagnostic(`${name} passed (Android PID ${pid})`);
   }
-  const stagedRows = () => {
-    const result = worker.wrangle('d1', 'execute', 'STAGE', '--json', '--command',
-      'SELECT session_id, batch_number, request_body FROM staged_text_batches ORDER BY batch_number');
-    return JSON.parse(result).flatMap((step) => step.results);
-  };
+  return { worker, relay, phase };
+}
 
+test('Android activates and rolls back the verified journal across lost replies and process restarts', { timeout: 420000 }, async (t) => {
+  const { worker, relay, phase } = await startAndroidStage(t);
+  const stagedRows = () => stageResults(worker,
+    'SELECT session_id, batch_number, request_body FROM staged_text_batches ORDER BY batch_number');
   relay.interruptBatches('before-commit');
   await phase('stage-interrupt-before-commit');
   const requestsBeforeCommit = relay.requests.length;
@@ -203,6 +205,77 @@ test('Android resumes a private text stage and activates the verified journal ac
   assert.deepEqual(await (await ordinary(`/changes?after=${applied.cursor}`)).json(),
     { cursor: applied.cursor, changes: [], more: false });
   t.diagnostic('Android reconciled by status before syncing and drained after reconnect while the journal remained open. The second fixture client saw one later accepted revision after the activation cursor despite the lost save reply and restart.');
+
+  await phase('stage-rollback-recovery');
+  const liveBeforeRollback = relay.liveRequests.length;
+  relay.interruptLive('after-commit');
+  relay.interruptFinish('rollback', 'after-commit');
+  await phase('stage-rollback-lost');
+  const rollbackBatch = relay.liveRequests[liveBeforeRollback].body;
+  const rollbackWrites = relay.liveRequests.length;
+  assert.equal(JSON.parse(rollbackBatch).noteId, originalUnicode.id);
+  assert.equal(relay.finishRequests.filter(({ path, status }) => path.endsWith('/rollback') && status === 200).length, 1);
+  const readFinish = () => fetch(sessionUrl + '/finish', {
+    headers: { Authorization: `Bearer ${worker.stageKey}` },
+  }).then((response) => response.json());
+  const finished = await readFinish();
+  assert.equal(finished.state, 'rolled_back');
+  assert.equal(finished.through, JSON.parse(rollbackBatch).number);
+  assert.notEqual(finished.cursor, applied.cursor);
+  await phase('stage-rollback-pending-reopen');
+  assert.equal(relay.liveRequests.length, rollbackWrites);
+  assert.equal(relay.finishRequests.filter(({ path }) => path.endsWith('/reconcile')).length, 0);
+  relay.interruptFinishStatus(undefined);
+  await phase('stage-rollback-complete');
+  assert.equal(relay.liveRequests.length, rollbackWrites);
+  assert.equal(relay.finishRequests.filter(({ path }) => path.endsWith('/rollback')).length, 1);
+  const reconciled = relay.finishRequests.filter(({ path }) => path.endsWith('/reconcile'));
+  assert.equal(reconciled.length, 1);
+  assert.equal(reconciled[0].status, 200);
+  assert.deepEqual(JSON.parse(reconciled[0].body), {
+    number: finished.through, digest: createHash('sha256').update(rollbackBatch).digest('hex'),
+  });
+  assert.equal(await health(), 404);
+  assert.deepEqual(stageResults(worker, `SELECT count(*) AS count, max(result_text) AS text FROM operations
+    WHERE note_id = ${literal(originalUnicode.id)} AND result_revision = 3`),
+  [{ count: 1, text: 'Sent while rollback was still open' }]);
+  assert.deepEqual(await readFinish(), finished);
+  t.diagnostic('Android kept the newest local save and recovery text across a lost rollback reply and a second restart. It confirmed the in-flight operation by digest with no further live writes, retained the accepted copy, and listed both Drive generations.');
+});
+
+test('Android pauses and confirms private stage cancellation after restarting', { timeout: 240000 }, async (t) => {
+  const { worker, relay, phase } = await startAndroidStage(t);
+  relay.interruptBatches('before-commit');
+  await phase('stage-interrupt-before-commit');
+  const attempts = relay.requests.length;
+  await phase('stage-pause-and-edit');
+  await phase('stage-reopen-paused');
+  assert.equal(relay.requests.length, attempts);
+  relay.interruptBatches(undefined);
+  await phase('stage-resume-paused');
+  assert.equal(relay.requests[attempts].body, relay.requests[0].body);
+  const session = relay.requests[0].path.split('/').at(-2);
+  assert.ok(session);
+  const separate = randomUUID();
+  const stage = (id, path, body) => fetch(`${worker.origin}/v1/staging-fixture/${id}/${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: { Authorization: `Bearer ${worker.stageKey}` },
+    body,
+  });
+  assert.equal((await stage(separate, 'batches', relay.requests[0].body)).status, 200);
+  assert.equal((await stage(separate, 'checkpoint?through=1')).status, 200);
+  relay.interruptFinish('cancel', 'after-commit');
+  await phase('stage-cancel-lost');
+  assert.deepEqual(await (await stage(session, 'finish')).json(), { state: 'cancelled' });
+  await phase('stage-cancel-pending-reopen');
+  relay.interruptFinishStatus(undefined);
+  await phase('stage-cancel-complete');
+  assert.equal(relay.finishRequests.filter(({ path }) => path.endsWith('/cancel')).length, 1);
+  assert.deepEqual(stageResults(worker, 'SELECT session_id, batch_number FROM staged_text_batches'),
+    [{ session_id: separate, batch_number: 1 }]);
+  assert.equal((await stage(separate, 'checkpoint?through=1')).status, 200);
+  assert.equal((await stage(session, 'checkpoint?through=1')).status, 409);
+  t.diagnostic('Android kept a paused outbox and resumed the same batch, then confirmed a lost cancellation reply after restart. Local saves, Drive choices, and the separate stage survived.');
 });
 
 function stagedEvents(rows) {
@@ -233,6 +306,11 @@ function retainedNotes(events) {
 
 function stageSql(worker, sql) {
   worker.wrangle('d1', 'execute', 'STAGE', '--command', sql);
+}
+
+function stageResults(worker, sql) {
+  const result = worker.wrangle('d1', 'execute', 'STAGE', '--json', '--command', sql);
+  return JSON.parse(result).flatMap((step) => step.results);
 }
 
 function literal(value) {

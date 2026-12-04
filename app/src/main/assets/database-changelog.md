@@ -1,14 +1,14 @@
-## 2026-12-04 · Database v3 · Disposable sync Worker migration 0006 · Drive backups v1 and v2
-
-The disposable Android staging journal preserves a pause or an owner-confirmed cancellation or rollback request in SQLite across restarts. The journal continues saving while a request is pending. After confirming cancellation, Android clears only its private staging queue. After rollback, Android records the last committed fixture batch number, the last local event number, the accepted feed cursor, and a SHA-256 local checkpoint. It verifies the saved text and edit histories against the local operation history and keeps outstanding work and recovery text. The recorded numbers and cursor identify fixture progress and carry no timestamp.
-
-The disposable staging Worker records cancellation and rollback outcomes by private stage identity. A committed cancellation removes that stage’s batches while preserving other stages. Rollback closes access to the accepted fixture journal and retains its immutable fragments and operation outcomes for reconciliation. Existing SQLite and D1 fixture storage upgrade in place. The ordinary Android journal remains at database v3 and Drive backup and restore continue to use formats v1 and v2.
-
 ## 2026-12-04 · Database v3 · Disposable sync Worker migration 0005 · Drive backups v1 and v2
 
 The disposable Android staging journal records the owner-confirmed batch and event numbers and the SHA-256 manifest in SQLite before asking the Worker to activate. A pending confirmation survives restart. The accepted feed cursor is an opaque Worker checkpoint for the verified snapshot. It carries no timestamp or local event number. An edit saved after the checkpoint stays in the same local outbox and can be acknowledged by the active fixture only after reconciliation. If a cloud ID is already retired, the outbox records the deletion revision and preserves the local edit for recovery. A revision counts accepted writes to that fixture ID.
 
 The staging fixture puts its private batches and accepted journal tables in one D1 database. Migration 0005 preserves private batch records and their progress and adds the sealed intent and accepted note representation. Accepted revisions reference the exact immutable batch fragments so long histories stay readable. An accepted note retains its stored creation and update times in Unix milliseconds, capture zone, current formatting, and ordered history. A legacy save time remains distinct from an edit time. The separate legacy selected-copy database closes publication and agent reads before promotion, and the stored copies remain available for owner cleanup. The ordinary Android journal remains at database v3 and Drive backup and restore continue to use formats v1 and v2.
+
+## 2026-12-04 · Database v3 · Disposable sync Worker migration 0006 · Drive backups v1 and v2
+
+The disposable Android staging journal preserves a pause or an owner-confirmed cancellation or rollback request in SQLite across restarts. The journal continues saving while a request is pending. After confirming cancellation, Android clears only its private staging queue. After rollback, Android records the last committed fixture batch number, the last local event number, the accepted feed cursor, and a SHA-256 local checkpoint. It verifies the saved text and edit histories against the local operation history and keeps outstanding work and recovery text. The recorded numbers and cursor identify fixture progress and carry no timestamp.
+
+The disposable staging Worker records cancellation and rollback outcomes by private stage identity. A committed cancellation removes that stage’s batches while preserving other stages. Rollback closes access to the accepted fixture journal and retains its immutable fragments and operation outcomes for reconciliation. Existing SQLite and D1 fixture storage upgrade in place. The ordinary Android journal remains at database v3 and Drive backup and restore continue to use formats v1 and v2.
 
 ## 2026-12-04 · Database v3 · Synthetic sync database v3 · Drive backups v1 and v2
 

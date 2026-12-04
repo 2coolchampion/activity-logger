@@ -164,6 +164,9 @@ async function finish(db: D1Database, session: string, operation: 'cancel' | 'ro
     db.prepare(`DELETE FROM staged_text_batches WHERE session_id = ?1 AND EXISTS (
       SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'cancelled'
     )`).bind(session),
+    db.prepare(`DELETE FROM staged_text_versions WHERE session_id = ?1 AND EXISTS (
+      SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'cancelled'
+    )`).bind(session),
   ] : [
     db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch, cursor)
       SELECT ?1, 'rolled_back', coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0),

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
-export async function startStagingWorker(t, { activation = false, previousStage } = {}) {
+export async function startStagingWorker(t, { activation = false, previousStage, entrypoint } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-stage-'));
   const config = ['--config', 'wrangler.staging-fixture.jsonc', '--local', '--persist-to', dir];
   const ownerCode = randomBytes(32).toString('hex');
@@ -58,7 +58,7 @@ export async function startStagingWorker(t, { activation = false, previousStage 
     });
   });
   const origin = `http://127.0.0.1:${port}`;
-  worker = spawn(process.execPath, [wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
+  worker = spawn(process.execPath, [wrangler, 'dev', ...(entrypoint ? [entrypoint] : []), ...config, '--ip', '127.0.0.1', '--port', String(port),
     '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
   worker.stdout.resume();
@@ -83,8 +83,10 @@ export async function stageHttpsRelay(t, { dir, origin }) {
   const requests = [];
   const activationRequests = [];
   const liveRequests = [];
+  const finishRequests = [];
   const faults = new Map();
   let holdStatusAfterActivation = false;
+  let holdFinishStatus = false;
   const relay = createHttpsServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
     try {
       const chunks = [];
@@ -96,6 +98,7 @@ export async function stageHttpsRelay(t, { dir, origin }) {
       if (operation === 'batches') requests.push(attempt);
       if (operation === 'activation') activationRequests.push(attempt);
       if (operation === 'live-batches') liveRequests.push(attempt);
+      if (['finish', 'cancel', 'rollback', 'reconcile'].includes(operation)) finishRequests.push(attempt);
       const interruption = faults.get(path);
       if (interruption === 'before-commit') {
         outgoing.socket.destroy();
@@ -113,6 +116,7 @@ export async function stageHttpsRelay(t, { dir, origin }) {
       attempt.status = response.status;
       if (interruption === 'after-commit' && response.ok) {
         if (path === 'activation' && holdStatusAfterActivation) faults.set('activation-status', 'before-commit');
+        if ((path === 'cancel' || path === 'rollback') && holdFinishStatus) faults.set('finish', 'before-commit');
         outgoing.socket.destroy();
         return;
       }
@@ -132,6 +136,7 @@ export async function stageHttpsRelay(t, { dir, origin }) {
     requests,
     activationRequests,
     liveRequests,
+    finishRequests,
     interruptBatches(when) { faults.set('batches', when); },
     interruptActivation(when, { holdStatus = false } = {}) {
       faults.set('activation', when);
@@ -139,5 +144,10 @@ export async function stageHttpsRelay(t, { dir, origin }) {
     },
     interruptStatus(when) { faults.set('activation-status', when); },
     interruptLive(when) { faults.set('live-batches', when); },
+    interruptFinish(action, when) {
+      faults.set(action, when);
+      holdFinishStatus = when === 'after-commit';
+    },
+    interruptFinishStatus(when) { faults.set('finish', when); },
   };
 }

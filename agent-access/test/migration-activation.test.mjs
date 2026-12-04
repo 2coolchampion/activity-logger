@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { authorize, onlyText, registerClient, submitApproval } from './query-worker.mjs';
 import { startStagingWorker } from './staging-worker.mjs';
 
@@ -12,7 +13,7 @@ const digest = (text) => createHash('sha256').update(text).digest('hex');
 const sqlString = (value) => "'" + value.replaceAll("'", "''") + "'";
 
 test('verified activation fences legacy copies, publishes one snapshot, and resumes an ordered live feed', { timeout: 120000 }, async (t) => {
-  const worker = await startStagingWorker(t, { activation: true });
+  const worker = await startStagingWorker(t, { activation: true, entrypoint: 'test/fixtures/staging-activation-race.ts' });
   const session = randomUUID();
   const address = `/v1/staging-fixture/${session}`;
   function request(path, key, value, method = value === undefined ? 'GET' : 'POST') {
@@ -121,6 +122,18 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
   assert.equal((await stage('batches', batch(5, 5, note.id, first.part))).status, 409);
   sql('STAGE', 'DROP TRIGGER test_interrupt_promotion');
 
+  // The first request is paused after it seals the intent and reads the separate legacy fence.
+  // A competing request promotes the stage before the original can transact against D1 again.
+  sql('STAGE', 'CREATE TABLE test_activation_delay (released INTEGER NOT NULL)');
+  const delayed = fetch(worker.origin + address + '/activation', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${worker.stageKey}`, 'X-Test-Delay-Activation': 'notes' },
+    body: JSON.stringify(checkpoint),
+  });
+  for (let attempt = 0; attempt < 12 && !sql('STAGE', 'SELECT released FROM test_activation_delay').length; attempt++) {
+    await delay(100);
+  }
+  assert.deepEqual(sql('STAGE', 'SELECT released FROM test_activation_delay'), [{ released: 0 }]);
   const replies = await Promise.all([stage('activation', checkpoint), stage('activation', checkpoint)]);
   assert.deepEqual(replies.map((response) => response.status), [200, 200]);
   const [active, repeated] = await Promise.all(replies.map((response) => response.json()));
@@ -202,6 +215,8 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
   const rolledBack = { state: 'rolled_back', through: 9, cursor: subsequent.cursor };
   assert.deepEqual(await (await stage('finish')).json(), rolledBack);
   assert.deepEqual(await (await stage('rollback', {})).json(), rolledBack);
+  sql('STAGE', 'UPDATE test_activation_delay SET released = 1');
+  assert.equal((await delayed).status, 409);
   assert.equal((await stage('cancel', {})).status, 409);
   assert.equal((await stage('activation', checkpoint)).status, 409);
   assert.equal((await stage('live-batches', stale)).status, 409);

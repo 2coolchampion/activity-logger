@@ -335,7 +335,7 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         // The verified checkpoint and the switch to local-only saves commit together.
         db.execSQL("""UPDATE migration_stage_stop SET state = 'ROLLED_BACK', through_batch = ?,
             through_event = ?, cursor = ?, local_manifest = ? WHERE slot = 1""",
-            arrayOf(receipt.through, sequence, receipt.cursor, manifest))
+            arrayOf<Any>(receipt.through, sequence, receipt.cursor, manifest))
     }
 
     private fun readJournalEvents(db: SQLiteDatabase, visit: (Long, String, String?) -> Unit) {
