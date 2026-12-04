@@ -34,7 +34,7 @@ internal class ReplacementJournal(context: Context) {
 
 internal sealed interface ReplacementBatchOutcome {
     data class Accepted(val revision: Long) : ReplacementBatchOutcome
-    data class Conflict(val revision: Long) : ReplacementBatchOutcome
+    data class Conflict(val revision: Long?) : ReplacementBatchOutcome
     data class Deleted(val revision: Long) : ReplacementBatchOutcome
 }
 
@@ -216,7 +216,7 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
                 }
                 is ReplacementBatchOutcome.Conflict, is ReplacementBatchOutcome.Deleted -> {
                     if (sent.isNull("part")) {
-                        if (outcome is ReplacementBatchOutcome.Conflict) {
+                        if (outcome is ReplacementBatchOutcome.Conflict && outcome.revision != null) {
                             db.execSQL("INSERT OR REPLACE INTO replacement_deletion_conflicts (note_id, revision) VALUES (?, ?)",
                                 arrayOf<Any>(id, outcome.revision))
                         }

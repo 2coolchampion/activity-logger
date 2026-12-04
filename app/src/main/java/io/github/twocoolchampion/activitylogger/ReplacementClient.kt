@@ -125,7 +125,9 @@ internal class ReplacementClient(private val connection: FixtureConnection) {
             "acceptedRevision" -> ReplacementBatchOutcome.Accepted(reply.getLong("acceptedRevision").also {
                 check(it == (if (body.isNull("baseRevision")) 1L else body.getLong("baseRevision") + 1))
             })
-            "conflictRevision" -> ReplacementBatchOutcome.Conflict(revision(reply, "conflictRevision"))
+            "conflictRevision" -> ReplacementBatchOutcome.Conflict(
+                if (reply.isNull("conflictRevision")) null else revision(reply, "conflictRevision"),
+            )
             else -> ReplacementBatchOutcome.Deleted(revision(reply, "deletedRevision"))
         }
     }

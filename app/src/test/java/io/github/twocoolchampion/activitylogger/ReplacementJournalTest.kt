@@ -142,6 +142,23 @@ class ReplacementJournalTest {
         reopened.close()
     }
 
+    @Test
+    fun `a conflict with no cloud revision preserves local text and advances the queue`() {
+        val note = joinedNote().log
+        val history = replacement.history
+        val text = "Walked back along the river."
+        assertTrue(history.saveNote(NoteEditor(note.id, text, note.startedAtMillis, note.zoneId, draft = false),
+            done = true, atMillis = 3_000))
+        replacement.acknowledge(checkNotNull(replacement.nextBatch()), ReplacementBatchOutcome.Conflict(null))
+        assertEquals(listOf(text), replacement.recoveredText())
+        history.moveToTrash(note.id, 4_000)
+        history.deletePermanently(setOf(note.id))
+        replacement.acknowledge(checkNotNull(replacement.nextBatch()), ReplacementBatchOutcome.Conflict(null))
+        assertNull(replacement.nextBatch())
+        assertTrue(replacement.conflictedDeletions().isEmpty())
+        replacement.close()
+    }
+
     private fun joinedNote(): MigrationNote {
         val note = TextLog("fixture-river", 1_000L, "Europe/Zagreb", null, "Walked by the river. 🌱", 2_000L,
             false, "[]", true)
