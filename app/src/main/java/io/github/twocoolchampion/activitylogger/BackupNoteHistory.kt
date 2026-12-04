@@ -18,6 +18,17 @@ internal fun NoteChange.backupJson(): JSONObject = JSONObject()
     .put("inserted", inserted)
     .put("gap_ms", gapMillis ?: JSONObject.NULL)
 
+internal fun JSONObject.backupNoteChange() = NoteChange(
+    sequence = getInt("sequence"),
+    groupId = getInt("group_id"),
+    atMillis = getLong("at_ms"),
+    kind = getString("kind"),
+    offset = getInt("offset_utf16"),
+    removed = getString("removed"),
+    inserted = getString("inserted"),
+    gapMillis = if (get("gap_ms") == JSONObject.NULL) null else getLong("gap_ms"),
+)
+
 internal fun <T> writeEditChunks(file: File, changes: List<NoteChange>, store: (File) -> T): List<T> {
     val lines = changes.asSequence().map { (it.backupJson().toString() + "\n").toByteArray() }.iterator()
     var pending = if (lines.hasNext()) lines.next() else null
@@ -51,17 +62,7 @@ internal fun visitEditChunk(file: File, visit: (String, NoteChange) -> Unit) {
 internal fun visitBackupEdits(file: File, visit: (String, NoteChange) -> Unit) {
     InputStreamReader(file.inputStream(), Charsets.UTF_8.newDecoder()).buffered().useLines { lines ->
         lines.forEach { line ->
-            val row = JSONObject(line)
-            visit(line, NoteChange(
-                sequence = row.getInt("sequence"),
-                groupId = row.getInt("group_id"),
-                atMillis = row.getLong("at_ms"),
-                kind = row.getString("kind"),
-                offset = row.getInt("offset_utf16"),
-                removed = row.getString("removed"),
-                inserted = row.getString("inserted"),
-                gapMillis = if (row.get("gap_ms") == JSONObject.NULL) null else row.getLong("gap_ms"),
-            ))
+            visit(line, JSONObject(line).backupNoteChange())
         }
     }
 }

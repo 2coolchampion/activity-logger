@@ -23,6 +23,14 @@ class RestoreProbeInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        val recoveryPhase = probeArguments.getString("drive_recovery_phase")
+        if (recoveryPhase != null) {
+            runProbe(1, recoveryPhase, total = 1) {
+                MigrationPreviewProbe(this, requireOffline = false).runDriveRecovery(recoveryPhase, probeArguments)
+            }
+            finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })
+            return
+        }
         val migrationPhase = probeArguments.getString("migration_phase")
         if (migrationPhase != null) {
             runProbe(1, migrationPhase, total = 1) {
@@ -66,10 +74,11 @@ class RestoreProbeInstrumentation : Instrumentation() {
         runProbe(5, "driveV2RestorePreviewsExactHistory", check = migration::restoreV2)
         runProbe(6, "damagedDriveObjectsLeaveJournalEmpty", check = migration::damagedBackups)
         runProbe(7, "restoreRechecksEmptyJournalBeforeCommit", check = migration::journalPopulatedDuringRestore)
+        runProbe(8, "enrolledDriveRecoveryUsesSeparateValidatedStorage") { verifySeparateDriveRecovery(targetContext) }
         finish(Activity.RESULT_OK, Bundle())
     }
 
-    private fun runProbe(number: Int, name: String, total: Int = 7, check: () -> Unit) {
+    private fun runProbe(number: Int, name: String, total: Int = 8, check: () -> Unit) {
         val status = Bundle().apply {
             putString("id", "ActivityLoggerRestoreProbe")
             putString("class", this@RestoreProbeInstrumentation.javaClass.name)

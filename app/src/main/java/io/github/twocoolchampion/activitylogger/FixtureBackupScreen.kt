@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import java.io.File
 import java.text.DateFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,13 +35,21 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun FixtureBackupScreen(journal: MigrationFixtureJournal, onBack: () -> Unit) {
+internal fun FixtureBackupScreen(
+    journal: MigrationFixtureJournal,
+    onBack: () -> Unit,
+    onCopy: (String) -> Unit,
+    playingPath: String?,
+    stopPlayback: () -> Unit,
+    onPlay: (File) -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
     var working by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf(false) }
     var generations by remember { mutableStateOf<List<BackupGeneration>?>(null) }
+    var inspected by remember { mutableStateOf<List<RecoveredDriveEntry>?>(null) }
     var selection by remember { mutableStateOf<BackupGeneration?>(null) }
     var blocked by remember { mutableStateOf<RestoreEligibility?>(null) }
 
@@ -75,18 +84,30 @@ internal fun FixtureBackupScreen(journal: MigrationFixtureJournal, onBack: () ->
                 Text("Backup and restore", style = MaterialTheme.typography.headlineSmall)
             }
             Text("Fixture Drive storage · offline")
-            OutlinedButton(enabled = !working, onClick = { runOnIo(journal::generations) { generations = it } }) {
+            OutlinedButton(enabled = !working, onClick = {
+                stopPlayback()
+                runOnIo(journal::generations) {
+                    generations = it
+                    inspected = null
+                }
+            }) {
                 Text("List fixture backups")
             }
             if (working) LinearProgressIndicator(Modifier.fillMaxWidth())
             message?.let {
                 Text(it, color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             }
-            generations?.let { available ->
+            generations?.takeIf { inspected == null }?.let { available ->
                 BackupGenerationList(available, working, date) { generation ->
-                    runOnIo({ journal.history.restoreEligibility().requireEmpty() }) { selection = generation }
+                    if (journal.recovery) {
+                        stopPlayback()
+                        runOnIo({ journal.inspectRecovery(generation) }) { inspected = it }
+                    } else {
+                        runOnIo({ journal.history.restoreEligibility().requireEmpty() }) { selection = generation }
+                    }
                 }
             }
+            inspected?.let { DriveRecoveryEntries(it, onCopy, playingPath, onPlay) }
         }
     }
     selection?.let { generation ->

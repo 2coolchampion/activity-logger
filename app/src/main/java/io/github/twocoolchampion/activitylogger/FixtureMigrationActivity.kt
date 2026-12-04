@@ -15,6 +15,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,7 +33,7 @@ class FixtureMigrationActivity : MainActivity() {
         ViewModelProvider(this, viewModelFactory {
             initializer {
                 MigrationFixtureJournal(applicationContext, intent.getBooleanExtra(SEEDED, false),
-                    intent.getBooleanExtra(STAGING, false))
+                    intent.getBooleanExtra(STAGING, false), intent.getBooleanExtra(RECOVERY, false))
             }
         })[MigrationFixtureJournal::class.java]
     }
@@ -40,24 +41,38 @@ class FixtureMigrationActivity : MainActivity() {
     internal companion object {
         private const val SEEDED = "seeded"
         private const val STAGING = "staging"
+        private const val RECOVERY = "recovery"
 
         fun intent(context: Context, seeded: Boolean): Intent =
             Intent(context, FixtureMigrationActivity::class.java).putExtra(SEEDED, seeded)
 
         fun stagingIntent(context: Context): Intent = intent(context, seeded = true).putExtra(STAGING, true)
+
+        fun recoveryIntent(context: Context): Intent = intent(context, seeded = false).putExtra(RECOVERY, true)
     }
 }
 
-/** Preview journals are per launch. The explicitly selected staging journal reopens across process restarts. */
-internal class MigrationFixtureJournal(context: Context, private val seeded: Boolean, val staging: Boolean) : ViewModel() {
-    private val root = if (staging) File(context.noBackupFilesDir, STAGING_DIRECTORY)
-        else Files.createTempDirectory(context.cacheDir.toPath(), "migration-fixture-").toFile()
+/** Preview journals are per launch. Staging and enrolled recovery journals reopen across process restarts. */
+internal class MigrationFixtureJournal(
+    private val context: Context,
+    private val seeded: Boolean,
+    val staging: Boolean,
+    val recovery: Boolean = false,
+) : ViewModel() {
+    private val root = when {
+        staging -> File(context.noBackupFilesDir, STAGING_DIRECTORY)
+        recovery -> File(context.noBackupFilesDir, RECOVERY_DIRECTORY).apply { mkdirs() }
+        else -> Files.createTempDirectory(context.cacheDir.toPath(), "migration-fixture-").toFile()
+    }
+    private val liveRoot = if (recovery) File(root, "active-journal").apply { mkdirs() } else root
     private val audio by lazy { context.assets.open(MigrationFixture.TONE_ASSET).use { it.readBytes() } }
     val waveforms = VoiceWaveforms(File(root, "waveforms"))
-    val history = VoiceHistory(MigrationFixtureContext(context, root), waveforms, enableMigrationStage = staging)
+    val history = VoiceHistory(MigrationFixtureContext(context, liveRoot), waveforms,
+        enableMigrationStage = staging, enableEnrolledFixture = recovery)
     val autosave = NoteAutosave(history) { MigrationFixture.EDIT_GAP }
     val editorSession = NoteEditorSession()
     val title = when {
+        recovery -> "Enrolled fixture journal"
         staging -> "Staged upload fixture journal"
         seeded -> "Seeded fixture journal"
         else -> "Restore fixture journal"
@@ -74,8 +89,16 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
     var beforeFixtureDownload: (() -> Unit)? = null
 
     private val engine by lazy {
-        BackupEngine(MigrationFixtureDrive(audio) { beforeFixtureDownload?.invoke() }, root, history::audioFile)
+        BackupEngine(MigrationFixtureDrive(audio, includeRecoveryGeneration = recovery) { beforeFixtureDownload?.invoke() },
+            liveRoot, history::audioFile)
     }
+    private val driveRecovery by lazy { EnrolledDriveRecovery(context, File(root, "drive-recovery"), engine) }
+    var enrolled by mutableStateOf(false)
+        private set
+    var joiningRecovery by mutableStateOf(false)
+        private set
+    var recoveryJoinFailure by mutableStateOf<String?>(null)
+        private set
     var checkpoint: TextMigrationCheckpoint? = null
     var preview by mutableStateOf<TextMigrationPreview?>(null)
     var verificationFailure by mutableStateOf<String?>(null)
@@ -117,16 +140,78 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             }
             history.open()
             uploadStatus = checkNotNull(history.migrationStage).status()
+        } else if (recovery) {
+            preparePriorFixture()
+            history.open()
+            enrolled = history.enrolledFixtureCheckpoint() != null
         } else if (seeded) MigrationFixture.seed(history, audio, System.currentTimeMillis()) else history.open()
         prepared = true
         ready.value = true
+    }
+
+    private fun preparePriorFixture() {
+        val prior = File(root, "older-local-copy")
+        if (prior.isDirectory) return
+        val pending = Files.createTempDirectory(root.toPath(), "prior-journal-").toFile()
+        try {
+            val older = VoiceHistory(MigrationFixtureContext(context, pending))
+            try {
+                val date = MigrationFixture.CREATED
+                check(older.saveNote(NoteEditor(MigrationFixture.FORMATTED_ID, MigrationFixture.OLDER_LOCAL_TEXT,
+                    date, MigrationFixture.ZONE, draft = false), done = true, atMillis = date))
+                check(older.saveNote(NoteEditor(MigrationFixture.PRE_SYNC_ID, MigrationFixture.PRE_SYNC_TEXT,
+                    date, MigrationFixture.ZONE, draft = false), done = true, atMillis = date))
+                older.moveToTrash(MigrationFixture.PRE_SYNC_ID, System.currentTimeMillis())
+                older.deletePermanently(setOf(MigrationFixture.PRE_SYNC_ID))
+                check(older.getNote(MigrationFixture.PRE_SYNC_ID) == null)
+            } finally {
+                older.close()
+            }
+            Files.move(pending.toPath(), prior.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        } finally {
+            pending.deleteRecursively()
+        }
+    }
+
+    fun joinRecoveryFixture(connection: FixtureConnection) {
+        check(recovery)
+        if (enrolled || joiningRecovery) return
+        joiningRecovery = true
+        recoveryJoinFailure = null
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val checkpoint = EnrolledFixtureReader(connection).verifiedCheckpoint()
+                    currentCoroutineContext().ensureActive()
+                    installRecoveryFixture(checkpoint)
+                }
+                enrolled = true
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                recoveryJoinFailure = failure.message ?: "The fixture checkpoint could not be verified."
+            } finally {
+                joiningRecovery = false
+            }
+        }
+    }
+
+    @Synchronized
+    private fun installRecoveryFixture(checkpoint: VerifiedFixtureCheckpoint) {
+        check(!closed)
+        history.installEnrolledFixture(checkpoint)
+    }
+
+    fun inspectRecovery(generation: BackupGeneration): List<RecoveredDriveEntry> {
+        val accepted = checkNotNull(history.enrolledFixtureCheckpoint())
+        return driveRecovery.inspect(generation, accepted.accepted, accepted.retired)
     }
 
     fun generations(): List<BackupGeneration> = engine.generations()
 
     @Synchronized
     fun restore(generation: BackupGeneration, activateWith: (() -> Unit) -> Unit) {
-        check(!closed)
+        check(!closed && !recovery)
         history.restoreGeneration(generation, activateWith) { engine }
     }
 
@@ -257,18 +342,19 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             synchronized(this) {
                 closed = true
                 history.close()
-                if (!staging) root.deleteRecursively()
+                if (!staging && !recovery) root.deleteRecursively()
             }
         }
     }
 
     companion object {
         const val STAGING_DIRECTORY = "migration-staging-journal"
+        const val RECOVERY_DIRECTORY = "migration-enrolled-recovery"
         private val stagingInitialization = Any()
     }
 }
 
-private class MigrationFixtureContext(context: Context, private val root: File) : ContextWrapper(context) {
+internal class MigrationFixtureContext(context: Context, private val root: File) : ContextWrapper(context) {
     override fun getFilesDir(): File = root
 
     override fun getDatabasePath(name: String): File = File(root, name)

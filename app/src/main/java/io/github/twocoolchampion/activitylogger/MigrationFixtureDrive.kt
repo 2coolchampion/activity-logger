@@ -7,15 +7,22 @@ private data class FixtureDriveObject(val metadata: RemoteBackupFile, val bytes:
 }
 
 /** Read-only synthetic Drive generations. No account, transport, or external directory is used. */
-internal class MigrationFixtureDrive(audio: ByteArray, private val beforeDownload: () -> Unit) : BackupRemote {
+internal class MigrationFixtureDrive(
+    audio: ByteArray,
+    includeRecoveryGeneration: Boolean = false,
+    private val beforeDownload: () -> Unit,
+) : BackupRemote {
     private val locations = linkedMapOf(
         "fixture-v2" to "Fixture v2",
         "fixture-v1" to "Fixture v1",
         "fixture-missing" to "Fixture missing object",
         "fixture-corrupt" to "Fixture corrupt object",
-    )
+    ).apply {
+        if (includeRecoveryGeneration) put("fixture-recovery", "Fixture recovery v2")
+    }
     private val objects = locations.keys.flatMapIndexed { index, folder ->
-        val current = folder == "fixture-v2"
+        val recovery = folder == "fixture-recovery"
+        val current = folder == "fixture-v2" || recovery
         val missing = folder == "fixture-missing"
         val corrupt = folder == "fixture-corrupt"
         val note = if (current) MigrationFixture.formatted else MigrationFixture.legacy
@@ -24,6 +31,8 @@ internal class MigrationFixtureDrive(audio: ByteArray, private val beforeDownloa
         val edits = if (current) editFile(folder, "edits", note.changes) else null
         val cleared = if (current) editFile(folder, "cleared-edits", MigrationFixture.cleared.changes) else null
         val recording = file(folder, "audio", audio, "object")
+        val recoveryNotes = if (recovery) recoveryNotes() else emptyList()
+        val additionalObjects = mutableListOf<FixtureDriveObject>()
         val date = MigrationFixture.CREATED + (locations.size - index) * 60_000L
         val entries = buildList {
             add(BackupArchiveEntry(note.log.portable(), "text", payload.reference(), formatting?.reference(),
@@ -31,6 +40,16 @@ internal class MigrationFixtureDrive(audio: ByteArray, private val beforeDownloa
             if (cleared != null) {
                 add(BackupArchiveEntry(MigrationFixture.cleared.log.portable(), "text", null,
                     editChunks = listOf(cleared.reference())))
+            }
+            for ((log, changes) in recoveryNotes) {
+                val text = file(folder, "${log.id}-text", log.text.toByteArray(), "object")
+                val chunks = changes.chunked(EDITS_PER_CHUNK).mapIndexed { i, chunk ->
+                    editFile(folder, "${log.id}-edits-$i", chunk)
+                }
+                additionalObjects.add(text)
+                additionalObjects.addAll(chunks)
+                add(BackupArchiveEntry(log.portable(), "text", text.reference(),
+                    editChunks = chunks.map(FixtureDriveObject::reference)))
             }
             add(BackupArchiveEntry(
                 BackupLog(MigrationFixture.VOICE_ID, MigrationFixture.CREATED, MigrationFixture.ZONE, durationMillis = 500L),
@@ -46,6 +65,7 @@ internal class MigrationFixtureDrive(audio: ByteArray, private val beforeDownloa
                 add(if (corrupt) payload.copy(bytes = payload.bytes.copyOf().apply { this[0] = 0 }) else payload)
             }
             addAll(listOfNotNull(formatting, edits, cleared))
+            addAll(additionalObjects)
         }
     }.associateBy { it.metadata.id }
 
@@ -69,6 +89,27 @@ internal class MigrationFixtureDrive(audio: ByteArray, private val beforeDownloa
 
     override fun upload(parent: String, name: String, mime: String, file: File, properties: Map<String, String>):
         RemoteBackupFile = error("Fixture generations are read-only.")
+
+    private fun recoveryNotes(): List<MigrationNote> {
+        val date = MigrationFixture.CREATED
+        fun oldText(id: String, text: String) = MigrationNote(
+            TextLog(id, date, MigrationFixture.ZONE, null, text, date, false, legacyUpdatedAt = true),
+            listOf(NoteChange.baseline(text, date)),
+        )
+        val piece = "雪🌱"
+        val history = List(EDITS_PER_CHUNK + 1) { index ->
+            val sequence = index + 1
+            val group = if (index < EDITS_PER_CHUNK) 1 else sequence
+            NoteChange(sequence, group, date + sequence, "insert", index * piece.length, "", piece, MigrationFixture.EDIT_GAP)
+        }
+        val longNote = MigrationNote(
+            TextLog(MigrationFixture.LONG_RECOVERY_ID, date, MigrationFixture.ZONE, null,
+                piece.repeat(history.size), history.last().atMillis, false),
+            history,
+        )
+        return listOf(oldText(MigrationFixture.STAGING_DELETE_ID, MigrationFixture.STAGING_DELETE_TEXT),
+            oldText(MigrationFixture.PRE_SYNC_ID, MigrationFixture.PRE_SYNC_TEXT), longNote)
+    }
 
     private fun objectWithId(id: String): FixtureDriveObject = objects[id] ?: throw DriveResponseException(404)
 
