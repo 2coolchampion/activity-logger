@@ -7,10 +7,11 @@ export type MigrationPayloadRef = {
 type Range = { session: string; first: number; last: number };
 type Window = Range & { index: number };
 
-// Each window carries up to 16 16-Ki UTF-16 parts. Group bounded windows into
-// one D1 round trip without accumulating an oversized response or one query per note.
+// Each statement returns up to 16 fragments. Pack short windows together to
+// reduce round trips while retaining the previous 256-row bound on batch results.
 const windowSize = 16;
-const windowsPerBatch = 16;
+const windowsPerBatch = 64;
+const fragmentsPerBatch = 256;
 
 export async function* readMigrationBatchGroups<T>(
   db: D1Database, ranges: Range[], projection: 'request_body' | "json_extract(request_body, '$.part') AS part",
@@ -32,12 +33,16 @@ export async function* readMigrationBatchGroups<T>(
   };
 
   let group: Window[] = [];
+  let fragments = 0;
   for (const window of windows()) {
-    group.push(window);
-    if (group.length === windowsPerBatch) {
+    const length = window.last - window.first + 1;
+    if (group.length === windowsPerBatch || fragments + length > fragmentsPerBatch) {
       yield await read(group);
       group = [];
+      fragments = 0;
     }
+    group.push(window);
+    fragments += length;
   }
   if (group.length) yield await read(group);
 }
