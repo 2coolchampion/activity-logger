@@ -6,7 +6,9 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Base64
 import android.view.accessibility.AccessibilityNodeInfo
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal class MigrationPreviewProbe(private val instrumentation: Instrumentation, private val requireOffline: Boolean) {
@@ -157,6 +159,117 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
         }
     }
 
+    fun runStaging(phase: String, args: Bundle) {
+        trustFixtureCertificate(Base64.decode(args.getString("fixture_cert"), Base64.DEFAULT))
+        if (phase == "stage-interrupt-before-commit") {
+            check(File(context.noBackupFilesDir, MigrationFixtureJournal.STAGING_DIRECTORY).deleteRecursively())
+        }
+        withStagingJournal { journal ->
+            val stage = checkNotNull(journal.history.migrationStage)
+            when (phase) {
+                "stage-interrupt-before-commit" -> {
+                    createPreview()
+                    val ids = preview(journal).notes.map { it.log.id }
+                    check(ids == listOf(MigrationFixture.CLEARED_ID, MigrationFixture.LEGACY_ID,
+                        MigrationFixture.STAGING_DELETE_ID, MigrationFixture.FORMATTED_ID))
+                    check(preview(journal).notes[1] == MigrationFixture.legacy)
+                    click("Start private upload")
+                    node("Connect private staging fixture")
+                    setText(node("fixture origin field") { it.isEditable && !it.isPassword }, args.getString("fixture_origin")!!)
+                    setText(node("staging key field") { it.isEditable && it.isPassword }, args.getString("fixture_key")!!)
+                    click("Upload verified text")
+                    awaitUploadFailure()
+                    check(stage.status()?.batches == 0L && stage.status()?.pending == true)
+                }
+                "stage-lost-reply-and-edit" -> {
+                    click("Resume private upload")
+                    awaitUploadFailure()
+                    check(stage.status()?.batches == 0L)
+                    val removable = noteCard(MigrationFixture.STAGING_DELETE_TEXT)
+                    check(removable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
+                    click("Move to Trash")
+                    node("undo after staging deletion") { it.text?.toString() == "Undo" }
+                    check(journal.history.getNote(MigrationFixture.STAGING_DELETE_ID)?.trashedAtMillis != null)
+
+                    setEditorText(MigrationFixture.FORMATTED_TEXT, editedDuringStaging)
+                    val editor = editorText(editedDuringStaging)
+                    check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 2)
+                    }))
+                    click("Underline")
+                    click("Back")
+                    noteCard(editedDuringStaging)
+                    click("Add text note")
+                    setText(editorText(""), createdDuringStaging)
+                    editorText(createdDuringStaging)
+                    click("Back")
+                    noteCard(createdDuringStaging)
+                    assertLaterLocalState(journal)
+                    check(stage.status()?.batches == 0L && stage.status()?.pending == true)
+                }
+                "stage-reopen-offline" -> {
+                    assertOffline()
+                    node("Resume private upload")
+                    assertLaterLocalState(journal)
+                    check(stage.status()?.batches == 0L && stage.status()?.pending == true)
+                }
+                "stage-resume-and-verify" -> {
+                    click("Resume private upload")
+                    node("verified private stage") { it.text?.startsWith("Verified private stage · checkpoint ") == true }
+                    check(stage.status()?.manifest == journal.history.stagedMigrationCheckpoint()?.manifest)
+                    check(stage.status()?.pending == false)
+                    assertLaterLocalState(journal)
+                }
+                "stage-reject-changed-data" -> {
+                    val status = checkNotNull(stage.status())
+                    click(if (status.manifest == null) "Resume private upload" else "Verify private stage")
+                    awaitUploadFailure()
+                    check(stage.status()?.manifest == null)
+                    assertLaterLocalState(journal)
+                }
+                else -> error("Unknown staging fixture phase")
+            }
+        }
+    }
+
+    private fun withStagingJournal(action: (MigrationFixtureJournal) -> Unit) {
+        val launcher = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val monitor = instrumentation.addMonitor(FixtureMigrationActivity::class.java.name, null, false)
+        try {
+            openMenu("Local migration preview")
+            click("Open staged upload journal")
+            val activity = instrumentation.waitForMonitorWithTimeout(monitor, 30_000) as? FixtureMigrationActivity
+                ?: error("The fixture menu did not open the staged upload journal")
+            try {
+                node("Staged upload fixture journal")
+                action(checkNotNull(activity.migrationFixture))
+            } finally {
+                instrumentation.runOnMainSync { activity.finish() }
+            }
+        } finally {
+            instrumentation.removeMonitor(monitor)
+            instrumentation.runOnMainSync { launcher.finish() }
+        }
+    }
+
+    private fun awaitUploadFailure() {
+        node("private upload failure") { it.text?.startsWith("Private upload stopped.") == true }
+    }
+
+    private fun assertLaterLocalState(journal: MigrationFixtureJournal) {
+        val note = checkNotNull(journal.history.getNote(MigrationFixture.FORMATTED_ID))
+        check(note.text == editedDuringStaging)
+        check(NoteFormatting.decode(note.formatJson, note.text).any { it.style == NoteStyle.UNDERLINE && it.start == 0 && it.end == 2 })
+        check(journal.history.getNote(MigrationFixture.STAGING_DELETE_ID)?.trashedAtMillis != null)
+        val created = journal.history.journalSnapshot().filterIsInstance<TextLog>().single { it.text == createdDuringStaging }
+        check(!created.draft)
+        check(journal.history.getNote(MigrationFixture.LEGACY_ID) == MigrationFixture.legacy.log)
+        check(journal.history.getNote(MigrationFixture.CLEARED_ID) == MigrationFixture.cleared.log)
+        check(journal.history.audioFile(MigrationFixture.VOICE_ID).length() > 0)
+    }
+
     private fun assertOffline() {
         if (requireOffline) {
             val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -210,7 +323,10 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     }
 
     private fun setEditorText(original: String, replacement: String) {
-        val editor = openEditor(original)
+        setText(openEditor(original), replacement)
+    }
+
+    private fun setText(editor: AccessibilityNodeInfo, replacement: String) {
         val input = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, replacement) }
         check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input)) { "The normal note editor could not save the fixture edit" }
     }
@@ -281,4 +397,9 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
 
     private fun describes(node: AccessibilityNodeInfo, label: String): Boolean =
         node.text?.toString() == label || node.contentDescription?.toString() == label
+
+    private companion object {
+        const val editedDuringStaging = MigrationFixture.FORMATTED_TEXT + "!"
+        const val createdDuringStaging = "New local note while the batch is pending"
+    }
 }

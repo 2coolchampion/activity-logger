@@ -23,6 +23,15 @@ class RestoreProbeInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        val migrationPhase = probeArguments.getString("migration_phase")
+        if (migrationPhase != null) {
+            runProbe(1, migrationPhase, total = 1) {
+                MigrationPreviewProbe(this, requireOffline = migrationPhase == "stage-reopen-offline")
+                    .runStaging(migrationPhase, probeArguments)
+            }
+            finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })
+            return
+        }
         val phase = probeArguments.getString("fixture_phase")
         if (phase != null) {
             runProbe(1, phase, total = 1) { FixtureSyncProbe(this, probeArguments).run(phase) }

@@ -80,6 +80,7 @@ internal fun MigrationPreviewPanel(journal: MigrationFixtureJournal) {
                 TextButton(enabled = !preparing, onClick = journal::discardPreview) { Text("Discard preview") }
             }
         }
+        if (journal.staging) MigrationUploadPanel(journal)
         HorizontalDivider()
     }
 

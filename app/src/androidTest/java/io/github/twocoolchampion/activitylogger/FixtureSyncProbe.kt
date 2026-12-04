@@ -202,17 +202,6 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
         error("Missing fixture state $description")
     }
 
-    private fun trustFixtureCertificate(pem: ByteArray) {
-        val cert = CertificateFactory.getInstance("X.509").generateCertificate(pem.inputStream())
-        val keystore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-            load(null, null)
-            setCertificateEntry("local-fixture", cert)
-        }
-        val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(keystore) }
-        val ssl = SSLContext.getInstance("TLS").apply { init(null, managers.trustManagers, null) }
-        HttpsURLConnection.setDefaultSSLSocketFactory(ssl.socketFactory)
-    }
-
     private fun edit(button: String, text: String) {
         click(button)
         val field = awaitNode("note editor") { it.isEditable }
@@ -277,4 +266,15 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
         }
         return null
     }
+}
+
+internal fun trustFixtureCertificate(pem: ByteArray) {
+    val cert = CertificateFactory.getInstance("X.509").generateCertificate(pem.inputStream())
+    val keystore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+        load(null, null)
+        setCertificateEntry("local-fixture", cert)
+    }
+    val managers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(keystore) }
+    val ssl = SSLContext.getInstance("TLS").apply { init(null, managers.trustManagers, null) }
+    HttpsURLConnection.setDefaultSSLSocketFactory(ssl.socketFactory)
 }

@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "activity-logger-staging-fixture",
+  "main": "src/staging-fixture.ts",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "PUBLIC_ORIGIN": "http://127.0.0.1:8787",
+    "SYNCED_QUERY_FIXTURE": "true"
+  },
+  "d1_databases": [
+    { "binding": "STAGE", "database_name": "activity-logger-stage-fixture", "migrations_dir": "staging-fixture-migrations" },
+    { "binding": "NOTES", "database_name": "activity-logger-stage-shared-fixture" },
+    { "binding": "SYNC", "database_name": "activity-logger-stage-sync-fixture", "migrations_dir": "fixture-migrations" }
+  ],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }]
+}

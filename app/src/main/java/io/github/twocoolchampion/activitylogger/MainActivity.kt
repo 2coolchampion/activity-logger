@@ -145,7 +145,15 @@ open class MainActivity : ComponentActivity() {
                     AlertDialog(
                         onDismissRequest = { chooseFixture = false },
                         title = { Text("Local migration preview") },
-                        text = { Text("Open a disposable journal with synthetic entries or restore a fixture backup offline.") },
+                        text = {
+                            Column {
+                                Text("Open a disposable journal with synthetic entries or restore a fixture backup offline.")
+                                TextButton(onClick = {
+                                    chooseFixture = false
+                                    startActivity(FixtureMigrationActivity.stagingIntent(this@MainActivity))
+                                }) { Text("Open staged upload journal") }
+                            }
+                        },
                         confirmButton = {
                             TextButton(onClick = {
                                 chooseFixture = false
