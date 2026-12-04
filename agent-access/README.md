@@ -101,3 +101,76 @@ node fixtures/sync-client.mjs send < deletion.json
 Resume sync on Android. The original disappears. Open **Recover deleted edits**, check the complete offline text and tap **Copy offline edit**. To create a separate note, tap **Save as new note** and **Done**. You can compare the new ID with the original using Client B's feed or snapshot. For a retry check, tap **Drop next reply** before resuming; once **Retry saved write** appears, restart the app and use that action.
 
 The fixture's Client B can run `node fixtures/sync-client.mjs compact` to trim its feed to the latest checkpoint. A client with an older retained cursor gets HTTP 410 (`resync_required`). `node fixtures/sync-client.mjs snapshot` returns the accepted notes, retired identities and checkpoint. Resume with `feed CHECKPOINT`. Compact only while running a disposable fixture proof, since it forces other stale fixture readers to refresh.
+
+## Test one approved synced-text query
+
+Use the separate local query fixture and a new persistence directory. The fixture
+combines synthetic accepted revisions with a separately seeded selected-copy
+database. Generate a local owner code and two fixture keys for the environment
+file. OpenCode v2.4.4 can use local dynamic registration with a loopback redirect.
+
+```sh
+fixture_dir="$(mktemp -d)"
+(
+  umask 077
+  for name in OWNER_ACCESS_CODE FIXTURE_KEY_A FIXTURE_KEY_B; do
+    printf '%s=%s\n' "$name" "$(openssl rand -hex 32)"
+  done > "$fixture_dir/credentials"
+)
+npx wrangler d1 migrations apply SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
+npx wrangler d1 migrations apply NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
+npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query.sql
+npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy.sql
+npx wrangler dev --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc \
+  --env-file "$fixture_dir/credentials" --port 8787 --var ENABLE_DCR:true
+```
+
+OpenCode settings for an isolated project:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "activity-logger-fixture": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8787/mcp",
+        "oauth": {
+          "scope": "notes:synced-query offline_access",
+          "redirect_uri": "http://127.0.0.1:19876/callback"
+        }
+      }
+    }
+  }
+}
+```
+
+Run `opencode mcp auth activity-logger-fixture` and use the local owner code in
+the browser. Ask OpenCode to request synced notes created from November 30
+through December 2, 2026 in Europe/Zagreb. Open the `approval_url` from the tool
+result and enter the owner code to review the connection, dataset, date field
+and bounds. Select **Approve once** or **Deny**. The browser confirms the
+decision. The agent can then call `list_synced_notes` with that `execution_id`.
+
+- With two local date inputs, both displayed dates are inclusive. With two RFC
+  3339 inputs, the lower instant is inclusive and the upper instant is exclusive.
+  The selected time zone determines the local date shown in results.
+- The owner has 10 minutes to decide, and the agent has 10 minutes after approval
+  to start the query. A started execution lasts 15 minutes. Its first call
+  freezes the ordered accepted revisions. Call again with the same
+  `execution_id` and optional `cursor` to retry a lost response. Pages skip notes
+  that have since been withdrawn or deleted through the fixture API. Previously
+  returned cursors still work, and references to deleted notes stop resolving.
+- `get_synced_notes` reads up to ten complete texts by `refs` in the same execution.
+  On list and detail calls, `include_metadata` adds exact timestamps and capture
+  zone. An edit leaves the selected revision intact for existing approved runs.
+- The synthetic seed starts with bike and lunch at the same instant, plus
+  UTC and Europe/Zagreb boundary cases, private staged text, and a legacy copy
+  with the bike's ID. Use a separate OpenCode connection with
+  `notes:read offline_access` to verify the legacy tool surface.
+- To sync a third note between pages, send a fixture operation with
+  `journalId: "synthetic-walk"`, a fresh operation UUID, note ID
+  `10000000-0000-4000-8000-000000000023`, `baseRevision: null`,
+  `text: "Walked 5 minutes."`, and `occurredAt: "2026-12-02T10:00:00Z"`.
+  Send it to `POST /v1/fixture/operations` with a fixture key.
+  `fixtures/synced-query-delete-lunch.sql` simulates withdrawing lunch from
+  current visibility while keeping its fixture history for the isolation test.

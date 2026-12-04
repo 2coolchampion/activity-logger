@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,6 +28,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -85,7 +87,7 @@ internal fun VoiceScreen(
     status: RecordingStatus,
     saved: RecordingStatus.Saved?,
     history: VoiceHistory,
-    noteSharing: NoteSharing,
+    noteSharing: NoteSharing?,
     editor: NoteEditor?,
     savingNote: Boolean,
     journalUndo: JournalUndo?,
@@ -102,7 +104,7 @@ internal fun VoiceScreen(
     onDeletePermanently: (Set<String>) -> Unit,
     onOpenVoice: (VoiceLog) -> Unit,
     onJournalUndo: (JournalUndo) -> Unit,
-    onRecord: () -> Unit,
+    onRecord: (() -> Unit)?,
     onStop: (String) -> Unit,
     onPause: (String, Boolean) -> Unit,
     onPreview: (String) -> Unit,
@@ -114,15 +116,17 @@ internal fun VoiceScreen(
     onSettings: () -> Unit,
     onBackup: (() -> Unit)? = null,
     onFixtureSync: (() -> Unit)? = null,
-    onAppearance: () -> Unit,
-    onHistorySettings: () -> Unit,
+    onFixtureMigration: (() -> Unit)? = null,
+    fixturePanel: @Composable (() -> Unit)? = null,
+    onAppearance: (() -> Unit)?,
+    onHistorySettings: (() -> Unit)?,
     extras: @Composable (() -> Unit)? = null,
 ) {
     val snackbar = remember { SnackbarHostState() }
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var range by rememberSaveable { mutableStateOf(FeedRange.TODAY) }
+    var range by rememberSaveable { mutableStateOf(if (fixturePanel == null) FeedRange.TODAY else FeedRange.ALL) }
     var selection by remember { mutableStateOf(emptyMap<String, Boolean>()) }
     val selectedIds = selection.keys
     val selectedNotes = selection.filterValues { it }.keys
@@ -194,14 +198,16 @@ internal fun VoiceScreen(
     BackHandler(enabled = selecting) { selection = emptyMap() }
     BackHandler(enabled = editor == null && recordingId != null) { discardId = recordingId }
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
-    shareIds?.let { ids ->
-        ShareNotesDialog(ids, history, noteSharing, onDismiss = { shareIds = null }, onShared = { count ->
-            shareIds = null
-            selection = emptyMap()
-            scope.launch { snackbar.showSnackbar(if (count == 1) "Note shared" else "$count notes shared") }
-        })
+    if (noteSharing != null) {
+        shareIds?.let { ids ->
+            ShareNotesDialog(ids, history, noteSharing, onDismiss = { shareIds = null }, onShared = { count ->
+                shareIds = null
+                selection = emptyMap()
+                scope.launch { snackbar.showSnackbar(if (count == 1) "Note shared" else "$count notes shared") }
+            })
+        }
+        if (showSharedNotes) SharedNotesDialog(noteSharing, onDismiss = { showSharedNotes = false })
     }
-    if (showSharedNotes) SharedNotesDialog(noteSharing, onDismiss = { showSharedNotes = false })
     if (discardId != null && discardId == recordingId) {
         AlertDialog(
             onDismissRequest = { discardId = null },
@@ -229,21 +235,24 @@ internal fun VoiceScreen(
                 if (onBackup != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onBackup() }
                 }) { Text("Backup and restore") }
-                TextButton(onClick = {
+                if (noteSharing != null) TextButton(onClick = {
                     scope.launch { drawer.close(); showSharedNotes = true }
                 }) { Text("Shared notes") }
-                TextButton(onClick = {
+                if (onAppearance != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onAppearance() }
                 }) { Text("Appearance and previews") }
                 TextButton(onClick = {
                     scope.launch { drawer.close(); showTrash = true }
                 }) { Text("Trash") }
-                TextButton(onClick = {
+                if (onHistorySettings != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onHistorySettings() }
                 }) { Text("Note history") }
                 if (onFixtureSync != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onFixtureSync() }
                 }) { Text("Synthetic sync") }
+                if (onFixtureMigration != null) TextButton(onClick = {
+                    scope.launch { drawer.close(); onFixtureMigration() }
+                }) { Text("Local migration preview") }
                 if (extras != null) Box(Modifier.padding(horizontal = 16.dp)) { extras() }
             }
         },
@@ -261,7 +270,7 @@ internal fun VoiceScreen(
                         FloatingActionButton(onClick = { onNewNote(null) }, shape = CircleShape) {
                             Icon(painterResource(R.drawable.ic_edit_note), "Add text note")
                         }
-                        FloatingActionButton(onClick = onRecord, shape = CircleShape) {
+                        if (onRecord != null) FloatingActionButton(onClick = onRecord, shape = CircleShape) {
                             Icon(painterResource(R.drawable.ic_microphone), "Add voice note")
                         }
                     }
@@ -269,7 +278,8 @@ internal fun VoiceScreen(
             },
         ) { insets ->
             if (editor != null) {
-                Box(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {
+                Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {
+                    fixturePanel?.invoke()
                     NoteEditorPanel(editor, savingNote, notice, onNoteChange, onFinishNote, loadHistory)
                 }
                 return@Scaffold
@@ -278,6 +288,7 @@ internal fun VoiceScreen(
                 modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).padding(horizontal = 12.dp)
                     .then(if (showSearch) Modifier.imePadding() else Modifier),
             ) {
+                fixturePanel?.invoke()
                 val error = notice?.message ?: (status as? RecordingStatus.Failed)?.message
                 if (error != null) {
                     Text(
@@ -326,7 +337,7 @@ internal fun VoiceScreen(
                                     selection = emptyMap()
                                     if (showTrash) onDeletePermanently(targets) else onMoveToTrash(targets)
                                 }) { Text(if (showTrash) "Delete permanently" else "Move to Trash") }
-                                if (!showTrash && selectedNotes.isNotEmpty()) TextButton(onClick = {
+                                if (noteSharing != null && !showTrash && selectedNotes.isNotEmpty()) TextButton(onClick = {
                                     if (selectedNotes.size <= MAX_SHARED_NOTES_PER_BATCH) shareIds = selectedNotes
                                     else scope.launch { snackbar.showSnackbar("Select up to $MAX_SHARED_NOTES_PER_BATCH notes to share.") }
                                 }) { Text("Share with agents") }
@@ -347,7 +358,13 @@ internal fun VoiceScreen(
                                     label = { Text("Search all notes or dates") }, singleLine = true)
                             }
                         } else {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (fixturePanel != null || onFixtureMigration != null) {
+                                    IconButton(onClick = { scope.launch { drawer.open() } }, modifier = Modifier.size(36.dp)) {
+                                        Icon(painterResource(R.drawable.ic_journal_menu), "Open journal menu")
+                                    }
+                                }
                                 for (choice in FeedRange.entries) {
                                     FilterChip(
                                         selected = range == choice,
@@ -370,6 +387,7 @@ internal fun VoiceScreen(
                                 previewOrPlayback, selectedIds, !showTrash && !showSearch && !selecting,
                                 onPlay, waveformFile, waveforms, playback::seek, onEditNote, onOpenVoice,
                                 onRestore, ::toggleSelection, onBackup,
+                                if (fixturePanel == null) "Restore from Google Drive" else "Restore fixture backup",
                             )
                         }
                     }
@@ -423,6 +441,7 @@ private fun PagedJournal(
     onRestore: (String) -> Unit,
     onSelect: (FeedRow) -> Unit,
     onBackup: (() -> Unit)?,
+    restoreLabel: String,
 ) {
     val entries = remember { mutableStateListOf<FeedRow>() }
     var request by remember { mutableStateOf<FeedPosition?>(null) }
@@ -468,7 +487,7 @@ private fun PagedJournal(
                 bounds != null -> "No logs in this date range."
                 else -> "No logs yet."
             }, Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (offerRestore && onBackup != null) TextButton(onClick = onBackup) { Text("Restore from Google Drive") }
+            if (offerRestore && onBackup != null) TextButton(onClick = onBackup) { Text(restoreLabel) }
         } else if (!failed) {
             CircularProgressIndicator(Modifier.padding(12.dp))
         }

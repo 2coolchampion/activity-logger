@@ -283,3 +283,9 @@ internal class BackupEngine(
         }
     }
 }
+
+internal fun VoiceHistory.restoreGeneration(
+    generation: BackupGeneration,
+    activateWith: (() -> Unit) -> Unit,
+    engine: () -> BackupEngine,
+) = restoreFrom(activateWith = activateWith) { stage -> engine().restore(generation, stage) }

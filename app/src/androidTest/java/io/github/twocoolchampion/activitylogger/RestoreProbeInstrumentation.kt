@@ -31,7 +31,7 @@ class RestoreProbeInstrumentation : Instrumentation() {
         }
         runProbe(1, "restoredRecordingDecodes") {
             withFixture { history ->
-                val original = context.assets.open("restore-tone.m4a").use { it.readBytes() }
+                val original = targetContext.assets.open(MigrationFixture.TONE_ASSET).use { it.readBytes() }
                 history.restoreFrom { stage -> prepareRecording(stage, original) }
 
                 val restored = history.audioFile(RECORDING_ID)
@@ -51,10 +51,16 @@ class RestoreProbeInstrumentation : Instrumentation() {
                 check(!history.audioFile(RECORDING_ID).exists())
             }
         }
+        val migration = MigrationPreviewProbe(this, probeArguments.getString("require_offline") == "true")
+        runProbe(3, "seededMigrationPreviewPreservesJournal", check = migration::seededCheckpoint)
+        runProbe(4, "driveV1RestorePreviewsLegacySave", check = migration::restoreV1)
+        runProbe(5, "driveV2RestorePreviewsExactHistory", check = migration::restoreV2)
+        runProbe(6, "damagedDriveObjectsLeaveJournalEmpty", check = migration::damagedBackups)
+        runProbe(7, "restoreRechecksEmptyJournalBeforeCommit", check = migration::journalPopulatedDuringRestore)
         finish(Activity.RESULT_OK, Bundle())
     }
 
-    private fun runProbe(number: Int, name: String, total: Int = 2, check: () -> Unit) {
+    private fun runProbe(number: Int, name: String, total: Int = 7, check: () -> Unit) {
         val status = Bundle().apply {
             putString("id", "ActivityLoggerRestoreProbe")
             putString("class", this@RestoreProbeInstrumentation.javaClass.name)
