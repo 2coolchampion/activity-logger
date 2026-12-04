@@ -90,6 +90,12 @@ jobs:
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
-          ./gradlew :app:connectedDebugAndroidTest
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.require_offline=true
+          adb shell cmd connectivity airplane-mode disable
+          adb shell svc wifi enable
+          adb shell svc data enable
           cd agent-access
           node --test test/android-fixture-probe.mjs

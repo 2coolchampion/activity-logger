@@ -12,21 +12,26 @@ android {
         applicationId = "io.github.twocoolchampion.activitylogger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
+        versionCode = 12
         versionName = "0.6.0"
         testInstrumentationRunner = "io.github.twocoolchampion.activitylogger.RestoreProbeInstrumentation"
         buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "false")
+        buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "false")
     }
 
-    sourceSets.named("androidTest") { assets.srcDir("src/test/resources") }
+    sourceSets.named("test") { resources.srcDir("src/main/assets/migration-fixture") }
 
     buildTypes {
-        getByName("debug") { buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "true") }
+        getByName("debug") {
+            buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "true")
+            buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
+        }
         create("phoneTest") {
             initWith(getByName("debug"))
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
+            buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }

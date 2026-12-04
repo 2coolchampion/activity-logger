@@ -226,23 +226,12 @@ internal fun BackupScreen(onBack: () -> Unit) {
                     }
                 }) { Text("Restore from Google Drive") }
 
-                val listed = generations
-                if (listed != null) {
-                    HorizontalDivider()
-                    Text("Backup generations", style = MaterialTheme.typography.titleMedium)
-                    if (listed.isEmpty()) Text("No backup generations were found.")
-                    listed.forEach { generation ->
-                        OutlinedButton(
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !working,
-                            onClick = {
-                                runOnIo {
-                                    repository.restoreEligibility().requireEmpty()
-                                    scope.launch { selection = generation }
-                                }
-                            },
-                        ) { Text("${date.format(Date(generation.date))} · ${generation.count} logs" +
-                            generation.folderName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()) }
+                generations?.let { available ->
+                    BackupGenerationList(available, working, date) { generation ->
+                        runOnIo {
+                            repository.restoreEligibility().requireEmpty()
+                            scope.launch { selection = generation }
+                        }
                     }
                 }
 
@@ -307,38 +296,28 @@ internal fun BackupScreen(onBack: () -> Unit) {
     }
 
     selection?.let { chosen ->
-        AlertDialog(
-            onDismissRequest = { selection = null },
-            title = { Text("Restore ${chosen.count} logs?") },
-            text = { Text("Activity Logger verifies the entire backup before restoring it. Restore requires an empty local journal.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    selection = null
-                    runOnIo("Verifying and restoring backup…") {
-                        val operation = currentCoroutineContext()
-                        val accountId = state.accountId
-                        val destinationRevision = state.destinationRevision
-                        repository.restoreFrom(
-                            activateWith = { activate ->
-                                synchronized(DriveBackup.lock) {
-                                    operation.ensureActive()
-                                    check(state.accountId == accountId && state.destinationRevision == destinationRevision) {
-                                        "The linked Google Drive account or backup folder changed."
-                                    }
-                                    activate()
-                                    state.updateStatus("Restore verified. Your local journal is ready.")
-                                }
-                            },
-                        ) { stage ->
-                            operation.ensureActive()
-                            DriveBackup.engine(context, state) { operation.isActive }.restore(chosen, stage)
+        ConfirmBackupRestore(chosen, onDismiss = { selection = null }) {
+            selection = null
+            runOnIo("Verifying and restoring backup…") {
+                val operation = currentCoroutineContext()
+                val accountId = state.accountId
+                val destinationRevision = state.destinationRevision
+                repository.restoreGeneration(chosen, activateWith = { activate ->
+                    synchronized(DriveBackup.lock) {
+                        operation.ensureActive()
+                        check(state.accountId == accountId && state.destinationRevision == destinationRevision) {
+                            "The linked Google Drive account or backup folder changed."
                         }
-                        scope.launch { message = "Restored and verified ${chosen.count} logs." }
+                        activate()
+                        state.updateStatus("Restore verified. Your local journal is ready.")
                     }
-                }) { Text("Verify and restore") }
-            },
-            dismissButton = { TextButton(onClick = { selection = null }) { Text("Cancel") } },
-        )
+                }) {
+                    operation.ensureActive()
+                    DriveBackup.engine(context, state) { operation.isActive }
+                }
+                scope.launch { message = "Restored and verified ${chosen.count} logs." }
+            }
+        }
     }
 
     if (failedRemoval == null) restoreBlockers?.let { blockers ->
@@ -395,6 +374,39 @@ internal fun BackupScreen(onBack: () -> Unit) {
             dismissButton = { TextButton(onClick = { failedRemoval = null }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+internal fun BackupGenerationList(
+    generations: List<BackupGeneration>,
+    working: Boolean,
+    date: DateFormat,
+    onSelect: (BackupGeneration) -> Unit,
+) {
+    HorizontalDivider()
+    Text("Backup generations", style = MaterialTheme.typography.titleMedium)
+    if (generations.isEmpty()) Text("No backup generations were found.")
+    for (generation in generations) {
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !working,
+            onClick = { onSelect(generation) },
+        ) {
+            Text("${date.format(Date(generation.date))} · ${generation.count} logs" +
+                generation.folderName.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty())
+        }
+    }
+}
+
+@Composable
+internal fun ConfirmBackupRestore(generation: BackupGeneration, onDismiss: () -> Unit, onRestore: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Restore ${generation.count} logs?") },
+        text = { Text("Activity Logger verifies the entire backup before restoring it. Restore requires an empty local journal.") },
+        confirmButton = { TextButton(onClick = onRestore) { Text("Verify and restore") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 @Composable
