@@ -108,7 +108,7 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
             val offset = if (final) 0 else accepted.getInt("offset") + accepted.getString("part").length
             val sequence = if (final) accepted.getLong("sequence") else state.sequence
             db.execSQL("""UPDATE migration_stage_session SET batches = ?, sequence = ?, offset = ?, pending = NULL
-                WHERE slot = 1""", arrayOf(batch.number, sequence, offset))
+                WHERE slot = 1""", arrayOf<Any>(batch.number, sequence, offset))
         }
     }
 

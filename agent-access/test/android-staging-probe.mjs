@@ -87,24 +87,50 @@ test('Android resumes a private text stage after interruption, later local saves
   assert.ok(batches.some((batch) => batch.noteId === 'fixture-staging-delete' && batch.part === null));
   assert.ok(batches.every((batch) => !['fixture-trash', 'fixture-draft', 'fixture-tone'].includes(batch.noteId)));
 
+  const expectedNotes = retainedNotes(rows);
   for (const breakage of ['missing', 'altered', 'extra']) {
-    const original = JSON.parse(rows[0].request_body);
+    // A later edit restores the Unicode note's expected ID, so replacing its earlier version adds only an extra ID.
+    const target = breakage === 'extra' ? rows.find((row) => JSON.parse(row.request_body).noteId === 'fixture-unicode') : rows[0];
+    const original = JSON.parse(target.request_body);
     if (breakage === 'missing') {
-      stageSql(worker, 'DELETE FROM staged_text_batches WHERE batch_number = 1');
+      stageSql(worker, `DELETE FROM staged_text_batches WHERE batch_number = ${target.batch_number}`);
     } else {
       const note = JSON.parse(original.part);
       if (breakage === 'altered') note.text = 'Different private text';
       else note.id = 'unexpected-note';
       const changed = JSON.stringify({ ...original, noteId: note.id, part: JSON.stringify(note) });
-      stageSql(worker, `UPDATE staged_text_batches SET request_body = ${literal(changed)} WHERE batch_number = 1`);
+      stageSql(worker, `UPDATE staged_text_batches SET request_body = ${literal(changed)} WHERE batch_number = ${target.batch_number}`);
+      if (breakage === 'extra') {
+        const actual = retainedNotes(stagedRows());
+        assert.deepEqual([...actual.keys()].sort(), [...expectedNotes.keys(), 'unexpected-note'].sort());
+        for (const [id, payload] of expectedNotes) assert.deepEqual(actual.get(id), payload);
+      }
     }
     await phase('stage-reject-changed-data');
     stageSql(worker, `INSERT INTO staged_text_batches (session_id,batch_number,request_body)
-      VALUES (${literal(rows[0].session_id)},1,${literal(rows[0].request_body)})
+      VALUES (${literal(target.session_id)},${target.batch_number},${literal(target.request_body)})
       ON CONFLICT (session_id,batch_number) DO UPDATE SET request_body=excluded.request_body`);
     t.diagnostic(`Android rejected the ${breakage} data and kept the latest local work after restart.`);
   }
 });
+
+function retainedNotes(rows) {
+  const notes = new Map();
+  let payload = '';
+  for (const row of rows) {
+    const batch = JSON.parse(row.request_body);
+    if (batch.part === null) {
+      notes.delete(batch.noteId);
+      continue;
+    }
+    payload += batch.part;
+    if (batch.final) {
+      notes.set(batch.noteId, JSON.parse(payload));
+      payload = '';
+    }
+  }
+  return notes;
+}
 
 function stageSql(worker, sql) {
   worker.wrangle('d1', 'execute', 'STAGE', '--command', sql);
