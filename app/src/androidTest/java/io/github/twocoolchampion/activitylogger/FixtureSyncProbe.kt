@@ -240,10 +240,14 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
     }
 
     private fun click(label: String) {
-        val target = awaitNode(label) { it.text?.toString() == label && it.isEnabled }
-        var clickable: AccessibilityNodeInfo? = target
-        while (clickable != null && !clickable.isClickable) clickable = clickable.parent
-        check(clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { "Could not click $label" }
+        // A visible label can become disabled when background sync starts.
+        // Keep polling until the matching control accepts the click.
+        awaitNode("clickable $label") { node ->
+            if (node.text?.toString() != label || !node.isEnabled) return@awaitNode false
+            var clickable: AccessibilityNodeInfo? = node
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+            clickable?.let { it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
+        }
     }
 
     private fun node(text: String) = awaitNode(text) { it.text?.toString() == text }
