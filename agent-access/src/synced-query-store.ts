@@ -2,7 +2,9 @@ import { fixtureJournal } from './fixture-journal';
 
 export const syncedScope = 'notes:synced-query';
 export const approvalPath = '/owner/synced-query/';
+export const grantPath = '/owner/synced-read-grants';
 export const approvalWindowMs = 10 * 60 * 1000;
+const grantLifetimeMs = 30 * 24 * 60 * 60 * 1000;
 const executionWindowMs = 15 * 60 * 1000;
 const dataset = 'synced-text';
 const activeJournal = `EXISTS (SELECT 1 FROM synced_fixture_journals j WHERE j.journal = q.journal AND j.active = 1)`;
@@ -34,6 +36,7 @@ type StoredQuery = {
   to_display: string;
   whole_days: number;
   connection_label: string;
+  credential_expires_at_ms: number | null;
 };
 
 type Item = {
@@ -45,37 +48,103 @@ type Item = {
   capture_zone: string | null;
 };
 
-const availableRequest = `q.id = ?1 AND q.owner = ?2 AND q.connection = ?3 AND q.dataset = '${dataset}'
-    AND q.journal = '${fixtureJournal}' AND q.expires_at_ms > ?4 AND ${activeJournal}`;
+type Grant = {
+  id: string;
+  label: string;
+  approved_at_ms: number;
+  expires_at_ms: number;
+};
 
-export async function makeRequest(db: D1Database, owner: string, connection: Connection, scope: Scope) {
+const activeGrant = 'g.revoked_at_ms IS NULL AND g.expires_at_ms > ?4';
+const grantScope = `g.owner = q.owner AND g.connection = q.connection
+  AND g.journal = q.journal AND g.dataset = q.dataset`;
+
+const availableRequest = `q.id = ?1 AND q.owner = ?2 AND q.connection = ?3 AND q.dataset = '${dataset}'
+    AND q.journal = '${fixtureJournal}' AND q.expires_at_ms > ?4 AND ${activeJournal}
+    AND (q.grant_id IS NULL OR EXISTS (SELECT 1 FROM synced_read_grants g
+      WHERE g.id = q.grant_id AND ${grantScope} AND ${activeGrant}))`;
+
+export async function makeRequest(
+  db: D1Database, owner: string, connection: Connection, scope: Scope, credentialExpiresAtMs: number | null,
+) {
   const id = crypto.randomUUID();
   const now = Date.now();
-  await db.batch([
+  const [, , inserted] = await db.batch<{ status: 'pending' | 'approved' }>([
     db.prepare('DELETE FROM synced_query_requests WHERE expires_at_ms <= ?').bind(now),
-    db.prepare(`INSERT INTO synced_query_requests
-      (id, owner, connection, connection_label, journal, dataset, time_field, from_at_ms, to_at_ms,
-        time_zone, from_display, to_display, whole_days, status, expires_at_ms)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)
-      .bind(id, owner, connection.id, connection.label, fixtureJournal, dataset, scope.field, scope.fromMs,
-        scope.toMs, scope.zone, scope.fromDisplay, scope.toDisplay, Number(scope.wholeDays), now + approvalWindowMs),
+    db.prepare(`WITH current_grant AS (
+        SELECT g.id FROM synced_read_grants g JOIN synced_fixture_journals j ON j.journal = g.journal
+        WHERE g.owner = ?2 AND g.connection = ?3 AND g.journal = '${fixtureJournal}' AND g.dataset = '${dataset}'
+          AND ${activeGrant} AND j.active = 1
+      ), selected AS (SELECT (SELECT id FROM current_grant) AS grant_id)
+      INSERT INTO synced_query_requests
+        (id, owner, connection, connection_label, journal, dataset, time_field, from_at_ms, to_at_ms,
+          time_zone, from_display, to_display, whole_days, status, expires_at_ms, grant_id, credential_expires_at_ms)
+      SELECT ?1, ?2, ?3, ?5, '${fixtureJournal}', '${dataset}', ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+        CASE WHEN grant_id IS NULL THEN 'pending' ELSE 'approved' END, ?13, grant_id, ?14 FROM selected`)
+      .bind(id, owner, connection.id, now, connection.label, scope.field, scope.fromMs, scope.toMs,
+        scope.zone, scope.fromDisplay, scope.toDisplay, Number(scope.wholeDays), now + approvalWindowMs, credentialExpiresAtMs),
+    db.prepare('SELECT status FROM synced_query_requests WHERE id = ?').bind(id),
   ]);
-  return id;
+  return { id, status: inserted.results[0].status };
 }
 
+const pendingRequest = `q.id = ?1 AND q.owner = ?2 AND q.dataset = '${dataset}' AND q.journal = '${fixtureJournal}'
+  AND q.status = 'pending' AND q.expires_at_ms > ?3 AND ${activeJournal}`;
+
 export function ownerReview(db: D1Database, owner: string, id: string) {
-  return db.prepare(`SELECT q.* FROM synced_query_requests q
-    WHERE q.id = ? AND q.owner = ? AND q.dataset = ? AND q.journal = ?
-      AND q.status = 'pending' AND q.expires_at_ms > ? AND ${activeJournal}`)
-    .bind(id, owner, dataset, fixtureJournal, Date.now()).first<StoredQuery>();
+  return db.prepare(`SELECT q.* FROM synced_query_requests q WHERE ${pendingRequest}`)
+    .bind(id, owner, Date.now()).first<StoredQuery>();
 }
 
 export async function ownerDecision(db: D1Database, owner: string, id: string, status: 'approved' | 'denied') {
   const now = Date.now();
-  const result = await db.prepare(`UPDATE synced_query_requests AS q SET status = ?, expires_at_ms = ?
-    WHERE q.id = ? AND q.owner = ? AND q.dataset = ? AND q.journal = ?
-      AND q.status = 'pending' AND q.expires_at_ms > ? AND ${activeJournal}`)
-    .bind(status, now + approvalWindowMs, id, owner, dataset, fixtureJournal, now).run();
+  const result = await db.prepare(`UPDATE synced_query_requests AS q SET status = ?4, expires_at_ms = ?5
+    WHERE ${pendingRequest}`).bind(id, owner, now, status, now + approvalWindowMs).run();
+  return result.meta.changes === 1;
+}
+
+export function grantDeadline(approvalTime: number) {
+  return approvalTime + grantLifetimeMs;
+}
+
+export async function grantReadAccess(db: D1Database, owner: string, requestId: string) {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const expiresAt = grantDeadline(now);
+  // The pending decision and its grant commit together. The same D1 write lock
+  // also prevents two pending requests creating overlapping grants for one connection.
+  const [inserted] = await db.batch([
+    db.prepare(`INSERT INTO synced_read_grants (id, owner, connection, journal, dataset, label, approved_at_ms, expires_at_ms)
+      SELECT ?4, q.owner, q.connection, q.journal, q.dataset, q.connection_label, ?3, ?5
+      FROM synced_query_requests q WHERE ${pendingRequest} AND q.credential_expires_at_ms >= ?5
+        AND NOT EXISTS (SELECT 1 FROM synced_read_grants g WHERE ${grantScope}
+          AND g.revoked_at_ms IS NULL AND g.expires_at_ms > ?3)`)
+      .bind(requestId, owner, now, id, expiresAt),
+    db.prepare(`UPDATE synced_query_requests AS q SET status = 'approved', expires_at_ms = ?5, grant_id = ?4
+      WHERE ${pendingRequest} AND EXISTS (SELECT 1 FROM synced_read_grants g WHERE g.id = ?4 AND ${grantScope})`)
+      .bind(requestId, owner, now, id, now + approvalWindowMs),
+  ]);
+  return inserted.meta.changes === 1 ? expiresAt : null;
+}
+
+const ownerGrant = `owner = ?1 AND journal = '${fixtureJournal}' AND dataset = '${dataset}'
+  AND revoked_at_ms IS NULL AND expires_at_ms > ?2`;
+
+export async function listGrants(db: D1Database, owner: string) {
+  const { results } = await db.prepare(`SELECT id, label, approved_at_ms, expires_at_ms FROM synced_read_grants
+    WHERE ${ownerGrant} ORDER BY approved_at_ms DESC, id`).bind(owner, Date.now()).all<Grant>();
+  return results;
+}
+
+export async function renameGrant(db: D1Database, owner: string, id: string, label: string) {
+  const result = await db.prepare(`UPDATE synced_read_grants SET label = ?4 WHERE ${ownerGrant} AND id = ?3`)
+    .bind(owner, Date.now(), id, label).run();
+  return result.meta.changes === 1;
+}
+
+export async function revokeGrant(db: D1Database, owner: string, id: string) {
+  const result = await db.prepare(`UPDATE synced_read_grants SET revoked_at_ms = ?2 WHERE ${ownerGrant} AND id = ?3`)
+    .bind(owner, Date.now(), id).run();
   return result.meta.changes === 1;
 }
 

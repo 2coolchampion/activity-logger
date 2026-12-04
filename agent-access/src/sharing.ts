@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { legacyCopiesOpen, legacySharingSuspendedMessage, legacyState } from './legacy-copy-cutover';
 
 const sharedId = z.string().regex(/^phone-[A-Za-z0-9_-]{1,128}$/);
 const timestamp = z.number().int().min(0).max(253402300799999);
@@ -17,7 +18,7 @@ const batchInput = z.strictObject({ notes: z.array(noteInput).min(1).max(25) })
   .refine(({ notes }) => new Set(notes.map((note) => note.id)).size === notes.length);
 const headers = { 'Cache-Control': 'no-store' };
 
-export async function manageShares(request: Request, url: URL, db: D1Database) {
+export async function manageShares(request: Request, url: URL, db: D1Database, fixture: boolean) {
   if (url.pathname !== '/sharing/notes') {
     const id = sharedId.safeParse(url.pathname.slice('/sharing/notes/'.length));
     if (!id.success) return new Response('Shared note not found.', { status: 404, headers });
@@ -52,15 +53,24 @@ export async function manageShares(request: Request, url: URL, db: D1Database) {
   const parsed = batchInput.safeParse(input);
   if (!parsed.success) return new Response('One or more selected notes could not be shared.', { status: 400, headers });
 
+  const values = fixture ? `SELECT ?, ?, ?, ?, ?, ? WHERE ${legacyCopiesOpen}` : 'VALUES (?, ?, ?, ?, ?, ?)';
   const upsert = db.prepare(`
     INSERT INTO shared_notes (id, created_at_ms, capture_zone, edited_at_ms, legacy_saved_at_ms, body)
-    VALUES (?, ?, ?, ?, ?, ?)
+    ${values}
     ON CONFLICT(id) DO UPDATE SET created_at_ms = excluded.created_at_ms, capture_zone = excluded.capture_zone,
       edited_at_ms = excluded.edited_at_ms, legacy_saved_at_ms = excluded.legacy_saved_at_ms, body = excluded.body
   `);
-  await db.batch(parsed.data.notes.map((note) => upsert.bind(
+  const updates = parsed.data.notes.map((note) => upsert.bind(
     note.id, note.created_at_ms, note.capture_zone, note.edited_at_ms, note.legacy_saved_at_ms, note.body,
-  )));
+  ));
+  if (fixture) {
+    // The entire upload body is validated before entering the same transaction
+    // that checks and applies the legacy publication boundary.
+    const [state] = await db.batch<{ suspended: number }>([legacyState(db), ...updates]);
+    if (state.results[0].suspended) return new Response(legacySharingSuspendedMessage, { status: 403, headers });
+  } else {
+    await db.batch(updates);
+  }
   return new Response(null, { status: 204, headers });
 }
 

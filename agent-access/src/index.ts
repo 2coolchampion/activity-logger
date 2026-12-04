@@ -14,8 +14,9 @@ import { createNotesServer } from './notes';
 import { escapeHtml, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
 import { manageShares } from './sharing';
 import { reviewSyncedQuery } from './synced-approval';
+import { manageSyncedReadGrants } from './synced-grant-management';
 import { createSyncedQueryServer } from './synced-query';
-import { approvalPath, syncedScope, type Connection } from './synced-query-store';
+import { approvalPath, grantPath, syncedScope, type Connection } from './synced-query-store';
 
 interface Env {
   NOTES: D1Database;
@@ -32,6 +33,7 @@ interface Env {
 
 const readScope = 'notes:read';
 const offlineScope = 'offline_access';
+const syncedCredentialIdleSeconds = 31 * 24 * 60 * 60;
 
 function syncedFixture(env: Env) {
   return env.SYNCED_QUERY_FIXTURE === 'true' ? env.SYNC : undefined;
@@ -66,16 +68,18 @@ export default {
     if (sync && (url.pathname === fixturePath || url.pathname.startsWith(`${fixturePath}/`))) {
       return fixtureSync.fetch(request, { ...env, SYNC: sync });
     }
-    if (sync && url.pathname.startsWith(approvalPath)) {
+    if (sync && (url.pathname === grantPath || url.pathname.startsWith(approvalPath))) {
       if (!ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) return new Response('Service unavailable.', { status: 503 });
-      return reviewSyncedQuery(request, url, sync, env.OWNER_ACCESS_CODE!);
+      return url.pathname === grantPath
+        ? manageSyncedReadGrants(request, url, sync, env.OWNER_ACCESS_CODE!)
+        : reviewSyncedQuery(request, url, sync, env.OWNER_ACCESS_CODE!);
     }
     if (url.pathname === '/sharing/notes' || url.pathname.startsWith('/sharing/notes/')) {
       const code = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
       if (!code || !matchesOwnerCode(code, env.OWNER_ACCESS_CODE)) {
         return new Response('Enter the owner access code.', { status: 401, headers: { 'Cache-Control': 'no-store' } });
       }
-      return manageShares(request, url, env.NOTES);
+      return manageShares(request, url, env.NOTES, Boolean(sync));
     }
     if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) {
       return new Response('The owner access code has not been configured.', { status: 503 });
@@ -86,7 +90,10 @@ export default {
       apiHandler: {
         async fetch(req, bindings, context) {
           if (new URL(req.url).pathname !== '/mcp') return new Response('Not found.', { status: 404 });
-          const { auth, props } = context as OAuthResourceContext<{ connection?: Connection }>;
+          const { auth, props } = context as OAuthResourceContext<{
+            connection?: Connection;
+            credentialExpiresAtMs?: number;
+          }>;
           const owner = await ownerId(bindings.OWNER_ACCESS_CODE!);
           if (auth.userId !== owner) {
             return new Response('This connection has expired. Sign in again.', {
@@ -100,10 +107,9 @@ export default {
           const connection = props?.connection;
           if (synced && (legacy || !sync || !connection)) return insufficientScope(auth, [syncedScope]);
           if (!synced && !legacy) return insufficientScope(auth, [readScope]);
-
           const handler = createMcpHandler(() => synced
-            ? createSyncedQueryServer(sync!, url.origin, owner, connection!)
-            : createNotesServer(bindings.NOTES), {
+            ? createSyncedQueryServer(sync!, url.origin, owner, connection!, props.credentialExpiresAtMs ?? null)
+            : createNotesServer(bindings.NOTES, Boolean(sync)), {
             maxRequestBodySize: 64 * 1024,
           });
           return handler.fetch(req);
@@ -118,6 +124,18 @@ export default {
       requiredScopes: [advertisedReadScope(env)],
       accessTokenTTL: 15 * 60,
       refreshTokenTTL: 7 * 24 * 60 * 60,
+      tokenExchangeCallback: sync ? ({ scope, requestedScope, props }) => {
+        if (!scope.includes(syncedScope) || !requestedScope.includes(offlineScope) || !props?.connection) return;
+        // Renew connection identity independently of read permission. Its idle
+        // window covers a late owner approval after the most recent access token.
+        // Certify only an access token issued with that refresh window.
+        const credentialExpiresAtMs = (Math.floor(Date.now() / 1000) + syncedCredentialIdleSeconds) * 1000;
+        return {
+          accessTokenProps: { connection: props.connection, credentialExpiresAtMs },
+          refreshTokenTTL: syncedCredentialIdleSeconds,
+          refreshTokenIdleTTL: syncedCredentialIdleSeconds,
+        };
+      } : undefined,
       resourceMetadata: { resource: `${url.origin}/mcp`, authorization_servers: [url.origin] },
     });
     return provider.fetch(request, env, ctx);
@@ -217,7 +235,7 @@ function consentPage(details: ConsentDescription, handle: string, synced: boolea
 <main>
   <h1>Connect to Activity Logger</h1>
   <p>Allow <strong>${escapeHtml(details.clientName)}</strong> to ${synced
-    ? 'request one-time approval for synced-text queries? Each query needs your approval.'
+    ? 'request approval for synced-text queries? You can also give this connection 30 days of access from a query approval page.'
     : 'read your shared notes?'}</p>
   <p>${clientDomain} Sign-in returns to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
   ${details.redirectIsLoopback ? '<p>Continue if you just started connecting from an app on your computer.</p>' : ''}

@@ -1,5 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { legacyCopiesOpen, legacySharingSuspendedMessage, readLegacyCopies } from './legacy-copy-cutover';
 
 const noteId = z.string().regex(/^[A-Za-z0-9_-]{1,134}$/);
 const offsetTimestamp = z.iso.datetime({ offset: true })
@@ -24,9 +25,10 @@ type SharedNote = {
 
 const metadataColumns = 'id, created_at_ms, capture_zone, edited_at_ms, legacy_saved_at_ms';
 
-export function createNotesServer(db: D1Database) {
+export function createNotesServer(db: D1Database, fixture: boolean) {
   const server = new McpServer({ name: 'activity-logger', version: '0.1.0' });
   const annotations = { readOnlyHint: true, openWorldHint: false };
+  const visible = fixture ? `AND ${legacyCopiesOpen}` : '';
 
   server.registerTool('list_shared_notes', {
     description: 'List shared Activity Logger text notes in a date and time range. Returns IDs, timestamps, and previews.',
@@ -53,15 +55,17 @@ export function createNotesServer(db: D1Database) {
       }
     }
 
-    const { results } = await db.prepare(`
+    const statement = db.prepare(`
       SELECT ${metadataColumns}, substr(body, 1, 200) AS preview, ${column} AS sort_at
       FROM shared_notes
       WHERE ${column} >= ? AND ${column} < ?
         AND (${column} < ? OR (${column} = ? AND id < ?))
+        ${visible}
       ORDER BY ${column} DESC, id DESC
       LIMIT ?
-    `).bind(start, end, pageAt, pageAt, pageId, limit + 1)
-      .all<SharedNote & { preview: string; sort_at: number }>();
+    `).bind(start, end, pageAt, pageAt, pageId, limit + 1);
+    const results = await readLegacyCopies<SharedNote & { preview: string; sort_at: number }>(db, statement, fixture);
+    if (results === null) return toolError(legacySharingSuspendedMessage);
     const page = results.slice(0, limit);
     const last = page.at(-1);
     const nextCursor = results.length > limit && last
@@ -85,10 +89,13 @@ export function createNotesServer(db: D1Database) {
     annotations,
   }, async ({ note_id, offset = 0 }) => {
     const chunkSize = 4000;
-    const note = await db.prepare(`
+    const statement = db.prepare(`
       SELECT ${metadataColumns}, substr(body, ?, ?) AS text, length(body) AS text_length
-      FROM shared_notes WHERE id = ?
-    `).bind(offset + 1, chunkSize, note_id).first<SharedNote & { text: string; text_length: number }>();
+      FROM shared_notes WHERE id = ? ${visible}
+    `).bind(offset + 1, chunkSize, note_id);
+    const results = await readLegacyCopies<SharedNote & { text: string; text_length: number }>(db, statement, fixture);
+    if (results === null) return toolError(legacySharingSuspendedMessage);
+    const note = results[0];
     if (!note) return toolError('Shared note not found.');
     if (offset > note.text_length) return toolError('The offset is past the end of the note.');
 
