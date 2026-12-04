@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { startStagingWorker } from './staging-worker.mjs';
 
 const prefix = '/v1/replacement';
@@ -227,7 +228,7 @@ test('enrolled writes preserve replay, protect competing revisions and leave the
   assert.deepEqual(await reply(await old('/reconcile', receipt)), { committed: false });
 });
 
-test('requires an active journal and rejects canceled, expired, wrong-installation and replayed approvals', { timeout: 60000 }, async (t) => {
+test('requires an active journal and rejects canceled, expired, wrong-installation and replayed approvals', { timeout: 120000 }, async (t) => {
   const worker = await startStagingWorker(t, { activation: true });
   const startBody = { installationId: randomUUID() };
   assert.deepEqual(await reply(await api(worker, prefix + '/start', randomKey(), startBody), 404), { error: 'journal_unavailable' });
@@ -248,11 +249,28 @@ test('requires an active journal and rejects canceled, expired, wrong-installati
   const expired = await start(worker);
   const expiredProof = await signIn(worker, expired);
   const expiredApproval = await reply(await expired.confirm(expiredProof));
-  // Advance the persisted approval deadline without sleeping for five minutes.
+  // Start the request while the approval is valid and hold back most of its
+  // body until the persisted deadline passes.
   worker.wrangle('d1', 'execute', 'STAGE', '--command',
-    `UPDATE replacement_requests SET approval_expires_at_ms = 0 WHERE id = '${expired.requestId}'`);
+    `UPDATE replacement_requests SET approval_expires_at_ms = CAST(unixepoch('subsec') * 1000 AS INTEGER) + 3000
+      WHERE id = '${expired.requestId}'`);
   const expiredCredential = randomKey();
-  assert.deepEqual(await reply(await expired.redeem(expiredApproval.approval, expiredCredential), 409), { error: 'invalid_approval' });
+  const redeem = JSON.stringify({ installationId: expired.installationId, journalId,
+    approval: expiredApproval.approval, credential: expiredCredential });
+  const expiredResponse = await fetch(worker.origin + `${prefix}/requests/${expired.requestId}/redeem`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${expired.attempt}`, 'Content-Type': 'application/json' },
+    body: new ReadableStream({
+      async start(stream) {
+        stream.enqueue(Buffer.from(redeem.slice(0, 1)));
+        await delay(3500);
+        stream.enqueue(Buffer.from(redeem.slice(1)));
+        stream.close();
+      },
+    }),
+    duplex: 'half',
+  });
+  assert.deepEqual(await reply(expiredResponse, 409), { error: 'invalid_approval' });
   await reply(await api(worker, prefix + '/journal', expiredCredential), 401);
 
   const pending = await start(worker);

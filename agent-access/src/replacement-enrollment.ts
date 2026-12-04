@@ -14,6 +14,7 @@ const installBody = z.strictObject(installation);
 const journalBody = z.strictObject({ ...installation, journalId: z.literal(journal) });
 const key = z.string().regex(keyPattern);
 const redeemBody = journalBody.extend({ approval: key, credential: key });
+const databaseNow = "CAST(unixepoch('subsec') * 1000 AS INTEGER)";
 const activeJournal = `EXISTS (SELECT 1 FROM migration_fixture_activation a
   JOIN synced_fixture_journals j USING (journal)
   WHERE a.journal = ?1 AND a.active = 1 AND j.active = 1)`;
@@ -30,7 +31,6 @@ type Pending = {
   review_hash: string | null;
   owner: string | null;
   approval_hash: string | null;
-  expires_at_ms: number;
 };
 export type Installation = { installationId: string; journalId: string; streamId: string; credentialHash: string };
 
@@ -48,20 +48,18 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
     const body = installBody.safeParse(await readJson(request));
     if (!body.success) return enrollmentError('invalid_request', 400);
     const requestId = crypto.randomUUID();
-    const now = Date.now();
-    const expiresAtMs = now + attemptLifetimeMs;
-    await env.STAGE.prepare('DELETE FROM replacement_requests WHERE expires_at_ms <= ?').bind(now).run();
+    await env.STAGE.prepare(`DELETE FROM replacement_requests WHERE expires_at_ms <= ${databaseNow}`).run();
     const inserted = await env.STAGE.prepare(`INSERT INTO replacement_requests
       (journal, id, installation_id, attempt_hash, expires_at_ms)
-      SELECT ?1, ?2, ?3, ?4, ?5 WHERE ${activeJournal}`)
-      .bind(journal, requestId, body.data.installationId, attemptHash, expiresAtMs).run();
-    if (!inserted.meta.changes) return enrollmentError('journal_unavailable', 404);
-    return enrollmentReply({ requestId, signInUrl: `${url.origin}${browserPath}/${requestId}`, expiresAtMs });
+      SELECT ?1, ?2, ?3, ?4, ${databaseNow} + ?5 WHERE ${activeJournal}
+      RETURNING expires_at_ms AS expiresAtMs`)
+      .bind(journal, requestId, body.data.installationId, attemptHash, attemptLifetimeMs).first<{ expiresAtMs: number }>();
+    if (!inserted) return enrollmentError('journal_unavailable', 404);
+    return enrollmentReply({ requestId, signInUrl: `${url.origin}${browserPath}/${requestId}`, ...inserted });
   }
   const match = /^\/requests\/([a-f0-9-]+)\/(review|confirm|redeem|cancel)$/.exec(path);
   if (!match || !uuid.safeParse(match[1]).success) return enrollmentError('not_found', 404);
   const [, id, operation] = match;
-  const now = Date.now();
   const schema = operation === 'redeem' ? redeemBody : operation === 'confirm' ? journalBody : installBody;
   if (request.method !== (operation === 'review' ? 'GET' : 'POST')) return enrollmentError('not_found', 404);
   const body = schema.safeParse(operation === 'review'
@@ -69,14 +67,15 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
   if (!body.success) return enrollmentError('invalid_request', 400);
   const { installationId } = body.data;
   const db = env.STAGE;
-  const requestFilter = `journal = ?1 AND id = ?2 AND installation_id = ?3 AND attempt_hash = ?4 AND expires_at_ms > ?5`;
-  const args = [journal, id, installationId, attemptHash, now] as const;
+  const requestFilter = `journal = ?1 AND id = ?2 AND installation_id = ?3 AND attempt_hash = ?4
+    AND expires_at_ms > ${databaseNow}`;
+  const args = [journal, id, installationId, attemptHash] as const;
   if (operation === 'cancel') {
     const result = await db.prepare(`DELETE FROM replacement_requests WHERE ${requestFilter}
       AND NOT EXISTS (SELECT 1 FROM replacement_installations WHERE request_id = ?2)`).bind(...args).run();
     return result.meta.changes ? enrollmentReply({ canceled: true }) : enrollmentError('request_unavailable', 409);
   }
-  const pending = await db.prepare(`SELECT review_hash, owner, approval_hash, expires_at_ms
+  const pending = await db.prepare(`SELECT review_hash, owner, approval_hash
     FROM replacement_requests WHERE ${requestFilter} AND ${activeJournal}`).bind(...args).first<Pending>();
   if (!pending) return enrollmentError('request_unavailable', 409);
   const owner = await ownerId(ownerCode);
@@ -89,8 +88,8 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
     // conditional insertion prevent both approval replay and concurrent enrollment.
     const result = await db.prepare(`INSERT INTO replacement_installations
       (journal, installation_id, request_id, credential_hash, stream_id)
-      SELECT journal, installation_id, id, ?6, ?7 FROM replacement_requests
-      WHERE ${requestFilter} AND owner = ?8 AND approval_hash = ?9 AND approval_expires_at_ms > ?5
+      SELECT journal, installation_id, id, ?5, ?6 FROM replacement_requests
+      WHERE ${requestFilter} AND owner = ?7 AND approval_hash = ?8 AND approval_expires_at_ms > ${databaseNow}
         AND ${activeJournal} ON CONFLICT DO NOTHING`)
       .bind(...args, credentialHash, crypto.randomUUID(), owner, approvalHash).run();
     return result.meta.changes ? enrollmentReply({ journalId: journal, installationId }) : enrollmentError('invalid_approval', 409);
@@ -102,26 +101,28 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
   if (operation === 'review') {
     const change = await db.prepare(`SELECT (SELECT accepted_at_ms FROM operations
       WHERE journal = ?1 AND accepted = 1 ORDER BY sequence DESC LIMIT 1) AS latestAcceptedChangeAtMs
-      WHERE ${activeJournal}`).bind(journal).first<{ latestAcceptedChangeAtMs: number | null }>();
+      WHERE ${activeJournal} AND EXISTS (SELECT 1 FROM replacement_requests
+        WHERE ${requestFilter} AND review_hash = ?5 AND owner = ?6)`)
+      .bind(...args, pending.review_hash, owner).first<{ latestAcceptedChangeAtMs: number | null }>();
     if (!change) return enrollmentError('request_unavailable', 409);
     return enrollmentReply({ journalId: journal, journalName: 'Synthetic walk journal', ...change, oldPhoneEnrolled: true });
   }
   if (pending.approval_hash) return enrollmentError('already_confirmed', 409);
   const approval = randomKey();
-  const expiresAtMs = Math.min(now + approvalLifetimeMs, pending.expires_at_ms);
-  const confirmed = await db.prepare(`UPDATE replacement_requests SET approval_hash = ?6, approval_expires_at_ms = ?7
-    WHERE ${requestFilter} AND approval_hash IS NULL AND review_hash = ?8 AND owner = ?9 AND ${activeJournal}`)
-    .bind(...args, await digest(approval), expiresAtMs, pending.review_hash, owner).run();
-  return confirmed.meta.changes ? enrollmentReply({ approval, expiresAtMs }) : enrollmentError('request_unavailable', 409);
+  const confirmed = await db.prepare(`UPDATE replacement_requests SET approval_hash = ?5,
+      approval_expires_at_ms = min(${databaseNow} + ?6, expires_at_ms)
+    WHERE ${requestFilter} AND approval_hash IS NULL AND review_hash = ?7 AND owner = ?8 AND ${activeJournal}
+    RETURNING approval_expires_at_ms AS expiresAtMs`)
+    .bind(...args, await digest(approval), approvalLifetimeMs, pending.review_hash, owner).first<{ expiresAtMs: number }>();
+  return confirmed ? enrollmentReply({ approval, ...confirmed }) : enrollmentError('request_unavailable', 409);
 }
 
 async function browserSignIn(request: Request, url: URL, db: D1Database, id: string, ownerCode: string) {
   const page = (contents: string, status = 200) => ownerPage('Sign in to Activity Logger', contents, status);
-  const now = Date.now();
   if (!uuid.safeParse(id).success) return page('<p>Start again in Activity Logger.</p>', 404);
-  const filter = `journal = ?1 AND id = ?2 AND expires_at_ms > ?3 AND approval_hash IS NULL AND ${activeJournal}`;
+  const filter = `journal = ?1 AND id = ?2 AND expires_at_ms > ${databaseNow} AND approval_hash IS NULL AND ${activeJournal}`;
   if (request.method === 'GET') {
-    const pending = await db.prepare(`SELECT 1 FROM replacement_requests WHERE ${filter}`).bind(journal, id, now).first();
+    const pending = await db.prepare(`SELECT 1 FROM replacement_requests WHERE ${filter}`).bind(journal, id).first();
     if (!pending) return page('<p>This request has expired. Start again in Activity Logger.</p>', 409);
     return page(`<p>Enter the owner access code to review your journal in the app.</p>
 <form method="post"><label>Owner access code <input name="code" type="password" required></label>
@@ -131,8 +132,8 @@ async function browserSignIn(request: Request, url: URL, db: D1Database, id: str
   if (form instanceof Response) return form;
   if (!matchesOwnerCode(form.get('code') ?? '', ownerCode)) return page('<p>The owner access code was rejected. Return and try again.</p>', 401);
   const proof = randomKey();
-  const result = await db.prepare(`UPDATE replacement_requests SET review_hash = ?4, owner = ?5 WHERE ${filter}`)
-    .bind(journal, id, now, await digest(proof), await ownerId(ownerCode)).run();
+  const result = await db.prepare(`UPDATE replacement_requests SET review_hash = ?3, owner = ?4 WHERE ${filter}`)
+    .bind(journal, id, await digest(proof), await ownerId(ownerCode)).run();
   if (!result.meta.changes) return page('<p>This request has expired. Start again in Activity Logger.</p>', 409);
   return page(`<p>Review and confirm the journal in Activity Logger.</p>
 <p><a href="${callback}?requestId=${id}&amp;reviewProof=${proof}">Return to Activity Logger</a></p>`);
