@@ -147,6 +147,25 @@ Resume sync on Android. The original disappears. Open **Recover deleted edits**,
 
 The fixture's Client B can run `node fixtures/sync-client.mjs compact` to trim its feed to the latest checkpoint. A client with an older retained cursor gets HTTP 410 (`resync_required`). `node fixtures/sync-client.mjs snapshot` returns the accepted notes, retired identities and checkpoint. Resume with `feed CHECKPOINT`. Compact only while running a disposable fixture proof, since it forces other stale fixture readers to refresh.
 
+## Rehearse release routing with synthetic notes
+
+From `agent-access/`, run `node --test test/release-rehearsal.test.mjs` after
+installing dependencies. The test starts the release entry point on loopback
+with separate disposable D1 databases for selected copies and synthetic journal
+notes, and disposable OAuth KV. It follows the owner approval forms and checks
+pending results, approval, continuation, note detail, and the journal boundary
+over the MCP protocol. It also checks selected-copy reads and owner cleanup
+through the existing routes.
+
+`wrangler.release-rehearsal.jsonc` explicitly enables synced reads for the
+synthetic journal. The default `wrangler.jsonc` keeps the legacy selected-copy
+service available. A missing flag, journal binding, journal identifier or
+schema leaves that legacy service available and synced reads disabled. The
+release entry point leaves the fixture sync and staging routes closed, including
+when fixture variables are set. The rehearsal seeds already-accepted synthetic
+revisions. First-phone enrollment, staging and activation from the regular
+Android journal are separate release work.
+
 ## Test approved synced-text reads
 
 Use the separate local query fixture and a new persistence directory. The fixture

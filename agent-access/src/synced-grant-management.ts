@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { escapeHtml, matchesOwnerCode, ownerId } from './owner-auth';
 import { ownerPage, ownerProof, readOwnerForm } from './owner-forms';
-import { approvalWindowMs, grantPath, listGrants, renameGrant, revokeGrant } from './synced-query-store';
+import { approvalWindowMs, grantPath, listGrants, renameGrant, revokeGrant, type SyncedJournal } from './synced-query-store';
 
 const grantId = z.uuid();
 const grantLabel = z.string().trim().min(1).max(120).refine((value) => !/[\x00-\x1f\x7f]/.test(value));
 
-export async function manageSyncedReadGrants(request: Request, url: URL, db: D1Database, code: string) {
+export async function manageSyncedReadGrants(request: Request, url: URL, journal: SyncedJournal, code: string) {
   if (url.search) return page('<p>Page unavailable.</p>', 404);
   if (request.method === 'GET') return page(`
     <p>Enter your Activity Logger owner access code to see current grants.</p>
@@ -37,14 +37,14 @@ export async function manageSyncedReadGrants(request: Request, url: URL, db: D1D
     if (action === 'rename') {
       const label = grantLabel.safeParse(form.get('label'));
       if (!label.success) return page('<p>Enter a name of 1–120 characters.</p>', 400);
-      updated = await renameGrant(db, owner, id.data, label.data);
+      updated = await renameGrant(journal, owner, id.data, label.data);
     } else {
-      updated = await revokeGrant(db, owner, id.data);
+      updated = await revokeGrant(journal, owner, id.data);
     }
     if (!updated) return page(`<p>This grant is no longer active.</p><p><a href="${grantPath}">View active grants</a></p>`, 409);
   }
 
-  const grants = await listGrants(db, owner);
+  const grants = await listGrants(journal, owner);
   if (!grants.length) return page('<p>There are no active synced-text grants.</p>');
   const sections = await Promise.all(grants.map(async (grant) => {
     const fields = `

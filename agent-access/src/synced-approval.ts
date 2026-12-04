@@ -1,12 +1,12 @@
 import { z } from 'zod';
 import { escapeHtml, matchesOwnerCode, ownerId } from './owner-auth';
 import { ownerPage, ownerProof, readOwnerForm } from './owner-forms';
-import { approvalPath, grantDeadline, grantPath, grantReadAccess, ownerDecision, ownerReview } from './synced-query-store';
+import { approvalPath, grantDeadline, grantPath, grantReadAccess, ownerDecision, ownerReview, type SyncedJournal } from './synced-query-store';
 
 const unavailable = () => page('<p>This request is unavailable or has already been decided. Ask the agent to start a new query.</p>', 409);
 const manageLink = `<a href="${grantPath}">Manage synced-text access</a>`;
 
-export async function reviewSyncedQuery(request: Request, url: URL, db: D1Database, code: string) {
+export async function reviewSyncedQuery(request: Request, url: URL, journal: SyncedJournal, code: string) {
   const id = url.pathname.slice(approvalPath.length);
   if (!z.uuid().safeParse(id).success || url.search) return page('<p>Request unavailable.</p>', 404);
   if (request.method === 'GET') return page(`
@@ -22,7 +22,7 @@ export async function reviewSyncedQuery(request: Request, url: URL, db: D1Databa
   const owner = await ownerId(code);
   if (decision === 'review') {
     if (!matchesOwnerCode(form.get('code') ?? '', code)) return page('<p>Incorrect owner access code.</p>', 403);
-    const pending = await ownerReview(db, owner, id);
+    const pending = await ownerReview(journal, owner, id);
     if (!pending) return unavailable();
     const proof = await decisionProof(code, id);
     const dateField = pending.time_field === 'created_at' ? 'Created date' : 'Recorded edit date';
@@ -59,13 +59,13 @@ export async function reviewSyncedQuery(request: Request, url: URL, db: D1Databa
     return page('<p>Review the request before deciding.</p>', 403);
   }
   if (decision === 'grant') {
-    const expiresAt = await grantReadAccess(db, owner, id);
+    const expiresAt = await grantReadAccess(journal, owner, id);
     if (expiresAt === null) return unavailable();
     return page(`<p>This connection can read active synced text for 30 days. Access expires at
       <time>${new Date(expiresAt).toISOString()}</time>. Return to your agent.</p><p>${manageLink}</p>`);
   }
   const status = decision === 'approve' ? 'approved' : 'denied';
-  const recorded = await ownerDecision(db, owner, id, status);
+  const recorded = await ownerDecision(journal, owner, id, status);
   if (!recorded) return unavailable();
   return page(`<p>Query ${status}. Return to your agent.</p>`);
 }
