@@ -46,6 +46,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +58,7 @@ open class MainActivity : ComponentActivity() {
     protected open val recordFromWidget: Boolean = false
     protected open val noteFromWidget: Boolean = false
     internal open val migrationFixture: MigrationFixtureJournal? = null
+    internal open val replacementFixture: ReplacementEnrollmentModel? = null
 
     private lateinit var history: VoiceHistory
     private lateinit var playback: VoicePlayback
@@ -86,25 +88,27 @@ open class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val fixture = migrationFixture
-        if (fixture == null && !recordFromWidget && !noteFromWidget) {
+        val replacement = replacementFixture
+        val ordinaryJournal = fixture == null && replacement == null
+        if (ordinaryJournal && !recordFromWidget && !noteFromWidget) {
             registerCaptureShortcuts(this, WidgetRecordingActivity::class.java, WidgetNoteActivity::class.java)
         }
         pendingStart = savedInstanceState?.getBoolean(PENDING_START) ?: recordFromWidget
         requestingPermissions = savedInstanceState?.getBoolean(REQUESTING_PERMISSIONS) ?: false
         playback = VoicePlayback(this) { notice.value = ScreenNotice(it) }
         val journalApp = application as ActivityLoggerApplication
-        history = fixture?.history ?: journalApp.voiceHistory
-        noteAutosave = fixture?.autosave ?: journalApp.noteAutosave
-        noteSession = fixture?.editorSession ?: journalApp.noteEditorSession
-        val waveforms = fixture?.waveforms ?: journalApp.waveforms
-        if (fixture == null && noteSession.editor.value == null) {
+        history = replacement?.history ?: fixture?.history ?: journalApp.voiceHistory
+        noteAutosave = replacement?.autosave ?: fixture?.autosave ?: journalApp.noteAutosave
+        noteSession = replacement?.editorSession ?: fixture?.editorSession ?: journalApp.noteEditorSession
+        val waveforms = replacement?.waveforms ?: fixture?.waveforms ?: journalApp.waveforms
+        if (ordinaryJournal && noteSession.editor.value == null) {
             val previousId = savedInstanceState?.getString(OPEN_NOTE)
             if (previousId != null || (savedInstanceState == null && noteFromWidget)) {
                 openNote(existingId = previousId)
             }
         }
 
-        val preferences = if (fixture == null) getSharedPreferences("journal-appearance", MODE_PRIVATE) else null
+        val preferences = if (ordinaryJournal) getSharedPreferences("journal-appearance", MODE_PRIVATE) else null
         setContent {
             var appearance by rememberSaveable {
                 mutableStateOf(JournalAppearance.entries.firstOrNull {
@@ -121,6 +125,15 @@ open class MainActivity : ComponentActivity() {
                     WindowCompat.getInsetsController(window, window.decorView).apply {
                         isAppearanceLightStatusBars = lightChrome
                         isAppearanceLightNavigationBars = lightChrome
+                    }
+                }
+                if (replacement != null) {
+                    if (replacement.enrolled == null) {
+                        ReplacementEnrollmentPanel(replacement, ::finish)
+                        return@JournalTheme
+                    }
+                    LaunchedEffect(replacement, replacement.enrolled) {
+                        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { replacement.synchronize() }
                     }
                 }
                 if (fixture != null) {
@@ -225,7 +238,7 @@ open class MainActivity : ComponentActivity() {
                         confirmButton = { TextButton(onClick = { showAppearance = false }) { Text("Done") } },
                     )
                 }
-                val status = if (fixture == null) RecordingService.status.collectAsStateWithLifecycle().value
+                val status = if (ordinaryJournal) RecordingService.status.collectAsStateWithLifecycle().value
                     else RecordingStatus.Idle
                 val preferRecording = !noteFromWidget && (status is RecordingStatus.Starting ||
                     status is RecordingStatus.Recording || status is RecordingStatus.Paused || status == RecordingStatus.Saving)
@@ -283,9 +296,9 @@ open class MainActivity : ComponentActivity() {
                 journalUi.SaveableStateProvider("journal") {
                     VoiceScreen(
                         status = status,
-                        saved = if (fixture == null) VoiceUndo.recentSave.collectAsStateWithLifecycle().value else null,
+                        saved = if (ordinaryJournal) VoiceUndo.recentSave.collectAsStateWithLifecycle().value else null,
                         history = history,
-                        noteSharing = if (fixture == null) journalApp.noteSharing else null,
+                        noteSharing = if (ordinaryJournal) journalApp.noteSharing else null,
                         editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
                         savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
                         journalUndo = journalUndo.collectAsStateWithLifecycle().value,
@@ -308,7 +321,7 @@ open class MainActivity : ComponentActivity() {
                         waveformFile = history::audioFile,
                         waveforms = waveforms,
                         notice = notice.collectAsStateWithLifecycle().value,
-                        onRecord = if (fixture == null) ({
+                        onRecord = if (ordinaryJournal) ({
                             pendingStart = true
                             startWhenVisible()
                         }) else null,
@@ -347,19 +360,24 @@ open class MainActivity : ComponentActivity() {
                             }
                         },
                         onSettings = { openAppSettings() },
-                        onBackup = { showBackup = true },
-                        onFixtureSync = if (fixture == null && BuildConfig.ENABLE_FIXTURE_SYNC && !recordFromWidget && !noteFromWidget) {
+                        onBackup = if (replacement == null) ({ showBackup = true }) else null,
+                        onFixtureSync = if (ordinaryJournal && BuildConfig.ENABLE_FIXTURE_SYNC && !recordFromWidget && !noteFromWidget) {
                             { startActivity(Intent(this@MainActivity, FixtureSyncActivity::class.java)) }
                         } else null,
-                        onFixtureMigration = if (fixture == null && BuildConfig.ENABLE_FIXTURE_MIGRATION &&
+                        onFixtureMigration = if (ordinaryJournal && BuildConfig.ENABLE_FIXTURE_MIGRATION &&
                             !recordFromWidget && !noteFromWidget) ({ chooseFixture = true }) else null,
+                        onReplacementEnrollment = if (ordinaryJournal && BuildConfig.ENABLE_REPLACEMENT_ENROLLMENT &&
+                            !recordFromWidget && !noteFromWidget) ({
+                            startActivity(Intent(this@MainActivity, ReplacementEnrollmentActivity::class.java))
+                        }) else null,
                         fixturePanel = when {
                             fixture?.recovery == true -> ({ Text(fixture.title, modifier = Modifier.padding(12.dp)) })
                             fixture != null -> ({ MigrationPreviewPanel(fixture) })
+                            replacement != null -> ({ ReplacementJournalBanner(replacement) })
                             else -> null
                         },
-                        onAppearance = if (fixture == null) ({ showAppearance = true }) else null,
-                        onHistorySettings = if (fixture == null) ({ showHistorySettings = true }) else null,
+                        onAppearance = if (ordinaryJournal) ({ showAppearance = true }) else null,
+                        onHistorySettings = if (ordinaryJournal) ({ showHistorySettings = true }) else null,
                         extras = if (showStarters) ({ CaptureTools(onNote = { seed -> openNote(seed = seed) }) }) else null,
                     )
                 }
@@ -390,7 +408,7 @@ open class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (migrationFixture == null) {
+        if (migrationFixture == null && replacementFixture == null) {
             runHistoryAction("Couldn’t load your history. Existing logs were kept.") { history.open() }
         }
     }
@@ -575,7 +593,7 @@ internal class NoteEditorSession {
     val editor = MutableStateFlow<NoteEditor?>(null)
     val saving = MutableStateFlow(false)
     var lastWrite: Deferred<Boolean>? = null
-    var opening = false
+    @Volatile var opening = false
 }
 
 internal data class JournalUndo(val ids: Set<String>, val deleted: Boolean, val startedAtMillis: Long) {

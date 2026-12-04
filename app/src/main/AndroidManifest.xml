@@ -40,6 +40,19 @@
             android:name=".FixtureMigrationActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ReplacementEnrollmentActivity"
+            android:enabled="${replacementEnrollmentEnabled}"
+            android:exported="${replacementEnrollmentEnabled}"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="${applicationId}.enrollment" android:host="callback" />
+            </intent-filter>
+        </activity>
         <receiver android:name=".RecordVoiceWidgetReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

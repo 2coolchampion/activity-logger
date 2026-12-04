@@ -397,7 +397,7 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         val payload = note?.stageJson()?.toString() ?: return
         var offset = 0
         while (offset < payload.length) {
-            val limit = partEnd(payload, offset)
+            val limit = migrationPartEnd(payload, offset)
             db.insertOrThrow("migration_stage_parts", null, ContentValues().apply {
                 put("sequence", sequence)
                 put("offset", offset)
@@ -421,12 +421,6 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
     private fun lastSequence(db: SQLiteDatabase): Long = db.rawQuery("SELECT coalesce(max(sequence), 0) FROM migration_stage_events", null)
         .use { it.moveToFirst(); it.getLong(0) }
 
-    private fun partEnd(payload: String, offset: Int): Int {
-        val end = minOf(payload.length, offset + 16 * 1024)
-        // Split on UTF-16 boundaries without turning a surrogate pair into two invalid UTF-8 fragments.
-        return if (end < payload.length && payload[end - 1].isHighSurrogate()) end - 1 else end
-    }
-
     private fun stageManifest(notes: Map<String, String?>): String = payloadDigest(buildString {
         append("staged-text-v1\n")
         for ((id, digest) in notes.toSortedMap()) {
@@ -435,6 +429,12 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
     })
 
     private fun payloadDigest(body: String): String = sha256(body.byteInputStream())
+}
+
+internal fun migrationPartEnd(payload: String, offset: Int): Int {
+    val end = minOf(payload.length, offset + 16 * 1024)
+    // Keep UTF-16 surrogate pairs together when sending each fragment as UTF-8.
+    return if (end < payload.length && payload[end - 1].isHighSurrogate()) end - 1 else end
 }
 
 internal inline fun <T> SQLiteDatabase.stageTransaction(action: () -> T): T {

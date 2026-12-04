@@ -22,6 +22,8 @@ android {
         buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "false")
         buildConfigField("int", "FIXTURE_SYNC_VERSION", "2")
         buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "false")
+        buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "false")
+        manifestPlaceholders["replacementEnrollmentEnabled"] = "false"
     }
 
     sourceSets.named("test") { resources.srcDir("src/main/assets/migration-fixture") }
@@ -29,6 +31,8 @@ android {
     buildTypes {
         getByName("debug") {
             buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "true")
+            buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "true")
+            manifestPlaceholders["replacementEnrollmentEnabled"] = "true"
             buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
         }
         create("phoneTest") {

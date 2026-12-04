@@ -30,17 +30,7 @@ internal class TextMigrationCheckpoint(private val saved: List<MigrationNote>) {
 
         val ordered = saved.map { expected ->
             val note = byId.getValue(expected.log.id)
-            val log = note.log
-            require(log.startedAtMillis >= 0 && log.updatedAtMillis >= 0) { "A note has an invalid timestamp." }
-            require(runCatching { ZoneId.of(log.zoneId) }.isSuccess) {
-                "A note has an invalid capture time zone."
-            }
-            NoteFormatting.validate(log.formatJson, log.text)
-            val replay = BackupHistoryVerifier()
-            note.changes.forEach(replay::append)
-            require(replay.finish(log.text, log.updatedAtMillis) == log.legacyUpdatedAt) {
-                "A note's recorded save-time meaning differs from its history."
-            }
+            verifyMigrationNote(note)
             require(note == expected) { "A preview note differs from the saved checkpoint." }
             note
         }
@@ -48,4 +38,18 @@ internal class TextMigrationCheckpoint(private val saved: List<MigrationNote>) {
         return TextMigrationPreview(sha256(manifest.toString().byteInputStream()), ordered)
     }
 
+}
+
+internal fun verifyMigrationNote(note: MigrationNote): MigrationNote {
+    val log = note.log
+    require(log.startedAtMillis >= 0 && log.updatedAtMillis >= 0) { "A note has an invalid timestamp." }
+    require(runCatching { ZoneId.of(log.zoneId) }.isSuccess) { "A note has an invalid capture time zone." }
+    require(log.text.toByteArray().size <= MAX_NOTE_UTF8_BYTES && log.formatJson.toByteArray().size <= MAX_NOTE_UTF8_BYTES)
+    NoteFormatting.validate(log.formatJson, log.text)
+    val replay = BackupHistoryVerifier()
+    note.changes.forEach(replay::append)
+    require(replay.finish(log.text, log.updatedAtMillis) == log.legacyUpdatedAt) {
+        "A note's recorded save-time meaning differs from its history."
+    }
+    return note
 }

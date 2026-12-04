@@ -1,3 +1,7 @@
+## 2026-12-04 · Database v3 · Disposable replacement enrollment · Drive backups v1 and v2
+
+The replacement fixture stores its enrollment and accepted text in a private SQLite cache. After the owner confirms the journal, Android verifies the snapshot and applies changes from its opaque checkpoint before committing the cache. Restart reopens the verified cache and continues from its committed cursor. Note timestamps retain their Unix millisecond meaning and capture zone. Revision numbers count accepted writes for a note, and the checkpoint has no timestamp or local sequence meaning. The outbox persists local text saves and UTF-16 fragment offsets until sync acknowledges them. The original journal and Drive backup formats v1 and v2 keep their existing storage.
+
 ## 2026-12-04 · Database v3 · Enrolled fixture Drive recovery · Drive backups v1 and v2
 
 An enrolled fixture stores a verified Drive generation in its own local database and recordings directory. Timestamps remain milliseconds and retain their original capture time zone. The ordinary empty-journal restore still validates downloaded files and checks eligibility again before it commits.
