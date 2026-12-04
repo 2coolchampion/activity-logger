@@ -2,7 +2,7 @@ import { Temporal } from '@js-temporal/polyfill';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import {
-  approvalPath, makeRequest, pageExecution, readExecution, startExecution, type Connection, type Scope,
+  approvalPath, makeRequest, pageExecution, readExecution, startExecution, type Connection, type Scope, type SyncedJournal,
 } from './synced-query-store';
 
 const localDate = z.iso.date();
@@ -13,7 +13,7 @@ const ref = z.string().regex(/^[a-f0-9]{12}$/);
 const metadataOption = z.boolean().optional().describe('Include exact created and edited timestamps and the capture zone.');
 
 export function createSyncedQueryServer(
-  db: D1Database, origin: string, owner: string, connection: Connection, credentialExpiresAtMs: number | null,
+  journal: SyncedJournal, origin: string, owner: string, connection: Connection, credentialExpiresAtMs: number | null,
 ) {
   const server = new McpServer({ name: 'activity-logger', version: '0.1.0' });
 
@@ -28,7 +28,7 @@ export function createSyncedQueryServer(
   }, async (input) => {
     const scope = normalizeScope(input);
     if (!scope) return error('Use an IANA time zone and two ordered bounds in the same format.');
-    const { id: executionId, status } = await makeRequest(db, owner, connection, scope, credentialExpiresAtMs);
+    const { id: executionId, status } = await makeRequest(journal, owner, connection, scope, credentialExpiresAtMs);
     return result({
       status, execution_id: executionId,
       ...(status === 'pending' ? { approval_url: `${origin}${approvalPath}${executionId}` } : {}),
@@ -45,8 +45,8 @@ export function createSyncedQueryServer(
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ execution_id, cursor, limit = 10, include_metadata = false }) => {
-    if (!cursor) await startExecution(db, owner, connection, execution_id, Date.now());
-    const { request, items } = await pageExecution(db, owner, connection, execution_id, Date.now(), cursor, limit);
+    if (!cursor) await startExecution(journal, owner, connection, execution_id, Date.now());
+    const { request, items } = await pageExecution(journal, owner, connection, execution_id, Date.now(), cursor, limit);
     if (!request) return error('This query or cursor is unavailable. Start a fresh request to check authorization.');
     if (request.status !== 'executed') return result({ status: request.status });
     const page = items.slice(0, limit);
@@ -71,7 +71,7 @@ export function createSyncedQueryServer(
     }),
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ execution_id, refs, include_metadata = false }) => {
-    const notes = await readExecution(db, owner, connection, execution_id, Date.now(), refs);
+    const notes = await readExecution(journal, owner, connection, execution_id, Date.now(), refs);
     if (notes.size !== refs.length) return error('At least one reference is unavailable for this query.');
     return result({
       notes: refs.map((itemRef) => {

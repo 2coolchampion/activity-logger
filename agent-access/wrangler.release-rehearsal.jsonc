@@ -1,0 +1,19 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "activity-logger-release-rehearsal",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-30",
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": {
+    "PUBLIC_ORIGIN": "http://127.0.0.1:8787",
+    "RELEASE_SYNC_READS": "true",
+    "RELEASE_SYNC_JOURNAL": "release-rehearsal-journal"
+  },
+  "d1_databases": [
+    { "binding": "NOTES", "database_name": "activity-logger-release-rehearsal-copies" },
+    { "binding": "RELEASE_SYNC", "database_name": "activity-logger-release-rehearsal-journal", "migrations_dir": "fixture-migrations" }
+  ],
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }]
+}

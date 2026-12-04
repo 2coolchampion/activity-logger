@@ -1,4 +1,4 @@
-import worker from '../src/index';
+import worker from '../src/query-fixture';
 
 const realNow = Date.now.bind(Date);
 let clock: number | undefined;

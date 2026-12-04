@@ -1,5 +1,3 @@
-import { fixtureJournal } from './fixture-journal';
-
 export const syncedScope = 'notes:synced-query';
 export const approvalPath = '/owner/synced-query/';
 export const grantPath = '/owner/synced-read-grants';
@@ -15,6 +13,7 @@ const availableNote = `NOT EXISTS (
 )`;
 
 export type Connection = { id: string; label: string };
+export type SyncedJournal = { db: D1Database; journal: string };
 export type Scope = {
   field: 'created_at' | 'edited_at';
   zone: string;
@@ -60,12 +59,12 @@ const grantScope = `g.owner = q.owner AND g.connection = q.connection
   AND g.journal = q.journal AND g.dataset = q.dataset`;
 
 const availableRequest = `q.id = ?1 AND q.owner = ?2 AND q.connection = ?3 AND q.dataset = '${dataset}'
-    AND q.journal = '${fixtureJournal}' AND q.expires_at_ms > ?4 AND ${activeJournal}
+    AND q.journal = ?5 AND q.expires_at_ms > ?4 AND ${activeJournal}
     AND (q.grant_id IS NULL OR EXISTS (SELECT 1 FROM synced_read_grants g
       WHERE g.id = q.grant_id AND ${grantScope} AND ${activeGrant}))`;
 
 export async function makeRequest(
-  db: D1Database, owner: string, connection: Connection, scope: Scope, credentialExpiresAtMs: number | null,
+  { db, journal }: SyncedJournal, owner: string, connection: Connection, scope: Scope, credentialExpiresAtMs: number | null,
 ) {
   const id = crypto.randomUUID();
   const now = Date.now();
@@ -73,33 +72,33 @@ export async function makeRequest(
     db.prepare('DELETE FROM synced_query_requests WHERE expires_at_ms <= ?').bind(now),
     db.prepare(`WITH current_grant AS (
         SELECT g.id FROM synced_read_grants g JOIN synced_fixture_journals j ON j.journal = g.journal
-        WHERE g.owner = ?2 AND g.connection = ?3 AND g.journal = '${fixtureJournal}' AND g.dataset = '${dataset}'
+        WHERE g.owner = ?2 AND g.connection = ?3 AND g.journal = ?15 AND g.dataset = '${dataset}'
           AND ${activeGrant} AND j.active = 1
       ), selected AS (SELECT (SELECT id FROM current_grant) AS grant_id)
       INSERT INTO synced_query_requests
         (id, owner, connection, connection_label, journal, dataset, time_field, from_at_ms, to_at_ms,
           time_zone, from_display, to_display, whole_days, status, expires_at_ms, grant_id, credential_expires_at_ms)
-      SELECT ?1, ?2, ?3, ?5, '${fixtureJournal}', '${dataset}', ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+      SELECT ?1, ?2, ?3, ?5, ?15, '${dataset}', ?6, ?7, ?8, ?9, ?10, ?11, ?12,
         CASE WHEN grant_id IS NULL THEN 'pending' ELSE 'approved' END, ?13, grant_id, ?14 FROM selected`)
       .bind(id, owner, connection.id, now, connection.label, scope.field, scope.fromMs, scope.toMs,
-        scope.zone, scope.fromDisplay, scope.toDisplay, Number(scope.wholeDays), now + approvalWindowMs, credentialExpiresAtMs),
+        scope.zone, scope.fromDisplay, scope.toDisplay, Number(scope.wholeDays), now + approvalWindowMs, credentialExpiresAtMs, journal),
     db.prepare('SELECT status FROM synced_query_requests WHERE id = ?').bind(id),
   ]);
   return { id, status: inserted.results[0].status };
 }
 
-const pendingRequest = `q.id = ?1 AND q.owner = ?2 AND q.dataset = '${dataset}' AND q.journal = '${fixtureJournal}'
+const pendingRequest = `q.id = ?1 AND q.owner = ?2 AND q.dataset = '${dataset}' AND q.journal = ?4
   AND q.status = 'pending' AND q.expires_at_ms > ?3 AND ${activeJournal}`;
 
-export function ownerReview(db: D1Database, owner: string, id: string) {
+export function ownerReview({ db, journal }: SyncedJournal, owner: string, id: string) {
   return db.prepare(`SELECT q.* FROM synced_query_requests q WHERE ${pendingRequest}`)
-    .bind(id, owner, Date.now()).first<StoredQuery>();
+    .bind(id, owner, Date.now(), journal).first<StoredQuery>();
 }
 
-export async function ownerDecision(db: D1Database, owner: string, id: string, status: 'approved' | 'denied') {
+export async function ownerDecision({ db, journal }: SyncedJournal, owner: string, id: string, status: 'approved' | 'denied') {
   const now = Date.now();
-  const result = await db.prepare(`UPDATE synced_query_requests AS q SET status = ?4, expires_at_ms = ?5
-    WHERE ${pendingRequest}`).bind(id, owner, now, status, now + approvalWindowMs).run();
+  const result = await db.prepare(`UPDATE synced_query_requests AS q SET status = ?5, expires_at_ms = ?6
+    WHERE ${pendingRequest}`).bind(id, owner, now, journal, status, now + approvalWindowMs).run();
   return result.meta.changes === 1;
 }
 
@@ -107,7 +106,7 @@ export function grantDeadline(approvalTime: number) {
   return approvalTime + grantLifetimeMs;
 }
 
-export async function grantReadAccess(db: D1Database, owner: string, requestId: string) {
+export async function grantReadAccess({ db, journal }: SyncedJournal, owner: string, requestId: string) {
   const id = crypto.randomUUID();
   const now = Date.now();
   const expiresAt = grantDeadline(now);
@@ -115,48 +114,48 @@ export async function grantReadAccess(db: D1Database, owner: string, requestId: 
   // also prevents two pending requests creating overlapping grants for one connection.
   const [inserted] = await db.batch([
     db.prepare(`INSERT INTO synced_read_grants (id, owner, connection, journal, dataset, label, approved_at_ms, expires_at_ms)
-      SELECT ?4, q.owner, q.connection, q.journal, q.dataset, q.connection_label, ?3, ?5
-      FROM synced_query_requests q WHERE ${pendingRequest} AND q.credential_expires_at_ms >= ?5
+      SELECT ?5, q.owner, q.connection, q.journal, q.dataset, q.connection_label, ?3, ?6
+      FROM synced_query_requests q WHERE ${pendingRequest} AND q.credential_expires_at_ms >= ?6
         AND NOT EXISTS (SELECT 1 FROM synced_read_grants g WHERE ${grantScope}
           AND g.revoked_at_ms IS NULL AND g.expires_at_ms > ?3)`)
-      .bind(requestId, owner, now, id, expiresAt),
-    db.prepare(`UPDATE synced_query_requests AS q SET status = 'approved', expires_at_ms = ?5, grant_id = ?4
-      WHERE ${pendingRequest} AND EXISTS (SELECT 1 FROM synced_read_grants g WHERE g.id = ?4 AND ${grantScope})`)
-      .bind(requestId, owner, now, id, now + approvalWindowMs),
+      .bind(requestId, owner, now, journal, id, expiresAt),
+    db.prepare(`UPDATE synced_query_requests AS q SET status = 'approved', expires_at_ms = ?6, grant_id = ?5
+      WHERE ${pendingRequest} AND EXISTS (SELECT 1 FROM synced_read_grants g WHERE g.id = ?5 AND ${grantScope})`)
+      .bind(requestId, owner, now, journal, id, now + approvalWindowMs),
   ]);
   return inserted.meta.changes === 1 ? expiresAt : null;
 }
 
-const ownerGrant = `owner = ?1 AND journal = '${fixtureJournal}' AND dataset = '${dataset}'
+const ownerGrant = `owner = ?1 AND journal = ?3 AND dataset = '${dataset}'
   AND revoked_at_ms IS NULL AND expires_at_ms > ?2`;
 
-export async function listGrants(db: D1Database, owner: string) {
+export async function listGrants({ db, journal }: SyncedJournal, owner: string) {
   const { results } = await db.prepare(`SELECT id, label, approved_at_ms, expires_at_ms FROM synced_read_grants
-    WHERE ${ownerGrant} ORDER BY approved_at_ms DESC, id`).bind(owner, Date.now()).all<Grant>();
+    WHERE ${ownerGrant} ORDER BY approved_at_ms DESC, id`).bind(owner, Date.now(), journal).all<Grant>();
   return results;
 }
 
-export async function renameGrant(db: D1Database, owner: string, id: string, label: string) {
-  const result = await db.prepare(`UPDATE synced_read_grants SET label = ?4 WHERE ${ownerGrant} AND id = ?3`)
-    .bind(owner, Date.now(), id, label).run();
+export async function renameGrant({ db, journal }: SyncedJournal, owner: string, id: string, label: string) {
+  const result = await db.prepare(`UPDATE synced_read_grants SET label = ?5 WHERE ${ownerGrant} AND id = ?4`)
+    .bind(owner, Date.now(), journal, id, label).run();
   return result.meta.changes === 1;
 }
 
-export async function revokeGrant(db: D1Database, owner: string, id: string) {
-  const result = await db.prepare(`UPDATE synced_read_grants SET revoked_at_ms = ?2 WHERE ${ownerGrant} AND id = ?3`)
-    .bind(owner, Date.now(), id).run();
+export async function revokeGrant({ db, journal }: SyncedJournal, owner: string, id: string) {
+  const result = await db.prepare(`UPDATE synced_read_grants SET revoked_at_ms = ?2 WHERE ${ownerGrant} AND id = ?4`)
+    .bind(owner, Date.now(), journal, id).run();
   return result.meta.changes === 1;
 }
 
 // Marking an approved request and freezing its accepted revisions run in one D1 transaction.
 // Only the winning start's materialization ID can populate the snapshot, including an empty one.
-export async function startExecution(db: D1Database, owner: string, connection: Connection, id: string, now: number) {
+export async function startExecution({ db, journal }: SyncedJournal, owner: string, connection: Connection, id: string, now: number) {
   const marker = crypto.randomUUID();
   await db.batch([
     db.prepare(`UPDATE synced_query_requests AS q
-      SET status = 'executed', expires_at_ms = ?5, materialization_id = ?6
+      SET status = 'executed', expires_at_ms = ?6, materialization_id = ?7
       WHERE ${availableRequest} AND q.status = 'approved'`)
-      .bind(id, owner, connection.id, now, now + executionWindowMs, marker),
+      .bind(id, owner, connection.id, now, journal, now + executionWindowMs, marker),
     db.prepare(`INSERT INTO synced_query_items (request_id, position, sequence, ref, cursor, date_at_ms)
       WITH accepted AS (
         SELECT o.sequence, o.note_id, o.journal, q.from_at_ms, q.to_at_ms,
@@ -174,15 +173,15 @@ export async function startExecution(db: D1Database, owner: string, connection: 
 }
 
 export async function pageExecution(
-  db: D1Database, owner: string, connection: Connection, id: string, now: number, cursor: string | undefined, limit: number,
+  { db, journal }: SyncedJournal, owner: string, connection: Connection, id: string, now: number, cursor: string | undefined, limit: number,
 ) {
-  const args = [id, owner, connection.id, now] as const;
+  const args = [id, owner, connection.id, now, journal] as const;
   // A previously issued cursor still resolves to its frozen position if that note is withdrawn.
   // Filter current visibility before limiting so hidden positions do not affect page size or continuations.
   const [request, page] = await db.batch<StoredQuery | (Item & { preview: string })>([
     db.prepare(`SELECT q.status, q.time_zone FROM synced_query_requests q
       WHERE ${availableRequest}
-        AND (?5 IS NULL OR EXISTS (SELECT 1 FROM synced_query_items WHERE request_id = q.id AND cursor = ?5))`)
+        AND (?6 IS NULL OR EXISTS (SELECT 1 FROM synced_query_items WHERE request_id = q.id AND cursor = ?6))`)
       .bind(...args, cursor ?? null),
     db.prepare(`SELECT i.ref, i.cursor, i.date_at_ms, o.created_at_ms, o.edited_at_ms, o.capture_zone,
         substr(o.result_text, 1, 100) AS preview
@@ -190,9 +189,9 @@ export async function pageExecution(
       JOIN synced_query_items i ON i.request_id = q.id
       JOIN operations o ON o.sequence = i.sequence AND o.journal = q.journal
       WHERE ${availableRequest} AND q.status = 'executed' AND ${availableNote}
-        AND i.position > CASE WHEN ?5 IS NULL THEN 0
-          ELSE (SELECT position FROM synced_query_items WHERE request_id = q.id AND cursor = ?5) END
-      ORDER BY i.position LIMIT ?6`)
+        AND i.position > CASE WHEN ?6 IS NULL THEN 0
+          ELSE (SELECT position FROM synced_query_items WHERE request_id = q.id AND cursor = ?6) END
+      ORDER BY i.position LIMIT ?7`)
       .bind(...args, cursor ?? null, limit + 1),
   ]);
   return {
@@ -202,7 +201,7 @@ export async function pageExecution(
 }
 
 export async function readExecution(
-  db: D1Database, owner: string, connection: Connection, id: string, now: number, refs: string[],
+  { db, journal }: SyncedJournal, owner: string, connection: Connection, id: string, now: number, refs: string[],
 ) {
   const { results } = await db.prepare(`SELECT i.ref, i.cursor, i.date_at_ms,
       o.created_at_ms, o.edited_at_ms, o.capture_zone, o.result_text AS text
@@ -210,7 +209,7 @@ export async function readExecution(
     JOIN synced_query_items i ON i.request_id = q.id
     JOIN operations o ON o.sequence = i.sequence AND o.journal = q.journal
     WHERE ${availableRequest} AND q.status = 'executed' AND ${availableNote}
-      AND i.ref IN (SELECT value FROM json_each(?5))`)
-    .bind(id, owner, connection.id, now, JSON.stringify(refs)).all<Item & { text: string }>();
+      AND i.ref IN (SELECT value FROM json_each(?6))`)
+    .bind(id, owner, connection.id, now, journal, JSON.stringify(refs)).all<Item & { text: string }>();
   return new Map(results.map((item) => [item.ref, item]));
 }
