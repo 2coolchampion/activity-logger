@@ -7,6 +7,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -84,6 +85,43 @@ class BackupEngineTest {
             destination.restoreFrom { stage -> engine.restore(generation, stage) }
         }
         assertTrue(destination.backupEntries().isEmpty())
+    }
+
+    @Test fun restoreIntoAnEmptyStagingJournalQueuesOnlySavedTextAndInvalidatesItsCheckpoint() {
+        val (engine, drive, logs) = fixture()
+        engine.backUp(logs, 500)
+        val generation = engine.generations().single()
+        val recording = drive.list("folder", role = "object").single { it.name.endsWith(".m4a") }
+        val destination = freshJournal("stage-restore-destination", enableMigrationStage = true)
+        val stage = checkNotNull(destination.migrationStage)
+        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
+        destination.startMigrationUpload(destination.textMigrationCheckpoint().preview().checkpointId, connection)
+        val emptyCheckpoint = checkNotNull(destination.stagedMigrationCheckpoint())
+        assertTrue(stage.recordVerification(emptyCheckpoint))
+
+        drive.bodies[recording.id] = byteArrayOf(0, 1, 2, 3)
+        assertThrows(IllegalArgumentException::class.java) {
+            destination.restoreFrom { directory -> engine.restore(generation, directory) }
+        }
+        assertTrue(destination.backupEntries().isEmpty())
+        assertEquals(emptyCheckpoint.manifest, checkNotNull(stage.status()).manifest)
+        assertNull(stage.nextBatch())
+
+        drive.bodies[recording.id] = sample
+        destination.restoreFrom { directory -> engine.restore(generation, directory) }
+        val restored = destination.textMigrationCheckpoint().preview().notes.single()
+        assertEquals("note-log", restored.log.id)
+        assertEquals(logs.single { it.id == "note-log" }.changes, restored.changes)
+        assertArrayEquals(sample, destination.audioFile("voice-log").readBytes())
+        assertTrue(checkNotNull(stage.status()).pending)
+        assertNull(checkNotNull(stage.status()).manifest)
+        assertFalse(stage.recordVerification(emptyCheckpoint))
+
+        val restoredBatch = checkNotNull(stage.nextBatch())
+        assertEquals(restored.stageJson().toString(), JSONObject(restoredBatch.body).getString("part"))
+        stage.acknowledge(restoredBatch)
+        assertNull(stage.nextBatch())
+        assertEquals(1L, checkNotNull(destination.stagedMigrationCheckpoint()).sequence)
     }
 
     @Test fun manualBackupRecreatesAMissingPayloadAndOlderGenerationCanUseVerifiedReplacement() {
@@ -385,13 +423,13 @@ class BackupEngineTest {
             )
         }
 
-    private fun freshJournal(name: String): VoiceHistory {
+    private fun freshJournal(name: String, enableMigrationStage: Boolean = false): VoiceHistory {
         val root = folder.newFolder(name)
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
             override fun getFilesDir() = root
             override fun getDatabasePath(name: String) = File(root, name)
         }
-        return VoiceHistory(context)
+        return VoiceHistory(context, enableMigrationStage = enableMigrationStage)
     }
 
     // Android probing is exercised on device. These tests verify the engine invokes the probe

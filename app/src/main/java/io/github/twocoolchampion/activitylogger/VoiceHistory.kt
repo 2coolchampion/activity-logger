@@ -590,7 +590,14 @@ internal class VoiceHistory(
             try {
                 restoreEligibility(db).requireEmpty()
                 if (journal.logs.isEmpty()) return
-                for (entry in journal.logs) insertRestoredLog(db, entry)
+                val stage = migrationStage?.takeIf { it.active(db) }
+                for (entry in journal.logs) {
+                    insertRestoredLog(db, entry)
+                    if (stage != null && entry.note != null && !entry.metadata.draft) {
+                        val id = entry.metadata.id
+                        stage.record(db, id, checkNotNull(migrationNote(id)))
+                    }
+                }
                 markRestorePromotion()
                 if (files.exists()) check(files.delete()) { "The recordings directory is in use." }
                 check(stagedRecordings.renameTo(files)) { "Could not activate the restored recordings." }

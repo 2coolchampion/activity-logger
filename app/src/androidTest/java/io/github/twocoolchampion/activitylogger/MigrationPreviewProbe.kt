@@ -192,7 +192,14 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                     check(journal.history.getNote(MigrationFixture.STAGING_DELETE_ID)?.trashedAtMillis != null)
 
                     setEditorText(MigrationFixture.FORMATTED_TEXT, editedDuringStaging)
-                    val editor = editorText(editedDuringStaging)
+                    editorText(editedDuringStaging)
+                    click("Back")
+                    noteCard(editedDuringStaging)
+                    val contentSave = checkNotNull(journal.history.getNote(MigrationFixture.FORMATTED_ID))
+                    check(contentSave.text == editedDuringStaging)
+                    check(NoteFormatting.decode(contentSave.formatJson, contentSave.text).none { it.style == NoteStyle.UNDERLINE })
+
+                    val editor = openEditor(editedDuringStaging)
                     check(editor.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
                         putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
                         putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 2)
@@ -337,7 +344,7 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     }
 
     private fun editorText(text: String): AccessibilityNodeInfo = node("normal editor with $text") {
-        it.isEditable && it.text?.toString() == text
+        it.isEditable && it.contentDescription?.toString() == "Note content" && it.text?.toString().orEmpty() == text
     }
 
     private fun noteCard(text: String): AccessibilityNodeInfo = node("journal card for $text", activeWindowOnly = true) { card ->
