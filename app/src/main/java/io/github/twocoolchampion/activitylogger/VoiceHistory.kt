@@ -447,18 +447,7 @@ internal class VoiceHistory(
             restoreEligibility(db).requireEmpty()
             enrollment.install(db, checkpoint)
             for (entry in checkpoint.entries) {
-                val (note, history) = entry.note ?: continue
-                db.insertOrThrow("text_logs", null, ContentValues().apply {
-                    put("id", note.id)
-                    put("started_at", note.startedAtMillis)
-                    put("zone_id", note.zoneId)
-                    put("text", note.text)
-                    put("updated_at", note.updatedAtMillis)
-                    put("draft", false)
-                    put("format_json", note.formatJson)
-                    put("legacy_updated_at", note.legacyUpdatedAt)
-                })
-                history.forEach { insertChange(db, note.id, it) }
+                entry.note?.let { insertAcceptedText(db, it) }
             }
         }
         refresh()
@@ -519,7 +508,10 @@ internal class VoiceHistory(
 
     private fun writeAcceptedText(db: SQLiteDatabase, accepted: AcceptedText) {
         db.delete("text_logs", "id = ?", arrayOf(accepted.id))
-        val note = accepted.note ?: return
+        accepted.note?.let { insertAcceptedText(db, it) }
+    }
+
+    private fun insertAcceptedText(db: SQLiteDatabase, note: MigrationNote) {
         val log = note.log
         db.insertOrThrow("text_logs", null, ContentValues().apply {
             put("id", log.id)

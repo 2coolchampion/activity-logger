@@ -104,7 +104,8 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
 
     fun begin(openBrowser: (String) -> Unit) {
         val existing = attempt
-        if (existing != null) {
+        if (busy || existing?.confirmed == true) return
+        if (existing != null && (existing.expiresAtMs ?: Long.MAX_VALUE) > System.currentTimeMillis()) {
             openBrowser(existing.signInUrl)
             return
         }
@@ -113,6 +114,7 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
             return
         }
         perform("Couldn’t start browser sign-in.") {
+            if (existing != null) clearAttempt()
             val started = withContext(Dispatchers.IO) { ReplacementClient(connection).start(installationId()) }
             persist(started)
             openBrowser(started.signInUrl)
@@ -138,8 +140,13 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
     private fun loadReview(current: ReplacementAttempt = checkNotNull(attempt)) {
         perform("Couldn’t verify browser sign-in.") {
             persist(current)
-            val review = withContext(Dispatchers.IO) { client(current).review(current) }
-            persist(current.copy(review = review))
+            try {
+                val review = withContext(Dispatchers.IO) { client(current).review(current) }
+                persist(current.copy(review = review))
+            } catch (rejected: ReplacementRejected) {
+                if (!rejected.terminalRequest) throw rejected
+                restartSignIn()
+            }
         }
     }
 
@@ -157,23 +164,23 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
                 pending.installationId, review.journalId, review.journalName,
             )
             val enrolledClient = ReplacementClient(enrollment.connection)
-            val alreadyRedeemed = withContext(Dispatchers.IO) {
-                try {
-                    enrolledClient.verifyEnrollment(enrollment)
-                    true
-                } catch (rejected: ReplacementRejected) {
-                    if (rejected.status != 401) throw rejected
-                    false
-                }
-            }
-            if (!alreadyRedeemed) {
+            if (!isRedeemed(enrolledClient, enrollment)) {
                 val attemptClient = client(pending)
-                if (pending.approval == null) {
-                    val approval = withContext(Dispatchers.IO) { attemptClient.confirm(pending) }
-                    pending = pending.copy(approval = approval)
-                    persist(pending)
+                try {
+                    if (pending.approval == null) {
+                        val approval = withContext(Dispatchers.IO) { attemptClient.confirm(pending) }
+                        pending = pending.copy(approval = approval)
+                        persist(pending)
+                    }
+                    withContext(Dispatchers.IO) { attemptClient.redeem(pending, enrollment) }
+                } catch (rejected: ReplacementRejected) {
+                    if (!rejected.terminalRequest) throw rejected
+                    // A replay can fail after redemption already committed with this credential.
+                    if (!isRedeemed(enrolledClient, enrollment)) {
+                        restartSignIn()
+                        return@perform
+                    }
                 }
-                withContext(Dispatchers.IO) { attemptClient.redeem(pending, enrollment) }
             }
             withContext(Dispatchers.IO) {
                 val snapshot = enrolledClient.snapshot(enrollment.journalId)
@@ -184,6 +191,27 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
             enrolled = enrollment
             attempt = null
         }
+    }
+
+    private suspend fun isRedeemed(client: ReplacementClient, enrollment: ReplacementEnrollment): Boolean =
+        withContext(Dispatchers.IO) {
+            try {
+                client.verifyEnrollment(enrollment)
+                true
+            } catch (rejected: ReplacementRejected) {
+                if (!rejected.unauthorizedInstallation) throw rejected
+                false
+            }
+        }
+
+    private suspend fun restartSignIn() {
+        clearAttempt()
+        failure = "This sign-in couldn’t be completed. Continue in the browser to start again."
+    }
+
+    private suspend fun clearAttempt() {
+        withContext(Dispatchers.IO) { pendingFile.delete() }
+        attempt = null
     }
 
     fun cancel(exit: () -> Unit) {

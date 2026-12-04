@@ -86,7 +86,7 @@ internal fun ReplacementEnrollmentPanel(model: ReplacementEnrollmentModel, close
                 Text("Cancel")
             }
             when {
-                model.failure != null -> Button(onClick = { model.retry(openBrowser) }, enabled = !model.busy) {
+                model.failure != null && current != null -> Button(onClick = { model.retry(openBrowser) }, enabled = !model.busy) {
                     Text("Retry")
                 }
                 review != null && current.confirmed == false -> Button(onClick = model::join, enabled = !model.busy) {

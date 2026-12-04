@@ -114,10 +114,10 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
             "The accepted note differs from the feed checkpoint."
         }
         save(accepted)
-        db.execSQL("""INSERT INTO replacement_revisions (id, revision, write_revision, retired) VALUES (?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET revision = excluded.revision,
-            write_revision = max(coalesce(write_revision, 0), excluded.revision), retired = excluded.retired""",
-            arrayOf(accepted.id, accepted.revision, accepted.revision, if (accepted.note == null) 1 else 0))
+        db.execSQL("INSERT OR IGNORE INTO replacement_revisions (id) VALUES (?)", arrayOf(accepted.id))
+        db.execSQL("""UPDATE replacement_revisions SET revision = ?, write_revision = max(coalesce(write_revision, 0), ?),
+            retired = ? WHERE id = ?""", arrayOf<Any>(accepted.revision, accepted.revision,
+                if (accepted.note == null) 1 else 0, accepted.id))
     }
 
     fun record(db: SQLiteDatabase, id: String, note: MigrationNote?) {
@@ -176,7 +176,7 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
             if (!final) {
                 val offset = sent.getInt("offset") + sent.getString("part").length
                 db.execSQL("UPDATE replacement_enrollment SET batch = ?, offset = ? WHERE slot = 1",
-                    arrayOf(batch.number, offset))
+                    arrayOf<Any>(batch.number, offset))
                 return@stageTransaction
             }
             val sequence = db.rawQuery("""SELECT min(event.sequence) FROM replacement_events event, replacement_enrollment state
@@ -186,9 +186,8 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
             val id = sent.getString("noteId")
             when (val outcome = checkNotNull(result)) {
                 is ReplacementBatchOutcome.Accepted -> {
-                    db.execSQL("""INSERT INTO replacement_revisions (id, write_revision) VALUES (?, ?)
-                        ON CONFLICT(id) DO UPDATE SET write_revision = excluded.write_revision""",
-                        arrayOf(id, outcome.revision))
+                    db.execSQL("INSERT OR IGNORE INTO replacement_revisions (id) VALUES (?)", arrayOf(id))
+                    db.execSQL("UPDATE replacement_revisions SET write_revision = ? WHERE id = ?", arrayOf(outcome.revision, id))
                     db.execSQL("""UPDATE replacement_events SET base_revision = ?
                         WHERE sequence > ? AND note_id = ? AND recovered = 0""", arrayOf(outcome.revision, sequence, id))
                     db.delete("replacement_events", "sequence = ?", arrayOf(sequence.toString()))

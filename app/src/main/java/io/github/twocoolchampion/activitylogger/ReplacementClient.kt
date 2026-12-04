@@ -38,10 +38,12 @@ internal data class ReplacementAttempt(
     val confirmed: Boolean = false,
     val approval: String? = null,
     val credential: String? = null,
+    val expiresAtMs: Long? = null,
 ) {
     fun json() = JSONObject().put("origin", origin).put("installationId", installationId).put("secret", secret)
         .put("requestId", requestId).put("signInUrl", signInUrl).put("reviewProof", reviewProof)
         .put("review", review?.json()).put("confirmed", confirmed).put("approval", approval).put("credential", credential)
+        .put("expiresAtMs", expiresAtMs)
 
     companion object {
         fun read(row: JSONObject) = ReplacementAttempt(
@@ -51,23 +53,31 @@ internal data class ReplacementAttempt(
             row.optJSONObject("review")?.let(ReplacementReview::read), row.getBoolean("confirmed"),
             if (row.has("approval")) row.getString("approval") else null,
             if (row.has("credential")) row.getString("credential") else null,
+            if (row.has("expiresAtMs")) row.getLong("expiresAtMs") else null,
         )
     }
 }
 
-internal class ReplacementRejected(val status: Int) : IOException("Replacement journal returned HTTP $status.")
+internal class ReplacementRejected(val status: Int, val code: String?) : IOException("Replacement journal returned HTTP $status.") {
+    val terminalRequest: Boolean get() = status == 409 && code in setOf(
+        "request_unavailable", "sign_in_required", "already_confirmed", "invalid_approval",
+    )
+    val unauthorizedInstallation: Boolean get() = status == 401 && code == "unauthorized"
+}
 
 internal class ReplacementClient(private val connection: FixtureConnection) {
     fun start(installationId: String): ReplacementAttempt {
         val response = request("/start", installation(installationId))
+        val requestId = response.getString("requestId").fixtureUuid()
         val signIn = URI(response.getString("signInUrl"))
         // Keep the owner-code form at the same HTTPS origin that created this request.
         val expected = URI(connection.origin)
         check(signIn.scheme == "https" && signIn.host == expected.host &&
             (if (signIn.port == 443) -1 else signIn.port) == expected.port && signIn.userInfo == null &&
-            signIn.rawPath.startsWith("/v1/replacement/") && signIn.fragment == null)
+            signIn.rawPath == "/v1/replacement/browser/$requestId" && signIn.rawQuery == null && signIn.fragment == null)
         return ReplacementAttempt(connection.origin, installationId, connection.key,
-            response.getString("requestId").fixtureUuid(), signIn.toASCIIString())
+            requestId, signIn.toASCIIString(),
+            expiresAtMs = response.getLong("expiresAtMs").also { check(it > 0) })
     }
 
     fun review(attempt: ReplacementAttempt): ReplacementReview = ReplacementReview.read(request(
@@ -139,7 +149,22 @@ internal class ReplacementClient(private val connection: FixtureConnection) {
                 http.outputStream.use { it.write(bytes) }
             }
             val status = http.responseCode
-            if (status !in 200..299) throw ReplacementRejected(status)
+            if (status !in 200..299) {
+                val code = if (status == 401 || status == 409) {
+                    runCatching {
+                        http.errorStream?.bufferedReader()?.use { reader ->
+                            val text = StringBuilder()
+                            while (text.length < 512) {
+                                val character = reader.read()
+                                if (character < 0) break
+                                text.append(character.toChar())
+                            }
+                            JSONObject(text.toString()).getString("error")
+                        }
+                    }.getOrNull()
+                } else null
+                throw ReplacementRejected(status, code)
+            }
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         } finally {
             http.disconnect()

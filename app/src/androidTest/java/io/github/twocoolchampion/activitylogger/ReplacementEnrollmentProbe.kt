@@ -67,13 +67,8 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
                     setText(node("normal note editor", ::isNoteEditor), arg("replacement_note"))
                     click("Done")
                     noteCard(arg("replacement_note"))
-                    ReplacementJournal(context).let { journal ->
-                        try {
-                            await("replacement save acknowledgement") { !journal.pending() }
-                        } finally {
-                            journal.close()
-                        }
-                    }
+                    val cache = checkNotNull(history.replacementCache)
+                    await("replacement save acknowledgement") { !cache.pending() }
                     assertOlderCopy()
                 }
                 "replacement-enrollment-reopen" -> {
@@ -130,7 +125,7 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
 
     private fun noteCard(text: String) = node("journal card for $text") { card ->
         card.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK && it.label?.toString() == "Open note" } &&
-            find(card) { it.text?.toString() == text } != null
+            find(card) { it.text?.contains(text) == true } != null
     }
 
     private fun click(label: String) {

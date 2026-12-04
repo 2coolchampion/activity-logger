@@ -3,6 +3,7 @@ package io.github.twocoolchampion.activitylogger
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -22,6 +23,24 @@ class ReplacementJournalTest {
         FixtureConnection.parse("https://fixture.example", "a".repeat(64))!!,
         "4d87a8ba-3bef-4f90-bd7a-8635db95f86f", "synthetic-walk", "Synthetic walk journal",
     )
+
+    @Test
+    fun `only fixture rejections establish an attempt is terminal or a credential was unredeemed`() {
+        assertTrue(ReplacementRejected(409, "already_confirmed").terminalRequest)
+        assertTrue(ReplacementRejected(409, "invalid_approval").terminalRequest)
+        assertTrue(ReplacementRejected(409, "request_unavailable").terminalRequest)
+        assertFalse(ReplacementRejected(409, null).terminalRequest)
+        assertFalse(ReplacementRejected(503, "request_unavailable").terminalRequest)
+        assertTrue(ReplacementRejected(401, "unauthorized").unauthorizedInstallation)
+        assertFalse(ReplacementRejected(401, null).unauthorizedInstallation)
+    }
+
+    @Test
+    fun `browser request expiry survives reopening pending enrollment`() {
+        val attempt = ReplacementAttempt(enrollment.connection.origin, enrollment.installationId, "b".repeat(64),
+            enrollment.installationId, "https://fixture.example/sign-in", expiresAtMs = 1_767_000_000_000L)
+        assertEquals(attempt, ReplacementAttempt.read(JSONObject(attempt.json().toString())))
+    }
 
     @Test
     fun `a verified snapshot preserves the full note and older SQLite copy`() {
