@@ -1,3 +1,7 @@
+## 2026-12-04 · Database v3 · Disposable sync Worker migration 0006 · Drive backups v1 and v2
+
+The disposable staging Worker records cancellation and rollback outcomes by private stage identity. A committed cancellation removes that stage’s batches while preserving other stages. Rollback closes access to the accepted fixture journal, retains its immutable fragments and operation outcomes for reconciliation, and records the last committed batch number and the opaque activation cursor. These values identify fixture progress and carry no timestamp. Existing D1 data upgrades in place. The ordinary Android journal remains at database v3 and Drive backup and restore continue to use formats v1 and v2.
+
 ## 2026-12-04 · Database v3 · Disposable sync Worker migration 0005 · Drive backups v1 and v2
 
 The disposable Android staging journal records the owner-confirmed batch and event numbers and the SHA-256 manifest in SQLite before asking the Worker to activate. A pending confirmation survives restart. The accepted feed cursor is an opaque Worker checkpoint for the verified snapshot. It carries no timestamp or local event number. An edit saved after the checkpoint stays in the same local outbox and can be acknowledged by the active fixture only after reconciliation. If a cloud ID is already retired, the outbox records the deletion revision and preserves the local edit for recovery. A revision counts accepted writes to that fixture ID.

@@ -25,6 +25,7 @@ const checkpointSchema = z.strictObject({
   sequence: z.int().nonnegative(),
   manifest: z.string().regex(keyPattern),
 });
+const receiptSchema = z.strictObject({ number: z.int().positive(), digest: z.string().regex(keyPattern) });
 const noteSchema = z.strictObject({
   id: z.string().regex(migrationNoteId),
   text: z.string(),
@@ -47,6 +48,7 @@ const noteSchema = z.strictObject({
 type Batch = z.infer<typeof batchSchema>;
 type Checkpoint = z.infer<typeof checkpointSchema>;
 type Activation = Checkpoint & { session_id: string; cursor: string; active: number };
+type Finish = { state: 'cancelled' | 'rolled_back'; through: number; cursor: string | null };
 type StageState = { tail: number; generation: number };
 type StageNote = {
   id: string;
@@ -76,6 +78,14 @@ export default {
     if (pathname === prefix && request.method === 'GET') return reply({ protocol });
     const [session, operation, extra] = pathname.slice(prefix.length + 1).split('/');
     if (extra !== undefined || !z.uuid().safeParse(session).success) return error('not_found', 404);
+    if (operation === 'finish' && request.method === 'GET') {
+      return finishStatus(await readFinish(env.STAGE, session).first<Finish>());
+    }
+    if (request.method === 'POST' && (operation === 'cancel' || operation === 'rollback')) {
+      return finish(env.STAGE, session, operation);
+    }
+    if (operation === 'reconcile' && request.method === 'POST') return reconcile(env.STAGE, session, request);
+    if (await readFinish(env.STAGE, session).first()) return error('stage_closed', 409);
     if (request.method === 'POST' && (operation === 'batches' || operation === 'live-batches')) {
       return writeBatch(env.STAGE, session, request, operation === 'live-batches');
     }
@@ -118,6 +128,7 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
   const statements = [db.prepare(`INSERT INTO staged_text_batches (session_id, batch_number, request_body)
       SELECT ?1, ?2, ?3 WHERE ?2 = coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0) + 1
         AND (${gate})
+        AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1)
         AND NOT EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?1 AND batch_number = ?2)
       ON CONFLICT (session_id, batch_number) DO NOTHING`).bind(session, batch.number, body, journal)];
   if (event?.note) {
@@ -126,11 +137,61 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
       SELECT ?2 AS session_id, CAST(?3 AS INTEGER) AS event_number, ?4 AS note_id, ?5 AS first_batch,
         ?6 AS last_batch, ?7 AS text, ?8 AS created_at_ms, ?9 AS edited_at_ms, ?10 AS capture_zone
       WHERE EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?2 AND batch_number = ?6 AND request_body = ?11)
+      AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)
       AND NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1 AND operation_id = ?2 || ':' || CAST(?3 AS INTEGER))`))
       .bind(journal, session, note.sequence, note.id, note.first, note.last, note.text, note.created, note.edited, note.zone, body));
   }
   const results = await db.batch<BatchRow>([...statements, storedBatch(db, session, batch.number)]);
   return acknowledge(results.at(-1)?.results[0], batch.number, body);
+}
+
+function readFinish(db: D1Database, session: string) {
+  return db.prepare('SELECT state, through_batch AS through, cursor FROM migration_fixture_finishes WHERE session_id = ?')
+    .bind(session);
+}
+
+function finishStatus(outcome: Finish | null) {
+  if (!outcome) return reply({ state: 'open' });
+  if (outcome.state === 'cancelled') return reply({ state: outcome.state });
+  return reply(outcome);
+}
+
+async function finish(db: D1Database, session: string, operation: 'cancel' | 'rollback') {
+  const statements = operation === 'cancel' ? [
+    db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch)
+      SELECT ?1, 'cancelled', 0 WHERE NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE session_id = ?1)
+      ON CONFLICT (session_id) DO NOTHING`).bind(session),
+    db.prepare(`DELETE FROM staged_text_batches WHERE session_id = ?1 AND EXISTS (
+      SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'cancelled'
+    )`).bind(session),
+  ] : [
+    db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch, cursor)
+      SELECT ?1, 'rolled_back', coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0), cursor
+      FROM migration_fixture_activation WHERE journal = ?2 AND session_id = ?1 AND active = 1
+      ON CONFLICT (session_id) DO NOTHING`).bind(session, journal),
+    db.prepare(`UPDATE synced_fixture_journals SET active = 0 WHERE journal = ?2 AND EXISTS (
+      SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'rolled_back'
+    )`).bind(session, journal),
+  ];
+  // Receipt, fence, and stage cleanup share one transaction with competing writes and activation.
+  const results = await db.batch<Finish>([...statements, readFinish(db, session)]);
+  const result = results.at(-1)?.results[0];
+  if (result?.state !== (operation === 'cancel' ? 'cancelled' : 'rolled_back')) return error('finish_conflict', 409);
+  return finishStatus(result);
+}
+
+async function reconcile(db: D1Database, session: string, request: Request) {
+  if (Number(request.headers.get('Content-Length')) > 256) return error('invalid_receipt', 400);
+  const body = await request.text();
+  const receipt = receiptSchema.safeParse(body.length <= 256 ? parseJson(body) : null);
+  if (!receipt.success) return error('invalid_receipt', 400);
+  const outcome = await readFinish(db, session).first<Finish>();
+  if (outcome?.state !== 'rolled_back') return error('finish_conflict', 409);
+  const { number, digest: expected } = receipt.data;
+  if (number > outcome.through) return reply({ committed: false });
+  const row = await storedBatch(db, session, number).first<BatchRow>();
+  if (!row || await digest(row.request_body) !== expected) return error('different_retry', 409);
+  return acknowledge(row, number, row.request_body);
 }
 
 function storedBatch(db: D1Database, session: string, number: number) {
@@ -278,6 +339,7 @@ async function activate(env: Env, session: string, request: Request) {
     const emptyJournal = `NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1)
       AND NOT EXISTS (SELECT 1 FROM fixture_feed_floor WHERE journal = ?1)
       AND NOT EXISTS (SELECT 1 FROM retired_notes WHERE journal = ?1)
+      AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)
       AND NOT EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1)`;
     const cursor = crypto.randomUUID();
     await db.batch([

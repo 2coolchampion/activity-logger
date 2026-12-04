@@ -62,4 +62,22 @@ test('private staged batches replay exactly and stay out of accepted, approved, 
   assert.deepEqual(await feed(), active, 'a private tombstone leaves the accepted journal intact');
   worker.wrangle('d1', 'execute', 'STAGE', '--command', 'DELETE FROM staged_text_batches WHERE batch_number = 2');
   assert.equal((await checkpoint(3)).status, 409, 'a checkpoint with a missing batch is rejected');
+
+  const secondStage = `${worker.origin}/v1/staging-fixture/${randomUUID()}`;
+  const secondWrite = await fetch(`${secondStage}/batches`, {
+    method: 'POST', headers: stageHeaders, body: JSON.stringify({ ...first, part: stalePayload, final: true }),
+  });
+  assert.equal(secondWrite.status, 200);
+  const cancel = (headers = stageHeaders) => fetch(`${stageAddress}/cancel`, { method: 'POST', headers });
+  assert.equal((await cancel(fixtureHeaders)).status, 401);
+  await (await cancel()).body.cancel();
+  assert.deepEqual(await (await fetch(`${stageAddress}/finish`, { headers: stageHeaders })).json(), { state: 'cancelled' });
+  assert.deepEqual(await (await cancel()).json(), { state: 'cancelled' });
+  assert.equal((await write(first)).status, 409);
+  assert.equal((await checkpoint(0)).status, 409);
+  assert.equal((await fetch(`${secondStage}/checkpoint?through=1`, { headers: stageHeaders })).status, 200);
+  assert.deepEqual(await feed(), active);
+  const remaining = JSON.parse(worker.wrangle('d1', 'execute', 'STAGE', '--json', '--command',
+    'SELECT session_id FROM staged_text_batches ORDER BY batch_number')).flatMap((step) => step.results);
+  assert.deepEqual(remaining, [{ session_id: secondStage.split('/').at(-1) }]);
 });

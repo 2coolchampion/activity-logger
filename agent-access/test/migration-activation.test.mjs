@@ -188,6 +188,38 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
     { noteId: note.id, revision: 3, deleted: true },
     { noteId: cleared.id, revision: 2, text: '', migration: cleared },
   ]);
+
+  const approval = onlyText(await synced.call('request_synced_notes', scope));
+  const reviewed = await submitApproval(approval.approval_url, { decision: 'review', code: worker.ownerCode });
+  const rollbackProof = (await reviewed.text()).match(/name="proof" value="([^"]+)"/)?.[1];
+  assert.ok(rollbackProof);
+  assert.equal((await submitApproval(approval.approval_url, { decision: 'approve', proof: rollbackProof })).status, 200);
+  const openExecution = onlyText(await synced.call('list_synced_notes', { execution_id: approval.execution_id }));
+  assert.ok(openExecution.notes.length > 0);
+
+  // The phone loses this reply, retains its last request and asks about that identity after reopening.
+  await (await stage('rollback', {})).body.cancel();
+  const rolledBack = { state: 'rolled_back', through: 9, cursor: active.cursor };
+  assert.deepEqual(await (await stage('finish')).json(), rolledBack);
+  assert.deepEqual(await (await stage('rollback', {})).json(), rolledBack);
+  assert.equal((await stage('cancel', {})).status, 409);
+  assert.equal((await stage('activation', checkpoint)).status, 409);
+  assert.equal((await stage('live-batches', stale)).status, 409);
+  const pendingWrite = batch(10, 9, cleared.id, JSON.stringify(cleared));
+  assert.equal((await stage('live-batches', pendingWrite)).status, 409);
+  const receipt = (value) => stage('reconcile', { number: value.number, digest: digest(JSON.stringify(value)) });
+  assert.deepEqual(await (await receipt(stale)).json(), { acknowledged: stale.number, deletedRevision: 3 });
+  assert.deepEqual(await (await receipt(pendingWrite)).json(), { committed: false });
+  assert.equal((await receipt({ ...stale, part: stale.part + ' ' })).status, 409);
+  assert.equal((await fixed('/snapshot')).status, 404);
+  assert.equal((await fixed(`/changes?after=${active.cursor}`)).status, 404);
+  assert.equal((await synced.call('list_synced_notes', { execution_id: approval.execution_id })).isError, true);
+  assert.equal((await synced.call('get_synced_notes', { execution_id: approval.execution_id,
+    refs: [openExecution.notes[0].ref] })).isError, true);
+  assert.equal((await legacy.call('list_shared_notes', period)).isError, true);
+  assert.equal((await share('Legacy stays closed')).status, 403);
+  assert.deepEqual(sql('STAGE', `SELECT count(*) AS records, max(migration_last_batch) AS last_batch FROM operations
+    WHERE journal = 'synthetic-walk'`), [{ records: 8, last_batch: 9 }]);
 });
 
 test('upgrading a partly uploaded v1 stage preserves and activates history larger than a D1 row', { timeout: 180000 }, async (t) => {
