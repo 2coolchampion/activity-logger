@@ -132,26 +132,37 @@ test('Android keeps a blocked edit across restart and replays it once after an A
   await phase('update-blocked-edit');
   assert.ok(fixture.androidRequests.some(({ path, version, status }) =>
     path.startsWith('/v1/fixture/changes?') && version === '1' && status === 426));
-  const rejected = await fixture.request('a', '/operations', {
-    method: 'POST', version: '1', body: { journalId: 'synthetic-walk', operationId: randomUUID(),
-      noteId: first.noteId, baseRevision: 1, text: 'Adjusted the rear brake.' },
-  });
+  const attemptedWrite = { journalId: 'synthetic-walk', operationId: randomUUID(),
+    noteId: first.noteId, baseRevision: 1, text: 'Walked 10 minutes.' };
+  const rejected = await fixture.request('a', '/operations', { method: 'POST', version: '1', body: attemptedWrite });
   assert.deepEqual(rejected, { status: 426, body: { error: 'update_required' } });
   fixture.androidOffline(true);
   await phase('update-offline-restart');
   assert.deepEqual(await feed(), [first]);
   assert.equal(fixture.androidWrites.length, 1);
-  t.diagnostic('Worker v2 blocked Android v1; the editor saved the brake note and showed it after an offline restart');
+  t.diagnostic('Worker v2 blocked Android v1; the editor saved the walk edit and showed it after an offline restart');
 
   const catchUp = (await writeB({ journalId: 'synthetic-walk', operationId: randomUUID(), noteId: randomUUID(),
     baseRevision: null, text: 'Walked 15 minutes.' })).body.note;
   assert.deepEqual(await feed(), [first, catchUp]);
   fixture.androidOffline(false);
+  await fixture.restartWorker('2', { revokeAndroid: true });
   await adb('install', '-r', newerApk);
   const newCode = await installedVersionCode();
   assert.ok(newCode > oldCode, `Expected an Android upgrade from ${oldCode} to ${newCode}`);
+  await phase('update-revoked');
+  assert.ok(fixture.androidRequests.some(({ path, version, status }) =>
+    path.startsWith('/v1/fixture/changes?') && version === '2' && status === 401));
+  const deniedWrite = await fixture.request('a', '/operations', { method: 'POST', version: '2', body: attemptedWrite });
+  assert.equal(deniedWrite.status, 401);
+  assert.deepEqual(await feed(), [first, catchUp]);
+  assert.equal(fixture.androidWrites.length, 1);
+  t.diagnostic('The APK update kept the local edit, cleared the obsolete update prompt, and granted no cloud access');
+
+  // Restore fixture access to prove the same APK and pending edit can catch up and replay.
+  await fixture.restartWorker('2');
   await phase('update-replay');
-  const replayed = { noteId: first.noteId, revision: 2, text: 'Adjusted the rear brake.' };
+  const replayed = { noteId: first.noteId, revision: 2, text: 'Walked 10 minutes.' };
   const writes = fixture.androidWrites;
   assert.deepEqual(writes.at(-1).result, { kind: 'accepted', note: replayed });
   assert.deepEqual(await feed(), [first, catchUp, replayed]);
@@ -161,7 +172,7 @@ test('Android keeps a blocked edit across restart and replays it once after an A
   assert.equal(writes.length, 3);
   assert.deepEqual(writes.at(-1), writes.at(-2));
   assert.deepEqual(await feed(), [first, catchUp, replayed]);
-  t.diagnostic(`Installed APK code ${newCode}, sync v2, in place; caught up and retried a single accepted brake-note revision`);
+  t.diagnostic(`Installed APK code ${newCode}, sync v2, in place; caught up and retried a single accepted walk-note revision`);
 });
 
 async function installedVersionCode() {

@@ -140,7 +140,7 @@ private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) 
             return
         }
         if (editor.text !in fixtureTexts) {
-            notice = "Enter one of the synthetic notes exactly, including the period."
+            notice = "Enter one of the synthetic walk notes exactly, including the period."
             return
         }
         scope.launch {
@@ -187,10 +187,10 @@ private fun FixtureSyncScreen(app: ActivityLoggerApplication, exit: () -> Unit) 
                     JournalBackButton(onClick = exit)
                     Text("Synthetic sync", style = MaterialTheme.typography.titleLarge)
                 }
-                Text("Use the fixture Worker and a synthetic note.")
+                Text("Use the fixture Worker and a synthetic walk note.")
                 val state = snapshot
                 if (state != null) {
-                    if (activeConnection != null && state.rejectedSyncVersion != null) {
+                    if (activeConnection != null && blockedByInstalledVersion) {
                         Text("Update required to sync", color = MaterialTheme.colorScheme.error)
                         TextButton(onClick = {
                             try {

@@ -37,7 +37,7 @@ const operation = z.union([
   z.strictObject({
     ...operationIdentity,
     baseRevision: z.int().positive().nullable(),
-    text: z.enum(['Walked 5 minutes.', 'Walked 10 minutes.', 'Walked 15 minutes.', 'Walked 20 minutes.', 'Adjusted the rear brake.']),
+    text: z.enum(['Walked 5 minutes.', 'Walked 10 minutes.', 'Walked 15 minutes.', 'Walked 20 minutes.']),
     occurredAt: z.iso.datetime({ offset: true }).refine((value) => !/\.\d{4}/.test(value)).optional(),
   }),
   z.strictObject({ ...operationIdentity, baseRevision: z.int().positive(), kind: z.literal('delete') }),

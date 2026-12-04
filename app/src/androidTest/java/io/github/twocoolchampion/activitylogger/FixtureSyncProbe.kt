@@ -104,28 +104,38 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                     click("Resume sync")
                     node("Update required to sync")
                     node("Update app")
-                    edit("Walked 5 minutes.", "Adjusted the rear brake.")
+                    edit("Walked 5 minutes.", "Walked 10 minutes.")
                     node("Saved on this device")
                 }
                 "update-offline-restart" -> {
                     node("Update required to sync")
                     node("Update app")
                     node("Saved on this device")
-                    reopen("Adjusted the rear brake.")
+                    reopen("Walked 10 minutes.")
                     click("Drop next reply")
                     node("Next write reply will be dropped.")
+                }
+                "update-revoked" -> {
+                    node("Saved on this device")
+                    reopen("Walked 10 minutes.")
+                    node("Saved on this device")
+                    click("Sync now")
+                    node("Couldn’t reach the fixture. The saved note is still on this device.")
+                    check(!isVisible("Update required to sync"))
+                    check(!isVisible("Update app"))
                 }
                 "update-replay" -> {
                     node("Retry saved write")
                     node("Walked 15 minutes.")
-                    node("Adjusted the rear brake.")
+                    node("Walked 10 minutes.")
                     node("Saved on this device")
                 }
                 "update-retry" -> {
                     click("Retry saved write")
                     node("Walked 15 minutes.")
                     node("Synced · revision 2")
-                    reopen("Adjusted the rear brake.")
+                    reopen("Walked 10 minutes.")
+                    node("Synced · revision 2")
                     check(!isVisible("Update required to sync"))
                     check(!isVisible("Saved on this device"))
                 }

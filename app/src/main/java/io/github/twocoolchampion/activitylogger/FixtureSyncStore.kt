@@ -12,9 +12,7 @@ import java.io.File
 import java.util.UUID
 
 internal const val FIXTURE_JOURNAL = "synthetic-walk"
-internal val fixtureTexts = setOf(
-    "Walked 5 minutes.", "Walked 10 minutes.", "Walked 15 minutes.", "Walked 20 minutes.", "Adjusted the rear brake.",
-)
+internal val fixtureTexts = setOf("Walked 5 minutes.", "Walked 10 minutes.", "Walked 15 minutes.", "Walked 20 minutes.")
 
 internal sealed interface FixtureChange
 internal data class FixtureVersion(val noteId: String, val revision: Int, val text: String) : FixtureChange

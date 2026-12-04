@@ -44,10 +44,9 @@ export async function startFixtureWorker(t, { supportedVersions = '1,2' } = {}) 
     }
   }
 
-  let enrolledAndroidKey = key.a;
   async function restartWorker(versions, { revokeAndroid = false } = {}) {
     await stopWorker();
-    if (revokeAndroid) enrolledAndroidKey = randomBytes(32).toString('hex');
+    const enrolledAndroidKey = revokeAndroid ? randomBytes(32).toString('hex') : key.a;
     await writeFile(envFile, `FIXTURE_KEY_A=${enrolledAndroidKey}\nFIXTURE_KEY_B=${key.b}\n`, { mode: 0o600 });
     child = spawn(process.execPath, [...wrangler, 'dev', ...config, '--ip', '127.0.0.1', '--port', String(port),
       '--env-file', envFile, '--var', `FIXTURE_SUPPORTED_SYNC_VERSIONS:${versions}`], { stdio: ['ignore', 'pipe', 'pipe'] });

@@ -46,7 +46,7 @@ class FixtureSyncStoreTest {
         val pending = FixtureSyncStore(context, path).use { store ->
             store.applyPage(null, FixturePage(listOf(note(1, 5)), "base", false))
             store.setRejectedSyncVersion(1)
-            store.save(id, "Adjusted the rear brake.", 1)
+            store.save(id, "Walked 10 minutes.", 1)
             assertFalse(store.paused())
             store.nextRequest()!!
         }
@@ -54,7 +54,7 @@ class FixtureSyncStoreTest {
             assertEquals(1, store.rejectedSyncVersion())
             assertEquals("base", store.cursor())
             assertEquals(pending, store.nextRequest())
-            assertEquals("Adjusted the rear brake.", store.notes().single().text)
+            assertEquals("Walked 10 minutes.", store.notes().single().text)
             assertTrue(store.notes().single().pending)
             store.setRejectedSyncVersion(null)
             store.finish(pending, FixtureOutcome.Accepted(FixtureVersion(id, 2, pending.text)))
@@ -62,7 +62,7 @@ class FixtureSyncStoreTest {
         FixtureSyncStore(context, path).use { store ->
             assertNull(store.rejectedSyncVersion())
             assertNull(store.nextRequest())
-            assertEquals("Adjusted the rear brake.", store.notes().single().text)
+            assertEquals("Walked 10 minutes.", store.notes().single().text)
             assertFalse(store.notes().single().pending)
         }
     }
