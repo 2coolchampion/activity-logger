@@ -7,7 +7,10 @@ const executionWindowMs = 15 * 60 * 1000;
 const dataset = 'synced-text';
 const activeJournal = `EXISTS (SELECT 1 FROM synced_fixture_journals j WHERE j.journal = q.journal AND j.active = 1)`;
 const availableNote = `NOT EXISTS (
-  SELECT 1 FROM synced_fixture_deleted_notes d WHERE d.journal = o.journal AND d.note_id = o.note_id)`;
+  SELECT 1 FROM synced_fixture_deleted_notes d WHERE d.journal = o.journal AND d.note_id = o.note_id COLLATE NOCASE
+) AND NOT EXISTS (
+  SELECT 1 FROM retired_notes r WHERE r.journal = o.journal AND r.note_id = o.note_id
+)`;
 
 export type Connection = { id: string; label: string };
 export type Scope = {

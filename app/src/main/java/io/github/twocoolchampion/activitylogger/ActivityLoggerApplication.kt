@@ -9,5 +9,10 @@ class ActivityLoggerApplication : Application() {
     internal val noteEditorSession = NoteEditorSession()
     internal val noteAutosave by lazy { NoteAutosave(voiceHistory) }
     internal val noteSharing = NoteSharing()
-    internal val fixtureSyncStore by lazy { FixtureSyncStore(this) }
+    private val fixtureStores = mutableMapOf<File, FixtureSyncStore>()
+
+    internal fun fixtureSyncStore(connection: FixtureConnection?): FixtureSyncStore {
+        val file = connection?.databaseFile(this) ?: FixtureSyncStore.defaultFile(this)
+        return synchronized(fixtureStores) { fixtureStores.getOrPut(file) { FixtureSyncStore(this, file) } }
+    }
 }

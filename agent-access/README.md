@@ -53,11 +53,11 @@ npm ci
 node --test test/android-fixture-probe.mjs
 ```
 
-The staged proof starts a new local Worker and disposable D1, puts an HTTPS relay in front of it with a generated certificate, and uses `adb reverse`. The probe starts fresh Android processes, opens the regular text editor in the fixture, checks the pending state while its transport is disconnected, and checks both recovery clipboard actions. The second client reads through the API and checks the feed before Android retries. `npm test` also exercises an actual socket drop after commit, a later replay, a same-ID payload mismatch, and repeated delivery of a feed page over the relay.
+The staged proof starts a new local Worker and disposable D1, puts an HTTPS relay in front of it with a generated certificate, and uses `adb reverse`. The probe starts fresh Android processes, opens the regular text editor in the fixture, checks the pending state while its transport is disconnected, and checks both recovery clipboard actions. The second client reads through the API and checks the feed before Android retries. The deletion phases then start with the same accepted revision on both clients. They check the ordered tombstone, pending and conflict text across compaction and snapshot catch-up, a lost deleted reply and its replay, copying the stale text after a new process starts, and saving it under a new ID. `npm test` also exercises a relay socket drop after commit, same-ID payload mismatches, repeated feed pages, and attempts to reuse a retired ID from the old synthetic backup manifest.
 
 ### Provision a private HTTPS fixture for phone review
 
-In the owner-approved Cloudflare account, create a **dedicated** D1 database for the fixture. Copy `wrangler.fixture.jsonc` to `wrangler.fixture.deploy.json` and fill in the isolated Worker name and D1 database name and ID under `SYNC`. Use a Workers HTTPS hostname for this fixture. Use two independent random 64-character lowercase hex keys from private storage. Put them into the fixture Worker's secret store as `FIXTURE_KEY_A` and `FIXTURE_KEY_B`. Keep the Android key and second-client key in separate client contexts.
+In the owner-approved Cloudflare account, create a **dedicated** Worker and a fresh D1 database for the deletion preview. Its separate HTTPS origin lets the earlier #13 preview keep using its existing fixture. A v1 D1 whose accepted history includes two distinct IDs that differ only by UUID letter case has ambiguous history. The v2 migration rejects that history and rolls back, so both original v1 notes remain available on their existing fixture. Copy `wrangler.fixture.jsonc` to `wrangler.fixture.deploy.json` and fill in the isolated Worker name and D1 database name and ID under `SYNC`. Use a Workers HTTPS hostname for this fixture. Use two independent random 64-character lowercase hex keys from private storage. Put them into the fixture Worker's secret store as `FIXTURE_KEY_A` and `FIXTURE_KEY_B`. Keep the Android key and second-client key in separate client contexts.
 
 With the fixture config selected, apply its migrations and deploy it. Provision the secrets with `wrangler secret put` against that same config. An unauthenticated `GET /v1/fixture` must return HTTP 401 before phone review.
 
@@ -85,6 +85,22 @@ node fixtures/sync-client.mjs read "$note_id" > accepted.json
 node fixtures/sync-client.mjs edit 'Walked 15 minutes.' < accepted.json > operation.json
 node fixtures/sync-client.mjs send < operation.json
 ```
+
+### Delete from the second client and recover an Android edit
+
+Open **Menu → Synthetic sync → Configure fixture Worker** (or **Connect fixture Worker** on first use). Enter the deletion fixture origin and its Android key. Switching origins opens a separate synthetic store. Returning to the original origin with its key reopens its saved fixture state.
+
+Sync a walk note before pausing automatic sync. On the phone, change it to another of the allowed walk texts in the regular editor. Save the edit while sync is paused. From the second client, capture and delete that same accepted revision.
+
+```sh
+node fixtures/sync-client.mjs read "$note_id" > accepted.json
+node fixtures/sync-client.mjs delete < accepted.json > deletion.json
+node fixtures/sync-client.mjs send < deletion.json
+```
+
+Resume sync on Android. The original disappears. Open **Recover deleted edits**, check the complete offline text and tap **Copy offline edit**. To create a separate note, tap **Save as new note** and **Done**. You can compare the new ID with the original using Client B's feed or snapshot. For a retry check, tap **Drop next reply** before resuming; once **Retry saved write** appears, restart the app and use that action.
+
+The fixture's Client B can run `node fixtures/sync-client.mjs compact` to trim its feed to the latest checkpoint. A client with an older retained cursor gets HTTP 410 (`resync_required`). `node fixtures/sync-client.mjs snapshot` returns the accepted notes, retired identities and checkpoint. Resume with `feed CHECKPOINT`. Compact only while running a disposable fixture proof, since it forces other stale fixture readers to refresh.
 
 ## Test one approved synced-text query
 
@@ -142,7 +158,8 @@ decision. The agent can then call `list_synced_notes` with that `execution_id`.
   to start the query. A started execution lasts 15 minutes. Its first call
   freezes the ordered accepted revisions. Call again with the same
   `execution_id` and optional `cursor` to retry a lost response. Pages skip notes
-  that have since been withdrawn. Previously returned cursors still work.
+  that have since been withdrawn or deleted through the fixture API. Previously
+  returned cursors still work, and references to deleted notes stop resolving.
 - `get_synced_notes` reads up to ten complete texts by `refs` in the same execution.
   On list and detail calls, `include_metadata` adds exact timestamps and capture
   zone. An edit leaves the selected revision intact for existing approved runs.

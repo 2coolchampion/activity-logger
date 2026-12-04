@@ -21,23 +21,28 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
     private val context = probe.targetContext
     private val app = context.applicationContext as ActivityLoggerApplication
     private val automation = probe.uiAutomation
+    private val store by lazy { app.fixtureSyncStore(checkNotNull(FixtureConnection.load(context))) }
 
     fun run(phase: String) {
         val cert = Base64.decode(args.getString("fixture_cert"), Base64.DEFAULT)
         trustFixtureCertificate(cert)
         if (phase == "configure") {
-            SQLiteDatabase.deleteDatabase(File(context.noBackupFilesDir, "synthetic-sync.db"))
             SQLiteDatabase.deleteDatabase(File(context.noBackupFilesDir, "fixture-probe-pages.db"))
             val connection = checkNotNull(FixtureConnection.parse(
                 args.getString("fixture_origin").orEmpty(), args.getString("fixture_key").orEmpty(),
             ))
             FixtureSyncClient(connection).checkConnection()
-            connection.save(context)
-            app.fixtureSyncStore.pause(true)
+            val saved = connection.save(context)
+            SQLiteDatabase.deleteDatabase(saved.databaseFile(context))
+            store.pause(true)
             return
         }
         if (phase.startsWith("page-")) {
             verifyPage(phase)
+            return
+        }
+        if (phase == "delete-pull-tombstone" || phase == "delete-snapshot") {
+            verifyDeletedCatchUp(phase)
             return
         }
         val info = automation.serviceInfo
@@ -67,7 +72,7 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                     node("Saved on this device")
                     reopen("Walked 10 minutes.")
                     click("Drop next reply")
-                    node("Next accepted reply will be dropped.")
+                    node("Next write reply will be dropped.")
                     click("Resume sync")
                     node("Retry saved write")
                     node("Saved on this device")
@@ -95,6 +100,51 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                     copy("Copy accepted version", "Walked 15 minutes.")
                     copy("Copy offline edit", "Walked 20 minutes.")
                 }
+                "delete-offline-edit" -> {
+                    node("Synced · revision 3")
+                    click("Pause sync")
+                    node("Resume sync")
+                    edit("Walked 15 minutes.", "Walked 10 minutes.")
+                    node("Saved on this device")
+                }
+                "delete-drop-reply" -> {
+                    node("Resume sync")
+                    click("Drop next reply")
+                    node("Next write reply will be dropped.")
+                    click("Resume sync")
+                    node("Retry saved write")
+                    check(store.notes().single().text == "Walked 15 minutes.")
+                    check(store.notes().single().revision == 2)
+                    check(store.nextRequest()?.text == "Walked 10 minutes.")
+                    check(store.deletedRecoveries().single().incomingText == "Walked 20 minutes.")
+                }
+                "delete-retry" -> {
+                    click("Retry saved write")
+                    awaitCondition("the recovered deleted edit") { store.deletedRecoveries().size == 2 }
+                    check(store.nextRequest() == null)
+                    check(store.notes().single().text == "Walked 15 minutes.")
+                    click("Pause sync")
+                    node("Resume sync")
+                }
+                "delete-recover" -> {
+                    check(store.notes().single().text == "Walked 15 minutes.")
+                    val recovered = store.deletedRecoveries()
+                    check(recovered.map { it.incomingText } == listOf("Walked 10 minutes.", "Walked 20 minutes."))
+                    check(recovered.first().accepted == null && recovered.last().accepted?.text == "Walked 15 minutes.")
+                    click("Recover deleted edits")
+                    node("Walked 10 minutes.")
+                    copy("Copy offline edit", "Walked 10 minutes.")
+                    click("Save as new note")
+                    awaitNode("prefilled recovery text") { it.isEditable && it.text?.toString() == "Walked 10 minutes." }
+                    click("Done")
+                    node("Saved on this device")
+                    check(store.nextRequest()?.baseRevision == null)
+                }
+                "delete-save-new" -> {
+                    click("Resume sync")
+                    node("Synced · revision 1")
+                    check(store.notes().map { it.text }.toSet() == setOf("Walked 10 minutes.", "Walked 15 minutes."))
+                }
                 else -> error("Unknown fixture probe phase")
             }
         } finally {
@@ -121,6 +171,35 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                 check(store.notes().single().revision == 3)
             }
         }
+    }
+
+    private fun verifyDeletedCatchUp(phase: String) {
+        val client = FixtureSyncClient(checkNotNull(FixtureConnection.load(context)))
+        val before = store.cursor()
+        val pending = checkNotNull(store.nextRequest())
+        check(pending.baseRevision == 3 && pending.text == "Walked 10 minutes.")
+        val snapshot = phase == "delete-snapshot"
+        check(client.pullPage(store, limit = 1) == snapshot)
+        check(store.cursor() != before)
+        check(store.nextRequest() == pending)
+        check(store.notes().none { it.id == pending.noteId })
+        val conflict = store.deletedRecoveries().single()
+        check(conflict.accepted?.text == "Walked 15 minutes." && conflict.incomingText == "Walked 20 minutes.")
+        if (snapshot) {
+            val note = store.notes().single()
+            check(note.revision == 1 && note.text == "Walked 5 minutes.")
+        } else {
+            check(store.notes().isEmpty())
+        }
+    }
+
+    private fun awaitCondition(description: String, ready: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 15_000
+        do {
+            if (ready()) return
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < deadline)
+        error("Missing fixture state $description")
     }
 
     private fun trustFixtureCertificate(pem: ByteArray) {
@@ -161,10 +240,14 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
     }
 
     private fun click(label: String) {
-        val target = awaitNode(label) { it.text?.toString() == label && it.isEnabled }
-        var clickable: AccessibilityNodeInfo? = target
-        while (clickable != null && !clickable.isClickable) clickable = clickable.parent
-        check(clickable?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) { "Could not click $label" }
+        // A visible label can become disabled when background sync starts.
+        // Keep polling until the matching control accepts the click.
+        awaitNode("clickable $label") { node ->
+            if (node.text?.toString() != label || !node.isEnabled) return@awaitNode false
+            var clickable: AccessibilityNodeInfo? = node
+            while (clickable != null && !clickable.isClickable) clickable = clickable.parent
+            clickable?.let { it.isEnabled && it.performAction(AccessibilityNodeInfo.ACTION_CLICK) } == true
+        }
     }
 
     private fun node(text: String) = awaitNode(text) { it.text?.toString() == text }

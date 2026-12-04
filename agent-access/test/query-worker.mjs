@@ -34,7 +34,9 @@ export async function startQueryWorker(t, { previousSeed } = {}) {
     const previousMigrations = join(dir, 'previous-migrations');
     const previousConfig = join(dir, 'wrangler.previous.json');
     await mkdir(previousMigrations);
-    await copyFile('fixture-migrations/0001_operations.sql', join(previousMigrations, '0001_operations.sql'));
+    for (const migration of ['0001_operations.sql', '0003_synced_query_fixture.sql']) {
+      await copyFile(join('fixture-migrations', migration), join(previousMigrations, migration));
+    }
     await writeFile(previousConfig, JSON.stringify({
       name: 'activity-logger-query-fixture',
       main: resolve('src/fixture-sync.ts'), compatibility_date: '2026-11-30',

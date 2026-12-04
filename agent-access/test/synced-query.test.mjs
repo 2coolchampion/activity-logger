@@ -156,6 +156,21 @@ test('an approved query freezes accepted text and keeps its continuation and ref
   assert.equal((await details(agent, primary, [bike, lunch])).isError, true);
   assert.deepEqual((await list(agent, overlap)).notes.map(({ preview }) => preview), ['Walked 5 minutes.', 'Picked up the bike.']);
 
+  const deletion = await fetch(`${worker.origin}/v1/fixture/operations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${worker.fixtureKey}` },
+    body: JSON.stringify({ journalId: 'synthetic-walk', operationId: randomUUID(), noteId: bikeId,
+      kind: 'delete', baseRevision: 2 }),
+  });
+  assert.equal(deletion.status, 200);
+  assert.deepEqual(await deletion.json(), { kind: 'accepted', tombstone: { noteId: bikeId, revision: 3, deleted: true } });
+  assert.deepEqual((await list(agent, primary)).notes, []);
+  assert.deepEqual((await list(agent, primary, continuation)).notes, []);
+  assert.equal((await details(agent, primary, [bike])).isError, true);
+  const afterDeletion = await approve(worker, agent, range);
+  assert.deepEqual((await list(agent, afterDeletion)).notes.map(({ preview }) => preview),
+    ['Walked 5 minutes.', 'Walked 20 minutes.']);
+
   // Closing current visibility immediately covers an execution with an existing cursor and refs.
   worker.wrangle('d1', 'execute', 'SYNC', '--command',
     "UPDATE synced_fixture_journals SET active = 0 WHERE journal = 'synthetic-walk'");
@@ -213,7 +228,7 @@ test('recorded dates and local-day boundaries are enforced and requests expire',
   assert.equal((await details(agent, expiredRun, [page.notes[0].ref])).isError, true);
 });
 
-test('the query migration preserves existing accepted operations and unknown timestamps', { timeout: 60000 }, async (t) => {
+test('adding deletion support preserves existing query fixture operations and unknown timestamps', { timeout: 60000 }, async (t) => {
   const operationId = '10000000-0000-4000-8000-000000000070';
   const noteId = '10000000-0000-4000-8000-000000000071';
   const cursor = '10000000-0000-4000-8000-000000000072';

@@ -68,6 +68,54 @@ test('Android note editor, process restart, and recovery against a disposable HT
   fixture.androidOffline(false);
   await phase('page-first');
   await phase('page-resume');
+
+  await phase('delete-offline-edit');
+  fixture.androidOffline(true);
+  assert.deepEqual(await read(first.noteId), winning);
+  const deletion = { journalId: 'synthetic-walk', operationId: randomUUID(), noteId: first.noteId,
+    baseRevision: winning.revision, kind: 'delete' };
+  const writeB = (body) => fixture.request('b', '/operations', { method: 'POST', body });
+  const tombstone = { noteId: first.noteId, revision: 4, deleted: true };
+  assert.deepEqual((await writeB(deletion)).body, { kind: 'accepted', tombstone });
+  assert.equal((await fixture.request('b', `/notes/${first.noteId}`)).status, 404);
+  const deletionPage = (await fixture.request('b', '/changes')).body;
+  assert.deepEqual(deletionPage.changes, [first, second, winning, tombstone]);
+  fixture.androidOffline(false);
+  await phase('delete-pull-tombstone');
+
+  const createSeed = { journalId: 'synthetic-walk', operationId: randomUUID(), noteId: randomUUID(),
+    baseRevision: null, text: 'Walked 5 minutes.' };
+  const seed = (await writeB(createSeed)).body.note;
+  assert.equal((await fixture.request('b', '/compact', { method: 'POST' })).status, 200);
+  assert.equal((await fixture.request('b', `/changes?after=${deletionPage.cursor}`)).status, 410);
+  const { cursor: checkpoint } = (await fixture.request('b', '/snapshot')).body;
+  await phase('delete-snapshot');
+
+  const editSeed = { ...createSeed, operationId: randomUUID(), baseRevision: 1, text: 'Walked 15 minutes.' };
+  const latest = (await writeB(editSeed)).body.note;
+  const beforeRetry = (await fixture.request('b', `/changes?after=${checkpoint}`)).body;
+  assert.deepEqual(beforeRetry.changes, [latest]);
+  await phase('delete-drop-reply');
+  const dropped = fixture.androidWrites.at(-1);
+  assert.deepEqual(dropped.result, { kind: 'deleted', tombstone, incomingText: 'Walked 10 minutes.' });
+  assert.deepEqual((await fixture.request('b', `/changes?after=${checkpoint}`)).body, beforeRetry);
+  await phase('delete-retry');
+  assert.deepEqual(fixture.androidWrites.at(-1), dropped);
+  assert.deepEqual((await fixture.request('b', `/changes?after=${checkpoint}`)).body, beforeRetry);
+  t.diagnostic('A replayed the same deleted outcome after restart, with no accepted feed entry');
+
+  fixture.androidOffline(true);
+  await phase('delete-recover');
+  assert.deepEqual((await fixture.request('b', `/changes?after=${beforeRetry.cursor}`)).body.changes, []);
+  fixture.androidOffline(false);
+  await phase('delete-save-new');
+  const savedChanges = (await fixture.request('b', `/changes?after=${beforeRetry.cursor}`)).body.changes;
+  assert.equal(savedChanges.length, 1);
+  const [created] = savedChanges;
+  assert.notEqual(created.noteId, first.noteId);
+  assert.notEqual(created.noteId, seed.noteId);
+  assert.deepEqual(await read(created.noteId), { noteId: created.noteId, revision: 1, text: 'Walked 10 minutes.' });
+  assert.equal((await fixture.request('b', `/notes/${first.noteId}`)).status, 404);
 });
 
 async function adb(...args) {

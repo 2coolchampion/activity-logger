@@ -13,6 +13,7 @@ export async function startFixtureWorker(t) {
   let child;
   let relay;
   let androidOffline = false;
+  const androidWrites = [];
   t.after(async () => {
     if (relay) {
       relay.closeAllConnections();
@@ -56,19 +57,26 @@ export async function startFixtureWorker(t) {
       return;
     }
     try {
+      const chunks = [];
+      if (incoming.method === 'POST') for await (const chunk of incoming) chunks.push(chunk);
+      const payload = incoming.method === 'POST' ? Buffer.concat(chunks).toString('utf8') : undefined;
       const response = await fetch(workerOrigin + incoming.url, {
         method: incoming.method,
         headers: {
           ...(incoming.headers.authorization ? { authorization: incoming.headers.authorization } : {}),
           ...(incoming.headers['content-type'] ? { 'content-type': incoming.headers['content-type'] } : {}),
         },
-        ...(incoming.method === 'POST' ? { body: incoming, duplex: 'half' } : {}),
+        body: payload,
       });
       const body = await response.text();
-      // This fault is available only in the local TLS relay. The Worker has no fault endpoint.
-      if (incoming.headers['x-fixture-drop-reply'] === '1' && response.ok && JSON.parse(body).kind === 'accepted') {
-        outgoing.socket.destroy();
-        return;
+      if (incoming.url === '/v1/fixture/operations' && response.ok) {
+        const result = JSON.parse(body);
+        if (incoming.headers.authorization === `Bearer ${key.a}`) androidWrites.push({ payload, result });
+        // This fault is available only in the local TLS relay. The Worker has no fault endpoint.
+        if (incoming.headers['x-fixture-drop-reply'] === '1' && ['accepted', 'deleted'].includes(result.kind)) {
+          outgoing.socket.destroy();
+          return;
+        }
       }
       outgoing.writeHead(response.status, { 'Content-Type': 'application/json' }).end(body);
     } catch {
@@ -111,7 +119,7 @@ export async function startFixtureWorker(t) {
   }
   assert.ok(ready, 'The fixture Worker did not start');
   return {
-    origin, key, cert, request,
+    origin, key, cert, request, androidWrites,
     androidOffline(offline) { androidOffline = offline; },
     async dropReply(client, body) {
       await assert.rejects(request(client, '/operations', { method: 'POST', body, drop: true }), { code: 'ECONNRESET' });

@@ -205,6 +205,23 @@ class BackupEngineTest {
         assertArrayEquals(original, drive.bodies.getValue(old.id))
     }
 
+    @Test fun oldSyntheticWalkBackupRestoresTheOriginalNoteIdentity() {
+        val (engine, drive, _) = fixture()
+        val payload = folder.newFile("old-walk.txt").apply { writeText("Walked 5 minutes.") }
+        drive.upload("folder", "old-walk.txt", "text/plain", payload, mapOf("role" to "object"))
+        val manifest = folder.newFile("old-walk-backup.json").apply {
+            checkNotNull(BackupEngineTest::class.java.getResourceAsStream("/old-walk-backup.json")).use { writeBytes(it.readBytes()) }
+        }
+        drive.upload("folder", "generation-old-walk.json", "application/json", manifest, mapOf(
+            "role" to "manifest", "sha256" to manifest.backupSha256(), "dateMillis" to "120", "entryCount" to "1",
+        ))
+        val destination = freshJournal("old-walk-restore")
+        destination.restoreFrom { stage -> engine.restore(engine.generations().single(), stage) }
+        val restored = destination.backupEntries().single()
+        assertEquals("53936038-ddef-4be2-aba0-fd09a7440a7d", restored.id)
+        assertEquals("Walked 5 minutes.", restored.text)
+    }
+
     @Test fun databaseBackupRestoresContentFormattingAndLegacyProvenanceInAFreshJournal() {
         val source = freshJournal("source")
         val destination = freshJournal("destination")
