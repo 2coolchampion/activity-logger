@@ -66,10 +66,11 @@ class RestoreProbeInstrumentation : Instrumentation() {
         runProbe(5, "driveV2RestorePreviewsExactHistory", check = migration::restoreV2)
         runProbe(6, "damagedDriveObjectsLeaveJournalEmpty", check = migration::damagedBackups)
         runProbe(7, "restoreRechecksEmptyJournalBeforeCommit", check = migration::journalPopulatedDuringRestore)
+        runProbe(8, "enrolledDriveRecoveryUsesSeparateValidatedStorage") { verifySeparateDriveRecovery(targetContext) }
         finish(Activity.RESULT_OK, Bundle())
     }
 
-    private fun runProbe(number: Int, name: String, total: Int = 7, check: () -> Unit) {
+    private fun runProbe(number: Int, name: String, total: Int = 8, check: () -> Unit) {
         val status = Bundle().apply {
             putString("id", "ActivityLoggerRestoreProbe")
             putString("class", this@RestoreProbeInstrumentation.javaClass.name)

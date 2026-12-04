@@ -268,7 +268,7 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
     }
 }
 
-private class MigrationFixtureContext(context: Context, private val root: File) : ContextWrapper(context) {
+internal class MigrationFixtureContext(context: Context, private val root: File) : ContextWrapper(context) {
     override fun getFilesDir(): File = root
 
     override fun getDatabasePath(name: String): File = File(root, name)
