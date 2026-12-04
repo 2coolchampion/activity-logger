@@ -163,9 +163,15 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
         val root = File(context.noBackupFilesDir, MigrationFixtureJournal.RECOVERY_DIRECTORY)
         val join = phase == "join-and-inspect"
         require(join || phase == "reopen-and-copy")
+        val priorFile = File(root, "older-local-copy/activity-logger.db")
+        val originalPriorHash = File(root, "proof-older-copy-sha256")
         if (join) {
             check(root.deleteRecursively())
             trustFixtureCertificate(Base64.decode(args.getString("fixture_cert"), Base64.DEFAULT))
+        } else {
+            check(priorFile.isFile && originalPriorHash.readText() == priorFile.backupSha256()) {
+                "The original SQLite copy must survive before the fixture can reopen."
+            }
         }
         val launcher = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -205,6 +211,7 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                 } finally {
                     prior.close()
                 }
+                if (join) originalPriorHash.writeText(priorFile.backupSha256())
 
                 val pendingText = "$acceptedText · unsent local edit"
                 if (join) {
@@ -217,11 +224,17 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                 val pending = checkNotNull(journal.history.getNote(cloudNote.id))
                 check(pending.text == pendingText && !pending.draft && journal.history.enrolledFixturePendingCount() == 1)
 
-                openBackups()
-                click("Fixture recovery v2") { it.text?.endsWith(" · Fixture recovery v2") == true }
-                node("Verified backup recovery")
+                val beforeInspection = journal.history.journalSnapshot()
                 val v2 = journal.generations().single { it.folderId == "fixture-recovery" }
-                val inspected = journal.inspectRecovery(v2).associateBy { it.original.id }
+                if (!join) journal.beforeFixtureDownload = { error("Reopened recovery must use the saved generation.") }
+                val inspected = try {
+                    openBackups()
+                    click("Fixture recovery v2") { it.text?.endsWith(" · Fixture recovery v2") == true }
+                    node("Verified backup recovery")
+                    journal.inspectRecovery(v2).associateBy { it.original.id }
+                } finally {
+                    journal.beforeFixtureDownload = null
+                }
                 check(inspected.getValue(cloudNote.id).accepted == cloudNote)
                 check(inspected.getValue(cloudNote.id).history == MigrationFixture.formatted.changes)
                 check((inspected.getValue(cloudNote.id).original as TextLog).formatJson == MigrationFixture.STYLES)
@@ -252,6 +265,7 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                 }
 
                 val entriesBeforeCopy = journal.history.journalSnapshot()
+                check(entriesBeforeCopy == beforeInspection)
                 check(journal.history.enrolledFixtureCheckpoint() == before)
                 check(journal.history.enrolledFixturePendingCount() == 1)
                 if (!join) {
