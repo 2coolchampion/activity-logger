@@ -85,6 +85,9 @@ Use a disposable emulator with an empty fixture, Node.js 22 or later, `openssl`,
 
 ```sh
 export ANDROID_SERIAL=emulator-5554
+./gradlew :app:assembleDebug -PfixtureSyncUpgradeFrom
+export FIXTURE_UNSUPPORTED_APK="$(mktemp -d)/activity-logger-sync-v1.apk"
+cp app/build/outputs/apk/debug/app-debug.apk "$FIXTURE_UNSUPPORTED_APK"
 ./gradlew :app:connectedDebugAndroidTest
 cd agent-access
 npm ci
@@ -92,6 +95,10 @@ node --test test/android-fixture-probe.mjs
 ```
 
 The staged proof starts a new local Worker and disposable D1, puts an HTTPS relay in front of it with a generated certificate, and uses `adb reverse`. The probe starts fresh Android processes, opens the regular text editor in the fixture, checks the pending state while its transport is disconnected, and checks both recovery clipboard actions. The second client reads through the API and checks the feed before Android retries. The deletion phases then start with the same accepted revision on both clients. They check the ordered tombstone, pending and conflict text across compaction and snapshot catch-up, a lost deleted reply and its replay, copying the stale text after a new process starts, and saving it under a new ID. `npm test` also exercises a relay socket drop after commit, same-ID payload mismatches, repeated feed pages, and attempts to reuse a retired ID from the old synthetic backup manifest.
+
+The update proof starts the Worker with sync versions **1 and 2** and enrolls the older APK with sync version **1**. It restarts the Worker with only **2** on the same origin and D1. Android saves “Walked 10 minutes.” in the regular editor. It restarts with the Android connection cut to verify **Update required to sync**, **Update app**, and **Saved on this device**. Client B adds a cloud change before the usual debug APK, which uses sync version **2**, is installed over the older APK. The probe records both Android version codes and verifies that the new APK keeps the local edit when the fixture has removed its access. It restores fixture access, verifies catch-up, and drops the first write reply to confirm that a retry returns the same accepted operation and feed entry.
+
+Authenticated clients send `X-Fixture-Sync-Version`. The Worker treats a missing header as fixture version **1** to support older previews and the existing second-client script with the default `FIXTURE_SUPPORTED_SYNC_VERSIONS` of `1,2`. Unsupported fixture versions receive HTTP 426 with `update_required`. If the fixture runs with only **2**, set `FIXTURE_SYNC_VERSION=2` when using the second-client script. The compatibility settings here apply to synthetic fixtures.
 
 ### Provision a private HTTPS fixture for phone review
 

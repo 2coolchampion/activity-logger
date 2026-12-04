@@ -100,6 +100,45 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
                     copy("Copy accepted version", "Walked 15 minutes.")
                     copy("Copy offline edit", "Walked 20 minutes.")
                 }
+                "update-blocked-edit" -> {
+                    click("Resume sync")
+                    node("Update required to sync")
+                    node("Update app")
+                    edit("Walked 5 minutes.", "Walked 10 minutes.")
+                    node("Saved on this device")
+                }
+                "update-offline-restart" -> {
+                    node("Update required to sync")
+                    node("Update app")
+                    node("Saved on this device")
+                    reopen("Walked 10 minutes.")
+                    click("Drop next reply")
+                    node("Next write reply will be dropped.")
+                }
+                "update-revoked" -> {
+                    node("Saved on this device")
+                    reopen("Walked 10 minutes.")
+                    node("Saved on this device")
+                    click("Sync now")
+                    node("Couldn’t reach the fixture. The saved note is still on this device.")
+                    check(!isVisible("Update required to sync"))
+                    check(!isVisible("Update app"))
+                }
+                "update-replay" -> {
+                    node("Retry saved write")
+                    node("Walked 15 minutes.")
+                    node("Walked 10 minutes.")
+                    node("Saved on this device")
+                }
+                "update-retry" -> {
+                    click("Retry saved write")
+                    node("Walked 15 minutes.")
+                    node("Synced · revision 2")
+                    reopen("Walked 10 minutes.")
+                    node("Synced · revision 2")
+                    check(!isVisible("Update required to sync"))
+                    check(!isVisible("Saved on this device"))
+                }
                 "delete-offline-edit" -> {
                     node("Synced · revision 3")
                     click("Pause sync")
@@ -240,6 +279,10 @@ internal class FixtureSyncProbe(private val probe: Instrumentation, private val 
     }
 
     private fun node(text: String) = awaitNode(text) { it.text?.toString() == text }
+
+    private fun isVisible(label: String): Boolean =
+        sequenceOf(automation.rootInActiveWindow).plus(automation.windows.asSequence().map { it.root })
+            .any { findInFixture(it) { node -> node.text?.toString() == label } != null }
 
     private fun awaitNode(description: String, matches: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 90_000

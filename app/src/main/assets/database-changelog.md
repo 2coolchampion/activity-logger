@@ -4,6 +4,10 @@ The disposable Android staging journal records the owner-confirmed batch and eve
 
 The staging fixture puts its private batches and accepted journal tables in one D1 database. Migration 0005 preserves private batch records and their progress and adds the sealed intent and accepted note representation. Accepted revisions reference the exact immutable batch fragments so long histories stay readable. An accepted note retains its stored creation and update times in Unix milliseconds, capture zone, current formatting, and ordered history. A legacy save time remains distinct from an edit time. The separate legacy selected-copy database closes publication and agent reads before promotion, and the stored copies remain available for owner cleanup. The ordinary Android journal remains at database v3 and Drive backup and restore continue to use formats v1 and v2.
 
+## 2026-12-04 · Database v3 · Synthetic sync database v3 · Drive backups v1 and v2
+
+The Android synthetic sync checkpoint records the last sync version the fixture Worker rejected. The version is a protocol number, independent of note revisions and timestamps. The synthetic v1 and v2 databases upgrade in place, keeping accepted notes, pending writes, recovery entries, and the feed checkpoint. A compatible response clears the saved rejection. The synthetic database stays outside Drive backup and restore, and ordinary journal storage still uses v3 with Drive backup formats v1 and v2.
+
 ## 2026-12-04 · Database v3 · Disposable staging protocol v1 · Drive backups v1 and v2
 
 The staged-upload fixture keeps one app-private journal and its private staging session across Android restarts. Its SQLite outbox records saved text and later edits and deletions in the same transactions as the local journal changes. Event and batch numbers count work within a stage. Payload offsets count UTF-16 code units. Saved note timestamps keep their existing Unix millisecond meaning and capture time zone. Verification compares the exact saved text, metadata, ordered history, and staged deletions at a named checkpoint. The ordinary journal database remains v3, and Drive backups and restore use formats v1 and v2.

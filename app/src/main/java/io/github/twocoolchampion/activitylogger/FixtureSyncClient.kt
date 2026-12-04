@@ -72,7 +72,16 @@ internal class FixtureSyncClient(private val connection: FixtureConnection) {
 
     fun sync(store: FixtureSyncStore) {
         if (store.paused()) return
+        try {
+            syncJournal(store)
+        } catch (_: UpdateRequired) {
+            store.setRejectedSyncVersion(BuildConfig.FIXTURE_SYNC_VERSION)
+        }
+    }
+
+    private fun syncJournal(store: FixtureSyncStore) {
         while (pullPage(store)) { /* Fetch accepted changes before replaying local writes. */ }
+        if (store.rejectedSyncVersion() != null) store.setRejectedSyncVersion(null)
         var next = store.nextRequest() ?: return
         while (true) {
             val response = request("/operations", next.payload)
@@ -123,6 +132,7 @@ internal class FixtureSyncClient(private val connection: FixtureConnection) {
             http.connectTimeout = 5_000
             http.readTimeout = 5_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
+            http.setRequestProperty("X-Fixture-Sync-Version", BuildConfig.FIXTURE_SYNC_VERSION.toString())
             if (payload != null) {
                 http.requestMethod = "POST"
                 http.doOutput = true
@@ -130,9 +140,10 @@ internal class FixtureSyncClient(private val connection: FixtureConnection) {
                 http.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
             }
             val status = http.responseCode
-            if (status == 410 && path.startsWith("/changes?")) {
-                val error = http.errorStream?.bufferedReader(Charsets.UTF_8)?.use { JSONObject(it.readText()) }
-                if (error?.optString("error") == "resync_required") throw ResyncRequired()
+            if (status == 426 || status == 410 && path.startsWith("/changes?")) {
+                val code = http.errorStream?.bufferedReader(Charsets.UTF_8)?.use { JSONObject(it.readText()).optString("error") }
+                if (status == 426 && code == "update_required") throw UpdateRequired()
+                if (status == 410 && code == "resync_required") throw ResyncRequired()
             }
             if (status != 200) throw IOException("Fixture server returned HTTP $status")
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
@@ -142,6 +153,7 @@ internal class FixtureSyncClient(private val connection: FixtureConnection) {
     }
 
     private class ResyncRequired : IOException()
+    private class UpdateRequired : IOException()
 
     private fun <T> JSONObject.readRows(name: String, read: (JSONObject) -> T): List<T> {
         val rows = getJSONArray(name)

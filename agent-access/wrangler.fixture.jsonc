@@ -4,6 +4,7 @@
   "main": "src/fixture-sync.ts",
   "compatibility_date": "2026-11-30",
   "preview_urls": false,
+  "vars": { "FIXTURE_SUPPORTED_SYNC_VERSIONS": "1,2" },
   "d1_databases": [
     { "binding": "SYNC", "database_name": "activity-logger-sync-fixture", "migrations_dir": "fixture-migrations" }
   ]
