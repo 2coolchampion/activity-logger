@@ -11,6 +11,7 @@ internal data class MigrationStageStatus(
     val verified: MigrationStageCheckpoint?,
     val activation: MigrationActivation?,
     val hasRecoveredEdits: Boolean,
+    val stopping: MigrationStageStop?,
 ) {
     val manifest get() = verified?.manifest
 }
@@ -20,6 +21,14 @@ internal data class MigrationActivation(val checkpoint: MigrationStageCheckpoint
 internal data class MigrationStageBatch(val number: Long, val body: String)
 
 internal data class MigrationStageCheckpoint(val through: Long, val sequence: Long, val manifest: String)
+
+internal enum class MigrationStageStop {
+    PAUSED, CANCEL_PENDING, ROLLBACK_PENDING, CANCELLED, ROLLED_BACK;
+
+    val awaitsConfirmation get() = this == CANCEL_PENDING || this == ROLLBACK_PENDING
+}
+
+internal data class MigrationRollbackReceipt(val through: Long, val cursor: String)
 
 /** Present only in the resumable disposable journal. Journal mutations and outbox inserts share one transaction. */
 internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDatabase) {
@@ -53,11 +62,17 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
             sequence INTEGER NOT NULL REFERENCES migration_stage_events(sequence), offset INTEGER NOT NULL,
             payload TEXT NOT NULL, finished INTEGER NOT NULL, PRIMARY KEY (sequence, offset)
         )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_stop (
+            slot INTEGER PRIMARY KEY CHECK (slot = 1), state TEXT NOT NULL,
+            through_batch INTEGER, through_event INTEGER, cursor TEXT, local_manifest TEXT
+        )""")
     }
 
     fun start(db: SQLiteDatabase, connection: FixtureConnection, notes: List<MigrationNote>) {
         check(db.inTransaction())
         check(session(db) == null) { "Resume the existing private upload." }
+        check(stop(db) == null || stop(db) == MigrationStageStop.CANCELLED)
+        db.delete("migration_stage_stop", "slot = 1", null)
         db.insertOrThrow("migration_stage_session", null, ContentValues().apply {
             put("slot", 1)
             put("id", UUID.randomUUID().toString())
@@ -67,9 +82,8 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         notes.forEach { append(db, it.log.id, it) }
     }
 
-    fun active(db: SQLiteDatabase): Boolean = db.rawQuery("SELECT 1 FROM migration_stage_session", null).use {
-        it.moveToFirst()
-    }
+    fun active(db: SQLiteDatabase): Boolean = db.rawQuery("""SELECT 1 FROM migration_stage_session
+        WHERE NOT EXISTS (SELECT 1 FROM migration_stage_stop WHERE state = 'ROLLED_BACK')""", null).use { it.moveToFirst() }
 
     fun record(db: SQLiteDatabase, id: String, note: MigrationNote?) {
         check(db.inTransaction())
@@ -80,18 +94,89 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
     fun status(): MigrationStageStatus? {
         val db = writableDatabase()
         return db.stageTransaction {
-            session(db)?.let {
+            val stopping = stop(db)
+            val state = session(db)
+            if (state != null) {
                 val recovered = db.rawQuery("SELECT 1 FROM migration_stage_recovery LIMIT 1", null).use { it.moveToFirst() }
-                MigrationStageStatus(it.batches, it.sequence != lastSequence(db), verified(it), activation(db), recovered)
+                MigrationStageStatus(state.batches, state.sequence != lastSequence(db), verified(state), activation(db), recovered, stopping)
+            } else if (stopping == MigrationStageStop.CANCELLED) {
+                MigrationStageStatus(0, false, null, null, false, stopping)
+            } else null
+        }
+    }
+
+    fun pause() {
+        val db = writableDatabase()
+        db.stageTransaction {
+            check(session(db) != null && activation(db) == null)
+            if (stop(db) == null) setStop(db, MigrationStageStop.PAUSED)
+        }
+    }
+
+    fun resumeStaging() {
+        val db = writableDatabase()
+        db.stageTransaction {
+            check(activation(db) == null)
+            when (stop(db)) {
+                MigrationStageStop.PAUSED -> db.delete("migration_stage_stop", "slot = 1", null)
+                null -> Unit
+                else -> error("The private upload is closing.")
             }
         }
+    }
+
+    fun requestStop(action: MigrationStageStop) {
+        val db = writableDatabase()
+        db.stageTransaction {
+            check(session(db) != null)
+            val stopping = stop(db)
+            if (stopping == action) return@stageTransaction
+            val activated = activation(db)
+            when (action) {
+                MigrationStageStop.CANCEL_PENDING -> check(
+                    activated == null && (stopping == null || stopping == MigrationStageStop.PAUSED),
+                )
+                MigrationStageStop.ROLLBACK_PENDING -> check(activated?.cursor != null && stopping == null)
+                else -> error("Expected a cancellation or rollback request.")
+            }
+            setStop(db, action)
+        }
+    }
+
+    fun completeCancellation() {
+        val db = writableDatabase()
+        db.stageTransaction {
+            check(stop(db) == MigrationStageStop.CANCEL_PENDING && activation(db) == null)
+            db.delete("migration_stage_parts", null, null)
+            db.delete("migration_stage_events", null, null)
+            db.delete("migration_stage_session", "slot = 1", null)
+            setStop(db, MigrationStageStop.CANCELLED)
+        }
+    }
+
+    fun pendingBatch(): MigrationStageBatch? {
+        val db = writableDatabase()
+        return db.stageTransaction {
+            val state = checkNotNull(session(db))
+            pending(db)?.let { MigrationStageBatch(state.batches + 1, it) }
+        }
+    }
+
+    fun stopRequested(): Boolean = stop(writableDatabase()) != null
+
+    private fun stop(db: SQLiteDatabase): MigrationStageStop? = db.rawQuery(
+        "SELECT state FROM migration_stage_stop WHERE slot = 1", null,
+    ).use { if (it.moveToFirst()) MigrationStageStop.valueOf(it.getString(0)) else null }
+
+    private fun setStop(db: SQLiteDatabase, action: MigrationStageStop) {
+        db.execSQL("INSERT OR REPLACE INTO migration_stage_stop (slot, state) VALUES (1, ?)", arrayOf(action.name))
     }
 
     fun confirmActivation(checkpoint: MigrationStageCheckpoint) {
         val db = writableDatabase()
         db.stageTransaction {
             val state = checkNotNull(session(db))
-            check(verified(state) == checkpoint && lastSequence(db) == checkpoint.sequence) {
+            check(stop(db) == null && verified(state) == checkpoint && lastSequence(db) == checkpoint.sequence) {
                 "Saved notes changed. Verify the private stage again before activating."
             }
             db.insertOrThrow("migration_stage_activation", null, ContentValues().apply {
@@ -144,6 +229,7 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         val db = writableDatabase()
         return db.stageTransaction {
             val state = checkNotNull(session(db))
+            if (stop(db) != null) return@stageTransaction null
             pending(db)?.let { return@stageTransaction MigrationStageBatch(state.batches + 1, it) }
             val sequence = state.sequence + 1
             db.rawQuery("""SELECT event.note_id, event.deleted, part.payload, part.finished
@@ -204,31 +290,100 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         }
     }
 
+    fun completeRollback(db: SQLiteDatabase, receipt: MigrationRollbackReceipt, localNotes: List<MigrationNote>) {
+        check(db.inTransaction() && stop(db) == MigrationStageStop.ROLLBACK_PENDING)
+        val state = checkNotNull(session(db))
+        val activated = checkNotNull(activation(db))
+        check(activated.cursor != null && state.batches == receipt.through && state.sequence >= activated.checkpoint.sequence) {
+            "The fixture write receipts have not been reconciled."
+        }
+        val beginning = mutableMapOf<String, String?>()
+        val accepted = mutableMapOf<String, String?>()
+        val current = mutableMapOf<String, String?>()
+        val outstanding = StringBuilder()
+        val recovered = StringBuilder()
+        val recovery = db.rawQuery("SELECT sequence, deleted_revision FROM migration_stage_recovery", null).use { rows ->
+            buildMap { while (rows.moveToNext()) put(rows.getLong(0), rows.getLong(1)) }.toMutableMap()
+        }
+        var sequence = 0L
+        readJournalEvents(db) { event, id, payload ->
+            check(event == ++sequence) { "The local migration journal has a missing change." }
+            val digest = payload?.let(::payloadDigest)
+            val rejectedAt = recovery.remove(event)
+            if (event <= activated.checkpoint.sequence) beginning[id] = digest
+            current[id] = digest
+            when {
+                rejectedAt != null -> {
+                    check(payload != null && event in (activated.checkpoint.sequence + 1)..state.sequence)
+                    recovered.append("$event $id $rejectedAt $digest\n")
+                }
+                event <= state.sequence -> accepted[id] = digest
+                else -> outstanding.append("$event $id ${digest ?: "deleted"}\n")
+            }
+        }
+        check(sequence >= state.sequence && recovery.isEmpty() && stageManifest(beginning) == activated.checkpoint.manifest) {
+            "The verified activation or recovery records are incomplete on this device."
+        }
+        val local = localNotes.associate { it.log.id to payloadDigest(it.stageJson().toString()) }
+        check(local == current.filterValues { it != null }) { "The saved journal differs from its local migration history." }
+        val manifest = payloadDigest(buildString {
+            append("return-to-local-v1\n${receipt.cursor}\n${receipt.through}\n$sequence\n")
+            append("${state.sequence} ${state.offset} ${pending(db)?.let(::payloadDigest).orEmpty()}\n")
+            append("${stageManifest(accepted)}\n${stageManifest(current)}\n")
+            append("${payloadDigest(outstanding.toString())}\n${payloadDigest(recovered.toString())}\n")
+        })
+        // The verified checkpoint and the switch to local-only saves commit together.
+        db.execSQL("""UPDATE migration_stage_stop SET state = 'ROLLED_BACK', through_batch = ?,
+            through_event = ?, cursor = ?, local_manifest = ? WHERE slot = 1""",
+            arrayOf(receipt.through, sequence, receipt.cursor, manifest))
+    }
+
+    private fun readJournalEvents(db: SQLiteDatabase, visit: (Long, String, String?) -> Unit) {
+        db.rawQuery("""SELECT e.sequence, e.note_id, e.deleted, p.offset, p.payload, p.finished
+            FROM migration_stage_events e LEFT JOIN migration_stage_parts p ON p.sequence = e.sequence
+            ORDER BY e.sequence, p.offset""", null).use { rows ->
+            val payload = StringBuilder()
+            var unfinished: Long? = null
+            while (rows.moveToNext()) {
+                val event = rows.getLong(0)
+                val id = rows.getString(1)
+                check(unfinished == null || unfinished == event)
+                if (rows.getInt(2) != 0) {
+                    check(rows.isNull(3) && unfinished == null)
+                    visit(event, id, null)
+                } else {
+                    check(!rows.isNull(3) && rows.getInt(3) == payload.length)
+                    payload.append(rows.getString(4))
+                    unfinished = event
+                    if (rows.getInt(5) != 0) {
+                        visit(event, id, payload.toString())
+                        payload.clear()
+                        unfinished = null
+                    }
+                }
+            }
+            check(unfinished == null) { "A local migration change has missing text." }
+        }
+    }
+
     fun checkpoint(db: SQLiteDatabase, localNotes: () -> List<MigrationNote>): MigrationStageCheckpoint? {
         check(db.inTransaction())
         val state = checkNotNull(session(db))
         if (state.sequence != lastSequence(db) || state.offset != 0) return null
-        val notes = localNotes().associate { it.log.id to it.stageJson().toString() }
+        val notes = localNotes().associate { it.log.id to payloadDigest(it.stageJson().toString()) }
         val deleted = db.rawQuery("SELECT DISTINCT note_id FROM migration_stage_events WHERE deleted = 1", null)
             .use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
-        val manifest = buildString {
-            append("staged-text-v1\n")
-            for (id in (notes.keys + deleted).sorted()) {
-                val note = notes[id]
-                when (note) {
-                    null -> append("deleted $id\n")
-                    else -> append("note $id ${sha256(note.byteInputStream())}\n")
-                }
-            }
-        }
-        return MigrationStageCheckpoint(state.batches, state.sequence, sha256(manifest.byteInputStream()))
+        return MigrationStageCheckpoint(state.batches, state.sequence,
+            stageManifest(deleted.associateWith { null } + notes))
     }
 
     fun recordVerification(checkpoint: MigrationStageCheckpoint): Boolean {
         val db = writableDatabase()
         return db.stageTransaction {
             val state = checkNotNull(session(db))
-            if (state.batches != checkpoint.through || lastSequence(db) != checkpoint.sequence) return@stageTransaction false
+            if (stop(db) != null || state.batches != checkpoint.through || lastSequence(db) != checkpoint.sequence) {
+                return@stageTransaction false
+            }
             db.execSQL("UPDATE migration_stage_session SET manifest = ? WHERE slot = 1", arrayOf(checkpoint.manifest))
             true
         }
@@ -271,6 +426,15 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         // Split on UTF-16 boundaries without turning a surrogate pair into two invalid UTF-8 fragments.
         return if (end < payload.length && payload[end - 1].isHighSurrogate()) end - 1 else end
     }
+
+    private fun stageManifest(notes: Map<String, String?>): String = payloadDigest(buildString {
+        append("staged-text-v1\n")
+        for ((id, digest) in notes.toSortedMap()) {
+            if (digest == null) append("deleted $id\n") else append("note $id $digest\n")
+        }
+    })
+
+    private fun payloadDigest(body: String): String = sha256(body.byteInputStream())
 }
 
 internal inline fun <T> SQLiteDatabase.stageTransaction(action: () -> T): T {

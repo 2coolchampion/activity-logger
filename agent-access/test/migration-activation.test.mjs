@@ -199,7 +199,7 @@ test('verified activation fences legacy copies, publishes one snapshot, and resu
 
   // The phone loses this reply, retains its last request and asks about that identity after reopening.
   await (await stage('rollback', {})).body.cancel();
-  const rolledBack = { state: 'rolled_back', through: 9, cursor: active.cursor };
+  const rolledBack = { state: 'rolled_back', through: 9, cursor: subsequent.cursor };
   assert.deepEqual(await (await stage('finish')).json(), rolledBack);
   assert.deepEqual(await (await stage('rollback', {})).json(), rolledBack);
   assert.equal((await stage('cancel', {})).status, 409);

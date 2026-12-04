@@ -1,6 +1,8 @@
 ## 2026-12-04 · Database v3 · Disposable sync Worker migration 0006 · Drive backups v1 and v2
 
-The disposable staging Worker records cancellation and rollback outcomes by private stage identity. A committed cancellation removes that stage’s batches while preserving other stages. Rollback closes access to the accepted fixture journal, retains its immutable fragments and operation outcomes for reconciliation, and records the last committed batch number and the opaque activation cursor. These values identify fixture progress and carry no timestamp. Existing D1 data upgrades in place. The ordinary Android journal remains at database v3 and Drive backup and restore continue to use formats v1 and v2.
+The disposable Android staging journal preserves a pause or an owner-confirmed cancellation or rollback request in SQLite across restarts. The journal continues saving while a request is pending. After confirming cancellation, Android clears only its private staging queue. After rollback, Android records the last committed fixture batch number, the last local event number, the accepted feed cursor, and a SHA-256 local checkpoint. It verifies the saved text and edit histories against the local operation history and keeps outstanding work and recovery text. The recorded numbers and cursor identify fixture progress and carry no timestamp.
+
+The disposable staging Worker records cancellation and rollback outcomes by private stage identity. A committed cancellation removes that stage’s batches while preserving other stages. Rollback closes access to the accepted fixture journal and retains its immutable fragments and operation outcomes for reconciliation. Existing SQLite and D1 fixture storage upgrade in place. The ordinary Android journal remains at database v3 and Drive backup and restore continue to use formats v1 and v2.
 
 ## 2026-12-04 · Database v3 · Disposable sync Worker migration 0005 · Drive backups v1 and v2
 

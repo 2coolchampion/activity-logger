@@ -119,4 +119,87 @@ class MigrationStageStoreTest {
             assertEquals(listOf(note.log.text), stage.recoveredEdits())
         }
     }
+
+    @Test
+    fun `pause preserves the same batch and cancellation stays pending across reopening`() {
+        val path = folder.newFile("cancel.db")
+        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
+        val note = MigrationFixture.formatted
+        val batch = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            stage.initialize(db)
+            db.stageTransaction { stage.start(db, connection, listOf(note)) }
+            val first = checkNotNull(stage.nextBatch())
+            stage.pause()
+            db.stageTransaction { stage.record(db, note.log.id, null) }
+            assertNull(stage.nextBatch())
+            first
+        }
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            assertEquals(MigrationStageStop.PAUSED, stage.status()?.stopping)
+            stage.resumeStaging()
+            assertEquals(batch, stage.nextBatch())
+            stage.acknowledge(batch)
+            stage.requestStop(MigrationStageStop.CANCEL_PENDING)
+            assertNull(stage.nextBatch())
+        }
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            assertEquals(MigrationStageStop.CANCEL_PENDING, stage.status()?.stopping)
+            stage.completeCancellation()
+            assertEquals(MigrationStageStop.CANCELLED, stage.status()?.stopping)
+            assertFalse(stage.active(db))
+            db.stageTransaction { stage.start(db, connection, listOf(note)) }
+            assertNull(stage.status()?.stopping)
+            assertEquals(1L, stage.nextBatch()?.number)
+        }
+    }
+
+    @Test
+    fun `rollback verifies saved notes before going local and keeps unsettled and recovered edits`() {
+        val path = folder.newFile("rollback.db")
+        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
+        val note = MigrationFixture.formatted
+        val later = note.copy(log = note.log.copy(id = "local-later"))
+        val queued = note.copy(log = note.log.copy(id = "local-outstanding"))
+        val activationCursor = "41f4b51d-0fa5-41a5-99d7-d2016a6901b7"
+        val receipt = MigrationRollbackReceipt(4, "741a858e-92c9-4f68-b6f9-702d820b20a7")
+        val pending = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            stage.initialize(db)
+            db.stageTransaction { stage.start(db, connection, listOf(note)) }
+            stage.acknowledge(checkNotNull(stage.nextBatch()))
+            val checkpoint = checkNotNull(db.stageTransaction { stage.checkpoint(db) { listOf(note) } })
+            check(stage.recordVerification(checkpoint))
+            stage.confirmActivation(checkpoint)
+            stage.recordActivation(checkpoint, activationCursor)
+            db.stageTransaction { stage.record(db, note.log.id, null) }
+            stage.acknowledge(checkNotNull(stage.nextBatch()))
+            db.stageTransaction { stage.record(db, note.log.id, note) }
+            stage.acknowledge(checkNotNull(stage.nextBatch()), deletedRevision = 2)
+            db.stageTransaction { stage.record(db, later.log.id, later) }
+            checkNotNull(stage.nextBatch()).also { stage.requestStop(MigrationStageStop.ROLLBACK_PENDING) }
+        }
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            assertEquals(MigrationStageStop.ROLLBACK_PENDING, stage.status()?.stopping)
+            assertEquals(pending, stage.pendingBatch())
+            assertNull(stage.nextBatch())
+            stage.acknowledge(pending)
+            db.stageTransaction { stage.record(db, queued.log.id, queued) }
+            assertThrows(IllegalStateException::class.java) {
+                db.stageTransaction { stage.completeRollback(db, receipt, listOf(note, later)) }
+            }
+            assertEquals(MigrationStageStop.ROLLBACK_PENDING, stage.status()?.stopping)
+            db.stageTransaction { stage.completeRollback(db, receipt, listOf(note, later, queued)) }
+        }
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            assertEquals(MigrationStageStop.ROLLED_BACK, stage.status()?.stopping)
+            assertTrue(checkNotNull(stage.status()).pending)
+            assertFalse(stage.active(db))
+            assertEquals(listOf(note.log.text), stage.recoveredEdits())
+        }
+    }
 }

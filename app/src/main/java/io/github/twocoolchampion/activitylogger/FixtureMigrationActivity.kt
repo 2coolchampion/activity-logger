@@ -83,6 +83,8 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         private set
     var uploading by mutableStateOf(false)
         private set
+    var controllingUpload by mutableStateOf(false)
+        private set
     var uploadFailure by mutableStateOf<String?>(null)
         private set
 
@@ -138,11 +140,11 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
 
     private suspend fun refreshUploadStatus() {
         val stage = history.migrationStage ?: return
-        if (uploading) return
+        if (uploading || controllingUpload) return
         val request = ++statusRequest
         val current = operation
         val status = withContext(Dispatchers.IO) { stage.status() }
-        if (!uploading && current == operation && request == statusRequest) uploadStatus = status
+        if (!uploading && !controllingUpload && current == operation && request == statusRequest) uploadStatus = status
     }
 
     fun upload(connection: FixtureConnection? = null) {
@@ -153,12 +155,16 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             if (connection != null) {
                 MigrationStageClient(connection, session = "").checkConnection()
                 history.startMigrationUpload(checkNotNull(previewId), connection)
+                val started = stage.status()
+                withContext(Dispatchers.Main) { uploadStatus = started }
             }
+            stage.resumeStaging()
             val client = stage.client()
             stage.clearVerification()
-            while (true) {
+            while (!stage.stopRequested()) {
                 sendPending(stage, client, live = false)
                 currentCoroutineContext().ensureActive()
+                if (stage.stopRequested()) break
                 val checkpoint = history.stagedMigrationCheckpoint() ?: continue
                 client.verify(checkpoint)
                 if (stage.recordVerification(checkpoint)) break
@@ -174,12 +180,66 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         }
     }
 
+    fun pauseUpload() = controlUpload { it.pause() }
+
+    fun requestUploadStop(action: MigrationStageStop) = controlUpload { it.requestStop(action) }
+
+    private fun controlUpload(action: (MigrationStageStore) -> Unit) {
+        if (controllingUpload) return
+        controllingUpload = true
+        viewModelScope.launch {
+            try {
+                val stage = checkNotNull(history.migrationStage)
+                uploadStatus = withContext(Dispatchers.IO) {
+                    action(stage)
+                    stage.status()
+                }
+                uploadFailure = null
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                uploadFailure = failure.message ?: "The migration request could not be saved."
+            } finally {
+                controllingUpload = false
+            }
+            resumeSync()
+        }
+    }
+
     fun resumeSync() {
         val status = uploadStatus ?: return
+        when (status.stopping) {
+            MigrationStageStop.CANCEL_PENDING, MigrationStageStop.ROLLBACK_PENDING -> {
+                runUpload("The fixture could not confirm the recorded request.") {
+                    finishMigration(checkNotNull(history.migrationStage), status.stopping)
+                }
+                return
+            }
+            null -> Unit
+            else -> return
+        }
         val activation = status.activation ?: return
         if (activation.cursor != null && !status.pending) return
         runUpload("The fixture could not confirm sync.") {
             reconcileAndSync(checkNotNull(history.migrationStage), activation)
+        }
+    }
+
+    private fun finishMigration(stage: MigrationStageStore, action: MigrationStageStop) {
+        val client = stage.client()
+        when (action) {
+            MigrationStageStop.CANCEL_PENDING -> {
+                client.cancel()
+                stage.completeCancellation()
+            }
+            MigrationStageStop.ROLLBACK_PENDING -> {
+                val rollback = client.rollback()
+                stage.pendingBatch()?.let { batch ->
+                    client.reconcile(batch)?.let { stage.acknowledge(batch, it.deletedRevision) }
+                }
+                history.completeMigrationRollback(rollback)
+            }
+            else -> error("Expected a cancellation or rollback request.")
         }
     }
 
@@ -202,6 +262,7 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         while (true) {
             currentCoroutineContext().ensureActive()
             val batch = stage.nextBatch() ?: return
+            if (stage.stopRequested()) return
             val deletedRevision = client.send(batch, live)
             stage.acknowledge(batch, deletedRevision)
         }
@@ -212,10 +273,11 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
     }
 
     private fun runUpload(fallback: String, action: suspend () -> Unit) {
-        if (uploading) return
+        if (uploading || controllingUpload) return
         retry?.cancel()
         retry = null
         val current = ++operation
+        val statusBeforeStop = uploadStatus?.stopping
         uploading = true
         uploadFailure = null
         viewModelScope.launch {
@@ -228,7 +290,11 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             } finally {
                 val feedVersion = history.feedVersion.value
                 try {
-                    uploadStatus = withContext(Dispatchers.IO) { checkNotNull(history.migrationStage).status() }
+                    if (!controllingUpload) {
+                        val request = ++statusRequest
+                        val status = withContext(Dispatchers.IO) { checkNotNull(history.migrationStage).status() }
+                        if (!controllingUpload && request == statusRequest) uploadStatus = status
+                    }
                 } finally {
                     uploading = false
                 }
@@ -238,10 +304,11 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
             }
             if (current != operation) return@launch
             // Retry an interrupted confirmed activation or live write while the journal is open.
-            if (uploadFailure == null) {
+            val stopping = uploadStatus?.stopping
+            if (uploadFailure == null || (stopping?.awaitsConfirmation == true && statusBeforeStop != stopping)) {
                 retryDelayMillis = 3_000L
                 resumeSync()
-            } else if (uploadStatus?.activation != null) {
+            } else if (uploadStatus?.activation != null || stopping?.awaitsConfirmation == true) {
                 retry = viewModelScope.launch {
                     delay(retryDelayMillis)
                     retryDelayMillis = (retryDelayMillis * 2).coerceAtMost(30_000L)
