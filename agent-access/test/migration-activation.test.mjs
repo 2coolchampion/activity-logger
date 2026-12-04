@@ -348,7 +348,7 @@ test('upgrading a partly uploaded v1 stage preserves and activates history large
 });
 
 test('authorized snapshot and a full ordered feed page preserve many immutable note payloads', { timeout: 120000 }, async (t) => {
-  const worker = await startStagingWorker(t, { activation: true });
+  const worker = await startStagingWorker(t, { activation: true, entrypoint: 'test/fixtures/staging-activation-race.ts' });
   const session = worker.origin + '/v1/staging-fixture/' + randomUUID();
   const post = (path, body) => fetch(session + path, { method: 'POST',
     headers: { Authorization: `Bearer ${worker.stageKey}`, 'Content-Type': 'application/json' },
@@ -379,7 +379,21 @@ test('authorized snapshot and a full ordered feed page preserve many immutable n
   const activated = await post('/activation', { through: initial.length, sequence: initial.length, manifest });
   assert.equal(activated.status, 200);
   const { cursor } = await activated.json();
-  const snapshot = await (await ordinary('/snapshot')).json();
+  const changed = initial.slice(0, 101).map((current, index) => note(index, current));
+  const sql = (command) => worker.wrangle('d1', 'execute', 'STAGE', '--command', command);
+  sql('CREATE TABLE test_activation_delay (mode TEXT PRIMARY KEY, released INTEGER NOT NULL)');
+  const reading = fetch(worker.origin + '/v1/fixture/snapshot', {
+    headers: { Authorization: `Bearer ${worker.otherKey}`, 'X-Test-Delay': 'fragments' },
+  });
+  try {
+    await waitForDelay(worker, 'fragments');
+    for (const [index, item] of changed.entries()) await send('/live-batches', initial.length + index + 1, item);
+  } finally {
+    sql('UPDATE test_activation_delay SET released = 1');
+  }
+  const snapshotResponse = await reading;
+  assert.equal(snapshotResponse.status, 200);
+  const snapshot = await snapshotResponse.json();
   assert.equal(snapshot.cursor, cursor);
   const versions = (items, revision) => items.map((migration) => ({
     noteId: migration.id, revision, text: migration.text, migration,
@@ -387,8 +401,6 @@ test('authorized snapshot and a full ordered feed page preserve many immutable n
   assert.deepEqual(snapshot.notes, versions(initial, 1));
   assert.deepEqual(snapshot.retired, []);
 
-  const changed = initial.slice(0, 101).map((current, index) => note(index, current));
-  for (const [index, item] of changed.entries()) await send('/live-batches', initial.length + index + 1, item);
   const page = await (await ordinary(`/changes?after=${cursor}&limit=100`)).json();
   assert.deepEqual(page.changes, versions(changed.slice(0, 100), 2));
   assert.equal(page.more, true);

@@ -156,6 +156,10 @@ for (const size of sizes) {
     assert.equal(active.state, 'active');
     assert.deepEqual(await stage('activationStatus', 'activation'), active);
     const snapshot = await ordinary('snapshot', 'snapshot');
+    if (size === 744 || size === 1024) {
+      // Leave half of the hosted Free allowance available on the rehearsed corpus.
+      assert.ok(report.phases.snapshot.d1Calls <= 25, 'initial snapshot exceeded the rehearsal D1 budget');
+    }
     assert.equal(snapshot.cursor, active.cursor);
     assert.deepEqual(snapshot.notes.map(({ noteId }) => noteId), notes.map(({ id }) => id));
     for (const [index, item] of notes.entries()) {
@@ -191,6 +195,9 @@ for (const size of sizes) {
     }
     assert.deepEqual(await ordinary('feedTail', `changes?after=${cursor}&limit=100`), { changes: [], cursor, more: false });
     assert.equal((await ordinary('currentSnapshot', 'snapshot')).cursor, cursor);
+    if (size === 744 || size === 1024) {
+      assert.ok(report.phases.currentSnapshot.d1Calls <= 25, 'current snapshot exceeded the rehearsal D1 budget');
+    }
   });
 }
 
