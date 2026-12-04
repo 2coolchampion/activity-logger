@@ -31,7 +31,7 @@ The suite starts a disposable local Worker and database. It covers OAuth discove
 
 The staging test starts a separate local Worker and D1 binding from `wrangler.staging-fixture.jsonc`. From **Menu → Local migration preview → Open staged upload journal**, Android previews a disposable journal and opens the private staging upload with a fixture-only HTTPS origin and key. Each acknowledged batch belongs to one stage. The Worker recomputes an exact checkpoint from its stored batches, and Android compares it with its own journal and staged deletions.
 
-Run the Android connected tests on a disposable emulator to build the fixture APKs. From `agent-access/`, run `node --test test/android-staging-probe.mjs` with `ANDROID_SERIAL` set to the emulator. The probe drops requests before commit and replies after commit using a loopback HTTPS relay. It uses the normal editor and Trash to exercise later saves, restarts Android, verifies the resumed stage, and checks that altered staging data fails verification. The local Worker suite also verifies that ordinary readers cannot see staged text.
+Run the Android connected tests on a disposable emulator to build the fixture APKs. From `agent-access/`, run `node --test test/android-staging-probe.mjs` with `ANDROID_SERIAL` set to the emulator. The staging test harness applies the fixture migrations and runs `fixtures/synced-query-legacy-setup.sql` on its disposable `NOTES` database before seeding the isolation checks. The probe drops requests before commit and replies after commit using a loopback HTTPS relay. It uses the normal editor and Trash to exercise later saves, restarts Android, verifies the resumed stage, and checks that altered staging data fails verification. The local Worker suite also verifies that ordinary readers cannot see staged text.
 
 For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order. A remote automated run using these fixtures takes `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` from the shell. Use a disposable fixture deployment for that run.
 
@@ -108,7 +108,7 @@ Resume sync on Android. The original disappears. Open **Recover deleted edits**,
 
 The fixture's Client B can run `node fixtures/sync-client.mjs compact` to trim its feed to the latest checkpoint. A client with an older retained cursor gets HTTP 410 (`resync_required`). `node fixtures/sync-client.mjs snapshot` returns the accepted notes, retired identities and checkpoint. Resume with `feed CHECKPOINT`. Compact only while running a disposable fixture proof, since it forces other stale fixture readers to refresh.
 
-## Test one approved synced-text query
+## Test approved synced-text reads
 
 Use the separate local query fixture and a new persistence directory. The fixture
 combines synthetic accepted revisions with a separately seeded selected-copy
@@ -125,6 +125,7 @@ fixture_dir="$(mktemp -d)"
 )
 npx wrangler d1 migrations apply SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
 npx wrangler d1 migrations apply NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
+npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy-setup.sql
 npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query.sql
 npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy.sql
 npx wrangler dev --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc \
@@ -154,8 +155,9 @@ Run `opencode mcp auth activity-logger-fixture` and use the local owner code in
 the browser. Ask OpenCode to request synced notes created from November 30
 through December 2, 2026 in Europe/Zagreb. Open the `approval_url` from the tool
 result and enter the owner code to review the connection, dataset, date field
-and bounds. Select **Approve once** or **Deny**. The browser confirms the
-decision. The agent can then call `list_synced_notes` with that `execution_id`.
+and bounds. Select **Approve once**, **Deny**, or **Grant 30 days**. The browser
+confirms the decision. The agent can then call `list_synced_notes` with that
+`execution_id`.
 
 - With two local date inputs, both displayed dates are inclusive. With two RFC
   3339 inputs, the lower instant is inclusive and the upper instant is exclusive.
@@ -180,3 +182,37 @@ decision. The agent can then call `list_synced_notes` with that `execution_id`.
   Send it to `POST /v1/fixture/operations` with a fixture key.
   `fixtures/synced-query-delete-lunch.sql` simulates withdrawing lunch from
   current visibility while keeping its fixture history for the isolation test.
+
+### Verify the 30-day grant and fixture cutover
+
+Choose **Grant 30 days** from a pending query. Open **Manage synced-text access**
+and authenticate with the fixture owner code to see the connection name, scope,
+and exact expiry. Rename the connection, then request a new date range from the
+same OpenCode connection. The tool returns an approved execution without an
+approval link. Use **Revoke access** and verify that the connection’s next
+request needs approval and that its grant-backed pages and references stop
+resolving. A separately approved one-time run retains its own lifetime.
+
+Synced connection credentials can refresh after up to 31 days of inactivity.
+The read grant expires exactly 30 days after owner approval. Credential renewal
+keeps the connection authenticated and does not change the read deadline. The
+Worker suite uses a loopback-only clock entry point to verify idle day 10, near
+day 30, the exact grant deadline, and the legacy seven-day credential lifetime.
+Connections signed in before this change can approve one run. Refresh or reconnect
+with `offline_access`, then start a fresh query before granting 30 days. The owner
+page shows the proposed UTC expiry, and confirmation sets the exact deadline.
+
+Run the cutover simulation on the same disposable fixture after verifying a
+legacy selected-copy read and both one-time and 30-day approval flows. Run the
+legacy suspension first so the fixture closes publication and agent reads before
+activation. The owner can still inspect and remove stored copies with the app’s
+authenticated sharing API. On a previously seeded query fixture, run the
+idempotent `synced-query-legacy-setup.sql` on `NOTES` and apply the new `SYNC`
+migration before starting the updated Worker.
+
+```sh
+npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" \
+  --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy-cutover.sql
+npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" \
+  --config wrangler.query-fixture.jsonc --file fixtures/synced-query-cutover.sql
+```

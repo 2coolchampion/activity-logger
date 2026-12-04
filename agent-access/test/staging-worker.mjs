@@ -32,6 +32,7 @@ export async function startStagingWorker(t) {
     await rm(dir, { recursive: true, force: true });
   });
   for (const binding of ['STAGE', 'SYNC', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
+  wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy-setup.sql');
   wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query.sql');
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy.sql');
   const port = await new Promise((resolve, reject) => {
