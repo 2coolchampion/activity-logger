@@ -67,6 +67,22 @@ of the real-journal rollout gate.
 
 For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order. A remote automated run using these fixtures takes `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` from the shell. Use a disposable fixture deployment for that run.
 
+### Verify replacement phone enrollment
+
+The private staging Worker serves `/v1/replacement` for an activated fixture.
+The replacement starts a request, signs in with the owner access code in the
+browser, and returns to Android to review and confirm the journal. Confirmation
+issues a single-use approval for that installation and journal, valid for up to
+five minutes. The resulting installation credential authorizes the snapshot,
+change feed, and ordered writes. The snapshot digest covers the exact payload
+and its feed checkpoint. The old phone stays enrolled until an explicit access
+change. Rolling the fixture back closes both pending and enrolled access.
+
+From `agent-access/`, run `node --test test/replacement-enrollment.test.mjs`.
+The tests activate synthetic text in disposable D1, exercise browser sign-in,
+reject canceled, expired, wrong-installation, and replayed approvals, and
+verify shared revisions, old-phone access, and rollback.
+
 ## Maintain the deployed Worker
 
 1. Sign in to the owner's Cloudflare account with `npx wrangler login`. Look up the existing Worker `activity-logger-agent-access`, D1 database `activity-logger-shared-notes`, and KV namespace `activity-logger-agent-access-oauth-kv`. Use `npx wrangler d1 list` and `npx wrangler kv namespace list` or the dashboard for the IDs.

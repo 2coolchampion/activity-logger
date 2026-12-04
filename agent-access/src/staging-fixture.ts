@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import access from './index';
 import { fixtureJournal as journal, migrationNoteId } from './fixture-journal';
+import { acceptedChangesPage, migrationJournalActive, readAcceptedSnapshot } from './fixture-sync';
 import { readMigrationBatchGroups, readMigrationParts } from './migration-payload';
+import { authenticateInstallation, enrollment, enrollmentError, enrollmentReply, replacementPath, type Installation } from './replacement-enrollment';
 
 type Env = Parameters<typeof access.fetch>[1] & { STAGE: D1Database; MIGRATION_STAGE_KEY?: string };
 const prefix = '/v1/staging-fixture';
@@ -12,14 +14,17 @@ const maxBodyBytes = 128 * 1024;
 // Android VoiceHistory applies the same current text limit. Full formatting/history stay fragmented.
 const maxNoteTextBytes = 512 * 1024;
 const encoder = new TextEncoder();
-const batchSchema = z.strictObject({
+const batchFields = z.strictObject({
   number: z.int().positive(),
   sequence: z.int().positive(),
   noteId: z.string().regex(migrationNoteId),
   offset: z.int().nonnegative(),
   part: z.string().min(1).max(maxPartLength).nullable(),
   final: z.boolean(),
-}).refine((value) => value.part !== null || (value.final && value.offset === 0));
+});
+const batchSchema = batchFields.refine(completeDeletion);
+const replacementBatchSchema = batchFields.extend({ baseRevision: z.int().positive().nullable() })
+  .refine((value) => completeDeletion(value) && (value.part !== null || value.baseRevision !== null));
 const checkpointSchema = z.strictObject({
   through: z.int().nonnegative(),
   sequence: z.int().nonnegative(),
@@ -45,7 +50,7 @@ const noteSchema = z.strictObject({
     gap_ms: z.int().positive().nullable(),
   })),
 });
-type Batch = z.infer<typeof batchSchema>;
+type Batch = z.infer<typeof batchSchema> & { baseRevision?: number | null };
 type Checkpoint = z.infer<typeof checkpointSchema>;
 type Activation = Checkpoint & { session_id: string; cursor: string; active: number };
 type Finish = { state: 'cancelled' | 'rolled_back'; through: number; cursor: string | null };
@@ -60,11 +65,47 @@ type StageNote = {
   edited: number | null;
   zone: string | null;
 };
-type BatchRow = { batch_number: number; request_body: string; deleted_revision?: number | null };
+type BatchRow = {
+  batch_number: number;
+  request_body: string;
+  deleted_revision: number | null;
+  accepted: number | null;
+  result_revision: number | null;
+};
+
+function completeDeletion(value: z.infer<typeof batchFields>) {
+  return value.part !== null || (value.final && value.offset === 0);
+}
 
 export default {
   async fetch(request, env, ctx) {
-    const { pathname, searchParams, origin } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname, searchParams, origin } = url;
+    if (pathname.startsWith(`${replacementPath}/`)) {
+      const requestOrigin = request.headers.get('Origin');
+      if (origin !== env.PUBLIC_ORIGIN || (requestOrigin && requestOrigin !== origin)) {
+        return enrollmentError('invalid_origin', 403);
+      }
+      const path = pathname.slice(replacementPath.length);
+      const flow = await enrollment(request, url, env, path);
+      if (flow) return flow;
+      const installation = await authenticateInstallation(request, env.STAGE);
+      if (!installation) return enrollmentError('unauthorized', 401);
+      if (request.method === 'GET' && path === '/journal') {
+        return enrollmentReply({ journalId: installation.journalId, installationId: installation.installationId });
+      }
+      if (request.method === 'GET' && (path === '/snapshot' || path === '/changes')) {
+        const response = path === '/snapshot'
+          ? await replacementSnapshot(env.STAGE, installation.journalId)
+          : await acceptedChangesPage(url, env.STAGE, true);
+        // The journal can be fenced while immutable fragments are being read.
+        return await migrationJournalActive(env.STAGE) ? response : enrollmentError('unauthorized', 401);
+      }
+      if (request.method === 'POST' && path === '/live-batches') {
+        return writeBatch(env.STAGE, installation.streamId, request, true, installation);
+      }
+      return enrollmentError('not_found', 404);
+    }
     if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) {
       return access.fetch(request, { ...env, SYNC: env.STAGE, MIGRATION_ACTIVATION_FIXTURE: true }, ctx);
     }
@@ -105,24 +146,43 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-async function writeBatch(db: D1Database, session: string, request: Request, live: boolean) {
+async function replacementSnapshot(db: D1Database, journalId: string) {
+  const snapshot = await readAcceptedSnapshot(db, true);
+  if (snapshot.notes.some((note) => !('migration' in note) ||
+    note.migration?.id !== note.noteId || note.migration?.text !== note.text)) {
+    return enrollmentError('snapshot_unverified', 409);
+  }
+  const payload = JSON.stringify({ journalId, ...snapshot });
+  return enrollmentReply({ digest: await digest(payload), payload });
+}
+
+async function writeBatch(db: D1Database, session: string, request: Request, live: boolean, installation?: Installation) {
   if (Number(request.headers.get('Content-Length')) > maxBodyBytes) return error('batch_size', 413);
   const body = await request.text();
   if (encoder.encode(body).length > maxBodyBytes) return error('batch_size', 413);
-  const batch = parseBatch(body);
+  const batch = parseBatch(body, installation !== undefined);
   if (!batch) return error('invalid_batch', 400);
   const prior = await storedBatch(db, session, batch.number).first<BatchRow>();
-  const activation = await readActivation(db);
-  if (live ? activation?.session_id !== session || !activation.active || batch.number <= activation.through : activation !== null) {
-    return error('stage_closed', 409);
+  if (!installation) {
+    const activation = await readActivation(db);
+    const stageClosed = live
+      ? activation?.session_id !== session || !activation.active || batch.number <= activation.through
+      : activation !== null;
+    if (stageClosed) return error('stage_closed', 409);
   }
-  if (prior) return acknowledge(prior, batch.number, body);
-  const event = live ? await liveEvent(db, session, batch) : null;
+  if (prior) {
+    if (installation && !await migrationJournalActive(db)) return enrollmentError('unauthorized', 401);
+    return acknowledge(prior, batch.number, body, installation ? batch.final : undefined);
+  }
+  const event = live ? await liveEvent(db, session, batch, Boolean(installation)) : null;
   if (live && !event) return error('unexpected_batch', 409);
 
   // The chosen route is enforced inside the commit. A stage request racing confirmation
   // cannot append to the sealed prefix or enter the accepted journal.
-  const gate = live
+  const gate = installation
+    ? `EXISTS (SELECT 1 FROM replacement_installations i JOIN synced_fixture_journals j USING (journal)
+      WHERE i.journal = ?4 AND i.stream_id = ?1 AND i.credential_hash = ?5 AND j.active = 1)`
+    : live
     ? 'EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?4 AND session_id = ?1 AND active = 1)'
     : 'NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?4)';
   const statements = [db.prepare(`INSERT INTO staged_text_batches (session_id, batch_number, request_body)
@@ -130,19 +190,24 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
         AND (${gate})
         AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1)
         AND NOT EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?1 AND batch_number = ?2)
-      ON CONFLICT (session_id, batch_number) DO NOTHING`).bind(session, batch.number, body, journal)];
+      ON CONFLICT (session_id, batch_number) DO NOTHING`)
+    .bind(session, batch.number, body, journal, ...(installation ? [installation.credentialHash] : []))];
   if (event?.note) {
     const note = event.note;
     statements.push(db.prepare(acceptedWrites(`
       SELECT ?2 AS session_id, CAST(?3 AS INTEGER) AS event_number, ?4 AS note_id, ?5 AS first_batch,
-        ?6 AS last_batch, ?7 AS text, ?8 AS created_at_ms, ?9 AS edited_at_ms, ?10 AS capture_zone
+        ?6 AS last_batch, ?7 AS text, ?8 AS created_at_ms, ?9 AS edited_at_ms, ?10 AS capture_zone,
+        ?12 AS requested_base
       WHERE EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?2 AND batch_number = ?6 AND request_body = ?11)
       AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)
-      AND NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1 AND operation_id = ?2 || ':' || CAST(?3 AS INTEGER))`))
-      .bind(journal, session, note.sequence, note.id, note.first, note.last, note.text, note.created, note.edited, note.zone, body));
+      AND NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1 AND operation_id = ?2 || ':' || CAST(?3 AS INTEGER))`,
+      installation ? 'replacement' : 'old-phone'))
+      .bind(journal, session, note.sequence, note.id, note.first, note.last, note.text, note.created, note.edited, note.zone,
+        body, batch.baseRevision ?? null));
   }
   const results = await db.batch<BatchRow>([...statements, storedBatch(db, session, batch.number)]);
-  return acknowledge(results.at(-1)?.results[0], batch.number, body);
+  if (installation && !await migrationJournalActive(db)) return enrollmentError('unauthorized', 401);
+  return acknowledge(results.at(-1)?.results[0], batch.number, body, installation ? batch.final : undefined);
 }
 
 function readFinish(db: D1Database, session: string) {
@@ -195,31 +260,41 @@ async function reconcile(db: D1Database, session: string, request: Request) {
   if (number > outcome.through) return reply({ committed: false });
   const row = await storedBatch(db, session, number).first<BatchRow>();
   if (!row || await digest(row.request_body) !== expected) return error('different_retry', 409);
+  if (row.accepted === 0 && row.deleted_revision === null) return reply({ committed: false });
   return acknowledge(row, number, row.request_body);
 }
 
 function storedBatch(db: D1Database, session: string, number: number) {
-  return db.prepare(`SELECT b.batch_number, b.request_body, o.deleted_revision
+  return db.prepare(`SELECT b.batch_number, b.request_body, o.deleted_revision, o.accepted, o.result_revision
     FROM staged_text_batches b LEFT JOIN operations o ON o.journal = ?3
       AND o.operation_id = b.session_id || ':' || json_extract(b.request_body, '$.sequence')
       AND json_extract(b.request_body, '$.final') = 1
     WHERE b.session_id = ?1 AND b.batch_number = ?2`).bind(session, number, journal);
 }
 
-function acknowledge(stored: BatchRow | undefined, number: number, body: string) {
+function acknowledge(stored: BatchRow | undefined, acknowledged: number, body: string, replacementFinal?: boolean) {
   if (!stored) return error('unexpected_batch', 409);
   if (stored.request_body !== body) return error('different_retry', 409);
-  return reply({ acknowledged: number, ...(stored.deleted_revision == null ? {} : { deletedRevision: stored.deleted_revision }) });
+  if (stored.deleted_revision !== null) return reply({ acknowledged, deletedRevision: stored.deleted_revision });
+  if (stored.accepted === 0) {
+    return replacementFinal ? reply({ acknowledged, conflictRevision: stored.result_revision }) : error('live_conflict', 409);
+  }
+  if (replacementFinal) {
+    if (!stored.accepted) return error('unexpected_batch', 409);
+    return reply({ acknowledged, acceptedRevision: stored.result_revision });
+  }
+  return reply({ acknowledged });
 }
 
-async function liveEvent(db: D1Database, session: string, batch: Batch): Promise<{ note?: StageNote } | null> {
+async function liveEvent(db: D1Database, session: string, batch: Batch, replacement: boolean): Promise<{ note?: StageNote } | null> {
   const prior = await storedBatch(db, session, batch.number - 1).first<BatchRow>();
-  const previous = prior && parseBatch(prior.request_body);
+  const previous = prior && parseBatch(prior.request_body, replacement);
   if (!previous && batch.number !== 1) return null;
   const continued = previous && !previous.final;
   if (batch.sequence !== (previous?.sequence ?? 0) + (continued ? 0 : 1)) return null;
   if (continued) {
-    if (batch.noteId !== previous.noteId || batch.offset !== previous.offset + previous.part!.length) return null;
+    if (batch.noteId !== previous.noteId || batch.baseRevision !== previous.baseRevision ||
+      batch.offset !== previous.offset + previous.part!.length) return null;
   } else if (batch.offset !== 0) return null;
   if (!batch.final) return {};
 
@@ -297,8 +372,8 @@ function summarize(payload: string | null, id: string, sequence: number, first: 
     edited: note.legacy_saved_time ? null : note.updated_at_ms, zone: note.zone_id_at_capture };
 }
 
-function parseBatch(body: string) {
-  const parsed = batchSchema.safeParse(parseJson(body));
+function parseBatch(body: string, replacement = false): Batch | null {
+  const parsed = (replacement ? replacementBatchSchema : batchSchema).safeParse(parseJson(body));
   return parsed.success ? parsed.data : null;
 }
 
@@ -408,28 +483,37 @@ async function activate(env: Env, session: string, request: Request) {
   return currentActivationStatus(db, session);
 }
 
-function acceptedWrites(events: string) {
+function acceptedWrites(events: string, source: 'activation' | 'old-phone' | 'replacement' = 'activation') {
+  // The old staging client does not read a newer revision or send a base. Its
+  // last accepted revision is the only one it could have edited. Retain a
+  // stale request in its stream and leave its local save queued on conflict.
+  const expected = source === 'old-phone' ? `(SELECT max(o.result_revision) FROM operations o
+    WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.client = 'migration' AND o.accepted = 1)`
+    : source === 'replacement' ? 'i.requested_base' : 'NULL';
   return `WITH incoming AS (${events}),
     versions AS (
       SELECT i.*, (SELECT max(o.result_revision) FROM operations o
         WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.accepted = 1) AS previous,
-        (SELECT r.revision FROM retired_notes r WHERE r.journal = ?1 AND r.note_id = i.note_id) AS retired
+        (SELECT r.revision FROM retired_notes r WHERE r.journal = ?1 AND r.note_id = i.note_id) AS retired,
+        ${expected} AS expected
       FROM incoming i
+    ), outcome AS (
+      SELECT *, retired IS NULL AND previous IS expected AS accept FROM versions
     )
     INSERT INTO operations (journal, note_id, operation_id, client, base_revision, incoming_text,
       accepted, result_revision, result_text, cursor, operation_kind, created_at_ms, edited_at_ms,
       capture_zone, migration_first_batch, migration_last_batch, deleted_revision)
-    SELECT ?1, note_id, session_id || ':' || event_number, 'migration', previous,
-      coalesce(text, ''), retired IS NULL,
-      CASE WHEN retired IS NULL THEN coalesce(previous, 0) + 1 ELSE retired END,
-      CASE WHEN retired IS NULL THEN coalesce(text, '') END,
-      CASE WHEN retired IS NULL THEN
+    SELECT ?1, note_id, session_id || ':' || event_number, ${source === 'replacement' ? 'session_id' : "'migration'"}, expected,
+      coalesce(text, ''), accept,
+      CASE WHEN accept THEN coalesce(previous, 0) + 1 ELSE coalesce(retired, previous) END,
+      CASE WHEN accept THEN coalesce(text, '') END,
+      CASE WHEN accept THEN
         printf('%s-%s-4%s-8%s-%s', lower(hex(randomblob(4))), lower(hex(randomblob(2))),
           substr(lower(hex(randomblob(2))), 1, 3), substr(lower(hex(randomblob(2))), 1, 3), lower(hex(randomblob(6)))) END,
       CASE WHEN text IS NULL THEN 'delete' ELSE 'save' END, created_at_ms, edited_at_ms, capture_zone,
       CASE WHEN text IS NOT NULL THEN first_batch END,
       CASE WHEN text IS NOT NULL THEN last_batch END, retired
-    FROM versions WHERE true ORDER BY event_number
+    FROM outcome WHERE true ORDER BY event_number
     ON CONFLICT (journal, operation_id) DO NOTHING`;
 }
 
