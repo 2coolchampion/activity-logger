@@ -36,6 +36,7 @@ type StoredQuery = {
   to_display: string;
   whole_days: number;
   connection_label: string;
+  credential_expires_at_ms: number | null;
 };
 
 type Item = {
@@ -63,7 +64,9 @@ const availableRequest = `q.id = ?1 AND q.owner = ?2 AND q.connection = ?3 AND q
     AND (q.grant_id IS NULL OR EXISTS (SELECT 1 FROM synced_read_grants g
       WHERE g.id = q.grant_id AND ${grantScope} AND ${activeGrant}))`;
 
-export async function makeRequest(db: D1Database, owner: string, connection: Connection, scope: Scope) {
+export async function makeRequest(
+  db: D1Database, owner: string, connection: Connection, scope: Scope, credentialExpiresAtMs: number | null,
+) {
   const id = crypto.randomUUID();
   const now = Date.now();
   const [, , inserted] = await db.batch<{ status: 'pending' | 'approved' }>([
@@ -75,11 +78,11 @@ export async function makeRequest(db: D1Database, owner: string, connection: Con
       ), selected AS (SELECT (SELECT id FROM current_grant) AS grant_id)
       INSERT INTO synced_query_requests
         (id, owner, connection, connection_label, journal, dataset, time_field, from_at_ms, to_at_ms,
-          time_zone, from_display, to_display, whole_days, status, expires_at_ms, grant_id)
+          time_zone, from_display, to_display, whole_days, status, expires_at_ms, grant_id, credential_expires_at_ms)
       SELECT ?1, ?2, ?3, ?5, '${fixtureJournal}', '${dataset}', ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-        CASE WHEN grant_id IS NULL THEN 'pending' ELSE 'approved' END, ?13, grant_id FROM selected`)
+        CASE WHEN grant_id IS NULL THEN 'pending' ELSE 'approved' END, ?13, grant_id, ?14 FROM selected`)
       .bind(id, owner, connection.id, now, connection.label, scope.field, scope.fromMs, scope.toMs,
-        scope.zone, scope.fromDisplay, scope.toDisplay, Number(scope.wholeDays), now + approvalWindowMs),
+        scope.zone, scope.fromDisplay, scope.toDisplay, Number(scope.wholeDays), now + approvalWindowMs, credentialExpiresAtMs),
     db.prepare('SELECT status FROM synced_query_requests WHERE id = ?').bind(id),
   ]);
   return { id, status: inserted.results[0].status };
@@ -100,16 +103,20 @@ export async function ownerDecision(db: D1Database, owner: string, id: string, s
   return result.meta.changes === 1;
 }
 
+export function grantDeadline(approvalTime: number) {
+  return approvalTime + grantLifetimeMs;
+}
+
 export async function grantReadAccess(db: D1Database, owner: string, requestId: string) {
   const id = crypto.randomUUID();
   const now = Date.now();
-  const expiresAt = now + grantLifetimeMs;
+  const expiresAt = grantDeadline(now);
   // The pending decision and its grant commit together. The same D1 write lock
   // also prevents two pending requests creating overlapping grants for one connection.
   const [inserted] = await db.batch([
     db.prepare(`INSERT INTO synced_read_grants (id, owner, connection, journal, dataset, label, approved_at_ms, expires_at_ms)
       SELECT ?4, q.owner, q.connection, q.journal, q.dataset, q.connection_label, ?3, ?5
-      FROM synced_query_requests q WHERE ${pendingRequest}
+      FROM synced_query_requests q WHERE ${pendingRequest} AND q.credential_expires_at_ms >= ?5
         AND NOT EXISTS (SELECT 1 FROM synced_read_grants g WHERE ${grantScope}
           AND g.revoked_at_ms IS NULL AND g.expires_at_ms > ?3)`)
       .bind(requestId, owner, now, id, expiresAt),
@@ -139,11 +146,6 @@ export async function revokeGrant(db: D1Database, owner: string, id: string) {
   const result = await db.prepare(`UPDATE synced_read_grants SET revoked_at_ms = ?2 WHERE ${ownerGrant} AND id = ?3`)
     .bind(owner, Date.now(), id).run();
   return result.meta.changes === 1;
-}
-
-export async function legacySharingSuspended(db: D1Database) {
-  return await db.prepare('SELECT legacy_suspended FROM synced_fixture_journals WHERE journal = ?')
-    .bind(fixtureJournal).first<number>('legacy_suspended') === 1;
 }
 
 // Marking an approved request and freezing its accepted revisions run in one D1 transaction.

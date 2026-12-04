@@ -16,7 +16,7 @@ import { manageShares } from './sharing';
 import { reviewSyncedQuery } from './synced-approval';
 import { manageSyncedReadGrants } from './synced-grant-management';
 import { createSyncedQueryServer } from './synced-query';
-import { approvalPath, grantPath, legacySharingSuspended, syncedScope, type Connection } from './synced-query-store';
+import { approvalPath, grantPath, syncedScope, type Connection } from './synced-query-store';
 
 interface Env {
   NOTES: D1Database;
@@ -34,10 +34,6 @@ interface Env {
 const readScope = 'notes:read';
 const offlineScope = 'offline_access';
 const syncedCredentialIdleSeconds = 31 * 24 * 60 * 60;
-
-const suspendedLegacySharing = () => new Response('Legacy selected-copy sharing is suspended.', {
-  status: 403, headers: { 'Cache-Control': 'no-store' },
-});
 
 function syncedFixture(env: Env) {
   return env.SYNCED_QUERY_FIXTURE === 'true' ? env.SYNC : undefined;
@@ -83,8 +79,7 @@ export default {
       if (!code || !matchesOwnerCode(code, env.OWNER_ACCESS_CODE)) {
         return new Response('Enter the owner access code.', { status: 401, headers: { 'Cache-Control': 'no-store' } });
       }
-      if (request.method === 'PUT' && sync && await legacySharingSuspended(sync)) return suspendedLegacySharing();
-      return manageShares(request, url, env.NOTES);
+      return manageShares(request, url, env.NOTES, Boolean(sync));
     }
     if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) {
       return new Response('The owner access code has not been configured.', { status: 503 });
@@ -95,7 +90,10 @@ export default {
       apiHandler: {
         async fetch(req, bindings, context) {
           if (new URL(req.url).pathname !== '/mcp') return new Response('Not found.', { status: 404 });
-          const { auth, props } = context as OAuthResourceContext<{ connection?: Connection }>;
+          const { auth, props } = context as OAuthResourceContext<{
+            connection?: Connection;
+            credentialExpiresAtMs?: number;
+          }>;
           const owner = await ownerId(bindings.OWNER_ACCESS_CODE!);
           if (auth.userId !== owner) {
             return new Response('This connection has expired. Sign in again.', {
@@ -109,11 +107,9 @@ export default {
           const connection = props?.connection;
           if (synced && (legacy || !sync || !connection)) return insufficientScope(auth, [syncedScope]);
           if (!synced && !legacy) return insufficientScope(auth, [readScope]);
-          if (legacy && sync && await legacySharingSuspended(sync)) return suspendedLegacySharing();
-
           const handler = createMcpHandler(() => synced
-            ? createSyncedQueryServer(sync!, url.origin, owner, connection!)
-            : createNotesServer(bindings.NOTES), {
+            ? createSyncedQueryServer(sync!, url.origin, owner, connection!, props.credentialExpiresAtMs ?? null)
+            : createNotesServer(bindings.NOTES, Boolean(sync)), {
             maxRequestBodySize: 64 * 1024,
           });
           return handler.fetch(req);
@@ -128,11 +124,17 @@ export default {
       requiredScopes: [advertisedReadScope(env)],
       accessTokenTTL: 15 * 60,
       refreshTokenTTL: 7 * 24 * 60 * 60,
-      tokenExchangeCallback: sync ? ({ scope, props }) => {
-        if (!scope.includes(syncedScope) || !props?.connection) return;
+      tokenExchangeCallback: sync ? ({ scope, requestedScope, props }) => {
+        if (!scope.includes(syncedScope) || !requestedScope.includes(offlineScope) || !props?.connection) return;
         // Renew connection identity independently of read permission. Its idle
         // window covers a late owner approval after the most recent access token.
-        return { refreshTokenTTL: syncedCredentialIdleSeconds, refreshTokenIdleTTL: syncedCredentialIdleSeconds };
+        // Certify only an access token issued with that refresh window.
+        const credentialExpiresAtMs = (Math.floor(Date.now() / 1000) + syncedCredentialIdleSeconds) * 1000;
+        return {
+          accessTokenProps: { connection: props.connection, credentialExpiresAtMs },
+          refreshTokenTTL: syncedCredentialIdleSeconds,
+          refreshTokenIdleTTL: syncedCredentialIdleSeconds,
+        };
       } : undefined,
       resourceMetadata: { resource: `${url.origin}/mcp`, authorization_servers: [url.origin] },
     });

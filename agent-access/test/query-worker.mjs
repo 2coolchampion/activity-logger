@@ -45,11 +45,13 @@ export async function startQueryWorker(t, { previousSeed, clock = false } = {}) 
     }));
     const previous = ['--config', previousConfig, '--local', '--persist-to', dir];
     execFileSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'SYNC', ...previous], { stdio: 'pipe' });
-    execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'SYNC', '--command', previousSeed, ...previous], {
+    const seedSql = typeof previousSeed === 'function' ? previousSeed(ownerCode) : previousSeed;
+    execFileSync(process.execPath, [wrangler, 'd1', 'execute', 'SYNC', '--command', seedSql, ...previous], {
       stdio: 'pipe',
     });
   }
   for (const binding of ['SYNC', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
+  wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy-setup.sql');
   wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query.sql');
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy.sql');
   const port = await new Promise((resolve, reject) => {
@@ -90,7 +92,7 @@ export async function registerClient(origin) {
   return { clientId: registration.client_id, redirectUri };
 }
 
-export async function authorize(t, worker, registration, scope) {
+export async function authorize(t, worker, registration, scope, { offline = true } = {}) {
   const { origin, ownerCode } = worker;
   const { clientId, redirectUri } = registration;
   const resource = `${origin}/mcp`;
@@ -98,7 +100,7 @@ export async function authorize(t, worker, registration, scope) {
   const url = new URL('/authorize', origin);
   url.search = new URLSearchParams({
     client_id: clientId, redirect_uri: redirectUri, resource, response_type: 'code',
-    scope: `${scope} offline_access`, state: 'test-state', code_challenge_method: 'S256',
+    scope: offline ? `${scope} offline_access` : scope, state: 'test-state', code_challenge_method: 'S256',
     code_challenge: createHash('sha256').update(verifier).digest('base64url'),
   });
   const page = await fetch(url, { redirect: 'manual' });

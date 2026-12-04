@@ -15,7 +15,4 @@ CREATE INDEX synced_read_grant_lookup
 
 -- Queries approved before this migration keep their one-run authorization.
 ALTER TABLE synced_query_requests ADD COLUMN grant_id TEXT REFERENCES synced_read_grants (id);
-
--- This fixture flag models suspension at cutover and stays set after a return to local use.
-ALTER TABLE synced_fixture_journals ADD COLUMN legacy_suspended INTEGER NOT NULL DEFAULT 0
-  CHECK (legacy_suspended IN (0, 1));
+ALTER TABLE synced_query_requests ADD COLUMN credential_expires_at_ms INTEGER;

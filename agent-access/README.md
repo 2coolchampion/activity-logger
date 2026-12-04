@@ -119,6 +119,7 @@ fixture_dir="$(mktemp -d)"
 )
 npx wrangler d1 migrations apply SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
 npx wrangler d1 migrations apply NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
+npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy-setup.sql
 npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query.sql
 npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy.sql
 npx wrangler dev --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc \
@@ -191,13 +192,21 @@ The read grant expires exactly 30 days after owner approval. Credential renewal
 keeps the connection authenticated and does not change the read deadline. The
 Worker suite uses a loopback-only clock entry point to verify idle day 10, near
 day 30, the exact grant deadline, and the legacy seven-day credential lifetime.
+Connections signed in before this change can approve one run. Refresh or reconnect
+with `offline_access`, then start a fresh query before granting 30 days. The owner
+page shows the proposed UTC expiry, and confirmation sets the exact deadline.
 
 Run the cutover simulation on the same disposable fixture after verifying a
-legacy selected-copy read and both one-time and 30-day approval flows. It activates the fixture and
-suspends legacy selected-copy publication and agent reads. The owner can still
-inspect and remove stored copies with the app’s authenticated sharing API.
+legacy selected-copy read and both one-time and 30-day approval flows. Run the
+legacy suspension first so the fixture closes publication and agent reads before
+activation. The owner can still inspect and remove stored copies with the app’s
+authenticated sharing API. On a previously seeded query fixture, run the
+idempotent `synced-query-legacy-setup.sql` on `NOTES` and apply the new `SYNC`
+migration before starting the updated Worker.
 
 ```sh
+npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" \
+  --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy-cutover.sql
 npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" \
   --config wrangler.query-fixture.jsonc --file fixtures/synced-query-cutover.sql
 ```

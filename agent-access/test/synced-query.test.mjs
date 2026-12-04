@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { authorize, authorizeTools, onlyText, registerClient, startQueryWorker, submitApproval } from './query-worker.mjs';
 
 const range = { from: '2026-11-30', to: '2026-12-02', time_zone: 'Europe/Zagreb', time_field: 'created_at' };
@@ -86,12 +87,33 @@ test('a named grant opens fresh queries for one connection and revocation retire
   assert.equal((await publish(ownerCopy)).status, 204);
   assert.equal((await legacy.call('list_shared_notes', legacyBounds)).structuredContent.notes.length, 2);
 
-  worker.wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query-cutover.sql');
-  await assert.rejects(legacy.call('list_shared_notes', legacyBounds), /403|suspended/i);
+  worker.wrangle('d1', 'execute', 'SYNC', '--command',
+    "UPDATE synced_fixture_journals SET active = 0 WHERE journal = 'synthetic-walk'");
+  assert.equal((await rotated.call('list_synced_notes', { execution_id: next.execution_id })).isError, true);
+  assert.equal((await agent.call('list_synced_notes', { execution_id: independent.execution_id })).isError, true);
+  assert.equal((await legacy.call('list_shared_notes', legacyBounds)).structuredContent.notes.length, 2);
+
+  // Start receiving a valid publication before suspending legacy access, then
+  // finish sending the body after the NOTES cutover transaction has committed.
+  let upload;
+  const body = new ReadableStream({ start(controller) { upload = controller; } });
+  const pendingWrite = fetch(publishUrl, { method: 'PUT', duplex: 'half', body,
+    headers: { ...ownerHeaders, 'Content-Type': 'application/json', 'X-Fixture-Observe-Upload': '1' } });
+  const encoder = new TextEncoder();
+  const replacement = JSON.stringify({ notes: [{ ...ownerCopy, body: 'Replacement selected copy.' }] });
+  upload.enqueue(encoder.encode(replacement.slice(0, 20)));
+  await waitForUploadRead(worker);
+  worker.wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy-cutover.sql');
+  upload.enqueue(encoder.encode(replacement.slice(20)));
+  upload.close();
+  assert.equal((await pendingWrite).status, 403);
+  assert.equal((await legacy.call('list_shared_notes', legacyBounds)).isError, true);
+  assert.equal((await legacy.call('get_shared_note', { note_id: ownerCopy.id })).isError, true);
   assert.equal((await publish({ ...ownerCopy, body: 'Replacement selected copy.' })).status, 403);
   const availableCopies = await (await fetch(publishUrl, { headers: ownerHeaders })).json();
   assert.deepEqual(availableCopies.notes.map(({ preview }) => preview), [ownerCopy.body]);
   assert.equal((await fetch(`${publishUrl}/${ownerCopy.id}`, { method: 'DELETE', headers: ownerHeaders })).status, 204);
+  worker.wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query-cutover.sql');
   for (const [connection, run] of [[agent, independent], [rotated, next]]) {
     assert.deepEqual((await list(connection, run)).notes.map(({ preview }) => preview),
       ['Picked up the bike.', 'Packed lunch.']);
@@ -100,7 +122,7 @@ test('a named grant opens fresh queries for one connection and revocation retire
   worker.wrangle('d1', 'execute', 'SYNC', '--command',
     "UPDATE synced_fixture_journals SET active = 0 WHERE journal = 'synthetic-walk'");
   assert.equal((await publish(ownerCopy)).status, 403);
-  await assert.rejects(legacy.call('list_shared_notes', legacyBounds), /403|suspended/i);
+  assert.equal((await legacy.call('list_shared_notes', legacyBounds)).isError, true);
   assert.equal((await rotated.call('list_synced_notes', { execution_id: next.execution_id })).isError, true);
 });
 
@@ -115,8 +137,15 @@ test('synced credentials refresh after inactivity but pages and references stop 
   // An owner can decide near the end of the pending approval window.
   const lateRequest = await request(nearDeadline, range);
   const approvedAt = now + 9 * 60 * 1000;
+  const reviewTime = approvedAt - 60 * 1000;
+  await setClock(worker, reviewTime);
+  const html = await reviewPage(worker, lateRequest.approval_url);
+  assert.ok(html.includes(`expires at <time>${new Date(reviewTime + 30 * day).toISOString()}</time> (UTC)`));
+  const proof = approvalProof(html);
   await setClock(worker, approvedAt);
-  await widen(worker, lateRequest);
+  const lateApproval = await submitApproval(lateRequest.approval_url, { decision: 'grant', proof });
+  assert.equal(lateApproval.status, 200);
+  assert.ok((await lateApproval.text()).includes(`<time>${new Date(approvedAt + 30 * day).toISOString()}</time>`));
   await widen(worker, await request(idle, range));
 
   await setClock(worker, now + 6 * day);
@@ -146,6 +175,40 @@ test('synced credentials refresh after inactivity but pages and references stop 
     execution_id: last.execution_id, cursor: page.next_cursor,
   })).isError, true);
   assert.equal((await details(lateClient, last, [page.notes[0].ref])).isError, true);
+});
+
+test('pre-upgrade pending requests and credentials without full refresh coverage can still use one-time approval', { timeout: 60000 }, async (t) => {
+  const id = randomUUID();
+  const worker = await startQueryWorker(t, { previousSeed: (ownerCode) => {
+    const owner = 'owner-' + createHash('sha256').update(ownerCode).digest('base64');
+    return `INSERT INTO synced_query_requests (id, owner, connection, connection_label, journal, dataset,
+      time_field, from_at_ms, to_at_ms, time_zone, from_display, to_display, whole_days, status, expires_at_ms)
+      VALUES ('${id}', '${owner}', '${randomUUID()}', 'Existing connection', 'synthetic-walk', 'synced-text',
+      'created_at', ${Date.parse('2026-12-01T00:00:00Z')}, ${Date.parse('2026-12-03T00:00:00Z')},
+      'UTC', '2026-12-01', '2026-12-02', 1, 'pending', ${Date.now() + 10 * 60 * 1000})`;
+  } });
+  const priorUrl = worker.origin + '/owner/synced-query/' + id;
+  const priorPage = await reviewPage(worker, priorUrl);
+  assert.match(priorPage, /Existing connection/);
+  assert.doesNotMatch(priorPage, /name="decision" value="grant"/);
+  const priorProof = approvalProof(priorPage);
+  assert.equal((await submitApproval(priorUrl, { decision: 'grant', proof: priorProof })).status, 409);
+  assert.equal((await submitApproval(priorUrl, { decision: 'approve', proof: priorProof })).status, 200);
+
+  const registration = await registerClient(worker.origin);
+  const withoutOffline = await authorize(t, worker, registration, 'notes:synced-query', { offline: false });
+  const pending = await request(withoutOffline, range);
+  const page = await reviewPage(worker, pending.approval_url);
+  assert.doesNotMatch(page, /name="decision" value="grant"/);
+  const proof = approvalProof(page);
+  assert.equal((await submitApproval(pending.approval_url, { decision: 'grant', proof })).status, 409);
+  assert.equal((await submitApproval(pending.approval_url, { decision: 'approve', proof })).status, 200);
+  assert.equal((await list(withoutOffline, pending)).notes[0].preview, 'Picked up the bike.');
+
+  const withOffline = await authorize(t, worker, registration, 'notes:synced-query');
+  const upgraded = await request(withOffline, range);
+  await widen(worker, upgraded);
+  assert.equal((await list(withOffline, upgraded)).notes[0].preview, 'Picked up the bike.');
 });
 
 test('only the owner can review and decide a connection’s exact pending query', { timeout: 60000 }, async (t) => {
@@ -411,12 +474,20 @@ function details(agent, pending, refs, args = {}) {
   return agent.call('get_synced_notes', { execution_id: pending.execution_id, refs, ...args });
 }
 
-async function review(worker, url) {
+async function reviewPage(worker, url) {
   const response = await submitApproval(url, { decision: 'review', code: worker.ownerCode });
   assert.equal(response.status, 200);
-  const proof = (await response.text()).match(/name="proof" value="([^"]+)"/)?.[1];
+  return response.text();
+}
+
+function approvalProof(html) {
+  const proof = html.match(/name="proof" value="([^"]+)"/)?.[1];
   assert.ok(proof);
   return proof;
+}
+
+async function review(worker, url) {
+  return approvalProof(await reviewPage(worker, url));
 }
 
 async function approve(worker, agent, range) {
@@ -435,6 +506,15 @@ async function setClock(worker, time) {
   const response = await fetch(worker.origin + '/test/clock', { method: 'PUT', body: JSON.stringify(time) });
   assert.equal(response.status, 200);
   assert.equal(await response.json(), time);
+}
+
+async function waitForUploadRead(worker) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const response = await fetch(worker.origin + '/test/upload-read');
+    if (await response.json()) return;
+    await delay(50);
+  }
+  assert.fail('The Worker did not start reading the fixture upload.');
 }
 
 function refresh(worker, registration, refreshToken) {

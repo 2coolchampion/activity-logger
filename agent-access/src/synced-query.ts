@@ -12,7 +12,9 @@ const id = z.uuid();
 const ref = z.string().regex(/^[a-f0-9]{12}$/);
 const metadataOption = z.boolean().optional().describe('Include exact created and edited timestamps and the capture zone.');
 
-export function createSyncedQueryServer(db: D1Database, origin: string, owner: string, connection: Connection) {
+export function createSyncedQueryServer(
+  db: D1Database, origin: string, owner: string, connection: Connection, credentialExpiresAtMs: number | null,
+) {
   const server = new McpServer({ name: 'activity-logger', version: '0.1.0' });
 
   server.registerTool('request_synced_notes', {
@@ -26,7 +28,7 @@ export function createSyncedQueryServer(db: D1Database, origin: string, owner: s
   }, async (input) => {
     const scope = normalizeScope(input);
     if (!scope) return error('Use an IANA time zone and two ordered bounds in the same format.');
-    const { id: executionId, status } = await makeRequest(db, owner, connection, scope);
+    const { id: executionId, status } = await makeRequest(db, owner, connection, scope, credentialExpiresAtMs);
     return result({
       status, execution_id: executionId,
       ...(status === 'pending' ? { approval_url: `${origin}${approvalPath}${executionId}` } : {}),

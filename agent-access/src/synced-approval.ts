@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { escapeHtml, matchesOwnerCode, ownerId } from './owner-auth';
 import { ownerPage, ownerProof, readOwnerForm } from './owner-forms';
-import { approvalPath, grantPath, grantReadAccess, ownerDecision, ownerReview } from './synced-query-store';
+import { approvalPath, grantDeadline, grantPath, grantReadAccess, ownerDecision, ownerReview } from './synced-query-store';
 
 const unavailable = () => page('<p>This request is unavailable or has already been decided. Ask the agent to start a new query.</p>', 409);
 const manageLink = `<a href="${grantPath}">Manage synced-text access</a>`;
@@ -29,6 +29,13 @@ export async function reviewSyncedQuery(request: Request, url: URL, db: D1Databa
     const bounds = pending.whole_days
       ? 'Both displayed dates are inclusive.'
       : 'The lower bound is inclusive and the upper bound is exclusive.';
+    const projectedExpiry = grantDeadline(Date.now());
+    const widenOption = pending.credential_expires_at_ms !== null && pending.credential_expires_at_ms >= projectedExpiry
+      ? `<p>Grant this connection access to all active synced text for 30 days from approval.
+          It can read notes from any date without another prompt until the grant expires or you revoke it.</p>
+        <p>If you approve now, the grant expires at <time>${new Date(projectedExpiry).toISOString()}</time> (UTC).</p>
+        <button name="decision" value="grant">Grant 30 days</button>`
+      : '<p>For a 30-day grant, reconnect OpenCode with offline access and start a fresh query.</p>';
     return page(`
       <dl>
         <dt>Connection</dt><dd>${escapeHtml(pending.connection_label)}</dd>
@@ -43,9 +50,7 @@ export async function reviewSyncedQuery(request: Request, url: URL, db: D1Databa
         <input type="hidden" name="proof" value="${proof}">
         <button name="decision" value="approve">Approve once</button>
         <button name="decision" value="deny">Deny</button>
-        <p>Grant this connection access to all active synced text for 30 days from approval.
-          It can read notes from any date without another prompt until the grant expires or you revoke it.</p>
-        <button name="decision" value="grant">Grant 30 days</button>
+        ${widenOption}
       </form>`);
   }
   if (decision !== 'approve' && decision !== 'deny' && decision !== 'grant') return page('<p>Expected a decision.</p>', 400);
