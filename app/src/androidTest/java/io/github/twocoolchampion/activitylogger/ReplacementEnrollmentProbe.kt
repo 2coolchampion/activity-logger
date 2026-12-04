@@ -50,6 +50,7 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
                 "replacement-enrollment-cancel" -> {
                     signIn()
                     click("Cancel")
+                    click("Show all")
                     noteCard(LOCAL_TEXT)
                     assertOlderCopy()
                 }
