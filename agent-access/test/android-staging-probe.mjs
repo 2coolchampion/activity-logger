@@ -155,10 +155,10 @@ test('Android resumes a private text stage and activates the verified journal ac
   assert.equal(accepted.state, 'active');
   assert.ok(accepted.cursor && accepted.manifest);
   assert.ok(relay.activationRequests.some(({ method, status }) => method === 'POST' && status === 200));
-  const snapshot = await (await ordinary('/snapshot')).json();
-  assert.equal(snapshot.cursor, accepted.cursor);
-  assert.deepEqual(new Map(snapshot.notes.map(({ noteId, migration }) => [noteId, migration])), expectedNotes);
-  assert.deepEqual(snapshot.retired, [{ noteId: 'fixture-staging-delete', revision: 1, deleted: true }]);
+  const activatedSnapshot = await (await ordinary('/snapshot')).json();
+  assert.equal(activatedSnapshot.cursor, accepted.cursor);
+  assert.deepEqual(new Map(activatedSnapshot.notes.map(({ noteId, migration }) => [noteId, migration])), expectedNotes);
+  assert.deepEqual(activatedSnapshot.retired, [{ noteId: 'fixture-staging-delete', revision: 1, deleted: true }]);
   assert.equal(relay.liveRequests.length, 0, 'Unconfirmed Android activation must queue later saves locally');
   const attemptedConfirmations = relay.activationRequests.filter(({ method }) => method === 'POST').length;
   await phase('stage-activation-reopen-pending');
