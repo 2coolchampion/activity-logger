@@ -83,10 +83,11 @@ export async function stageHttpsRelay(t, { dir, origin }) {
   const requests = [];
   const activationRequests = [];
   const liveRequests = [];
-  const finishRequests = [];
   const faults = new Map();
   let holdStatusAfterActivation = false;
   let holdFinishStatus = false;
+  const finishRequests = [];
+  let liveGate;
   const relay = createHttpsServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
     try {
       const chunks = [];
@@ -98,8 +99,14 @@ export async function stageHttpsRelay(t, { dir, origin }) {
       if (operation === 'batches') requests.push(attempt);
       if (operation === 'activation') activationRequests.push(attempt);
       if (operation === 'live-batches') liveRequests.push(attempt);
-      if (['finish', 'cancel', 'rollback', 'reconcile'].includes(operation)) finishRequests.push(attempt);
       const interruption = faults.get(path);
+      if (['finish', 'cancel', 'rollback', 'reconcile'].includes(operation)) finishRequests.push(attempt);
+      if (liveGate && operation === 'live-batches') {
+        liveGate.entered.resolve(attempt);
+        await liveGate.release.promise;
+        liveGate = undefined;
+      }
+      if (liveGate && operation === 'rollback') await liveGate.entered.promise;
       if (interruption === 'before-commit') {
         outgoing.socket.destroy();
         return;
@@ -136,7 +143,6 @@ export async function stageHttpsRelay(t, { dir, origin }) {
     requests,
     activationRequests,
     liveRequests,
-    finishRequests,
     interruptBatches(when) { faults.set('batches', when); },
     interruptActivation(when, { holdStatus = false } = {}) {
       faults.set('activation', when);
@@ -144,10 +150,15 @@ export async function stageHttpsRelay(t, { dir, origin }) {
     },
     interruptStatus(when) { faults.set('activation-status', when); },
     interruptLive(when) { faults.set('live-batches', when); },
+    finishRequests,
     interruptFinish(action, when) {
       faults.set(action, when);
       holdFinishStatus = when === 'after-commit';
     },
     interruptFinishStatus(when) { faults.set('finish', when); },
+    holdLiveBeforeCommit() {
+      liveGate = { entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      return { entered: liveGate.entered.promise, release: liveGate.release.resolve };
+    },
   };
 }

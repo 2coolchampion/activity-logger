@@ -243,7 +243,7 @@ test('Android activates and rolls back the verified journal across lost replies 
   t.diagnostic('Android kept the newest local save and recovery text across a lost rollback reply and a second restart. It confirmed the in-flight operation by digest with no further live writes, retained the accepted copy, and listed both Drive generations.');
 });
 
-test('Android pauses and confirms private stage cancellation after restarting', { timeout: 240000 }, async (t) => {
+test('Android resumes a pause, confirms cancellation, and fences a live write before it commits', { timeout: 300000 }, async (t) => {
   const { worker, relay, phase } = await startAndroidStage(t);
   relay.interruptBatches('before-commit');
   await phase('stage-interrupt-before-commit');
@@ -276,6 +276,37 @@ test('Android pauses and confirms private stage cancellation after restarting', 
   assert.equal((await stage(separate, 'checkpoint?through=1')).status, 200);
   assert.equal((await stage(session, 'checkpoint?through=1')).status, 409);
   t.diagnostic('Android kept a paused outbox and resumed the same batch, then confirmed a lost cancellation reply after restart. Local saves, Drive choices, and the separate stage survived.');
+
+  await phase('stage-new-activation-after-cancel');
+  const stageAfterCancel = relay.requests.at(-1).path.split('/').at(-2);
+  assert.notEqual(stageAfterCancel, session);
+  assert.notEqual(stageAfterCancel, separate);
+  const gate = relay.holdLiveBeforeCommit();
+  const cuttingOff = phase('stage-rollback-fences-uncommitted');
+  let held;
+  try {
+    held = await Promise.race([
+      gate.entered,
+      cuttingOff.then(() => { assert.fail('The rollback phase never sent its held write'); }),
+    ]);
+    for (let attempt = 0; attempt < 65 &&
+      !relay.finishRequests.some(({ path, status }) => path.endsWith('/rollback') && status === 200); attempt++) {
+      await delay(50);
+    }
+    assert.ok(relay.finishRequests.some(({ path, status }) => path.endsWith('/rollback') && status === 200));
+    assert.equal(held.status, undefined, 'The server fence must commit before releasing the held write');
+  } finally {
+    gate.release();
+  }
+  await cuttingOff;
+  assert.equal(held.status, 409);
+  const retained = await (await stage(stageAfterCancel, 'finish')).json();
+  assert.equal(retained.state, 'rolled_back');
+  assert.equal(retained.through, JSON.parse(held.body).number - 1);
+  assert.deepEqual(stageResults(worker, `SELECT count(*) AS count FROM operations
+    WHERE incoming_text = 'Saved while the fixture held an uncommitted write'`), [{ count: 0 }]);
+  assert.equal(relay.finishRequests.filter(({ path, status }) => path.endsWith('/reconcile') && status === 200).length, 1);
+  t.diagnostic('Rollback fenced cloud access before a held live request reached the worker. Android verified and kept that save locally without adding an accepted revision.');
 });
 
 function stagedEvents(rows) {

@@ -1,22 +1,35 @@
 import staging from '../../src/staging-fixture';
 
 export default {
-  fetch(...[request, env, context]: Parameters<typeof staging.fetch>) {
-    if (request.headers.get('X-Test-Delay-Activation') !== 'notes') return staging.fetch(request, env, context);
-    const notes = env.NOTES;
+  async fetch(...[request, env, context]: Parameters<typeof staging.fetch>) {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith('/test/stage-delay/')) {
+      const mode = path.split('/').at(-1);
+      const waiting = await env.STAGE.prepare('SELECT released FROM test_activation_delay WHERE mode = ?')
+        .bind(mode).first<number>('released');
+      return new Response(null, { status: waiting === 0 ? 200 : 404 });
+    }
+    const mode = request.headers.get('X-Test-Delay');
+    if (mode !== 'notes' && mode !== 'fragments') return staging.fetch(request, env, context);
+    const binding = mode === 'notes' ? 'NOTES' : 'STAGE';
+    const db = env[binding];
     return staging.fetch(request, {
       ...env,
-      NOTES: {
-        ...notes,
-        prepare: notes.prepare.bind(notes),
+      [binding]: {
+        ...db,
+        prepare: db.prepare.bind(db),
         async batch<T>(statements: D1PreparedStatement[]) {
-          const result = await notes.batch<T>(statements);
-          await env.STAGE.prepare('INSERT INTO test_activation_delay VALUES (0)').run();
+          const result = await db.batch<T>(statements);
+          if (mode === 'fragments' && !result.some(({ results }) => results.some((row) =>
+            typeof row === 'object' && row !== null && 'part' in row,
+          ))) return result;
+          await env.STAGE.prepare('INSERT INTO test_activation_delay VALUES (?, 0)').bind(mode).run();
           for (let attempt = 0; attempt < 480; attempt++) {
-            if (await env.STAGE.prepare('SELECT released FROM test_activation_delay').first('released')) return result;
+            if (await env.STAGE.prepare('SELECT released FROM test_activation_delay WHERE mode = ?')
+              .bind(mode).first('released')) return result;
             await new Promise((resolve) => setTimeout(resolve, 250));
           }
-          throw new Error('Timed out waiting to release a delayed promotion');
+          throw new Error('Timed out waiting to release the delayed request');
         },
       },
     }, context);

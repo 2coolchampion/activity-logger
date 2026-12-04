@@ -319,6 +319,28 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                     check(stage.status()?.stopping == MigrationStageStop.CANCELLED)
                     assertDriveGenerations(journal)
                 }
+                "stage-new-activation-after-cancel" -> {
+                    createPreview()
+                    click("Start private upload")
+                    node("Connect private staging fixture")
+                    setText(node("fixture origin field") { it.isEditable && !it.isPassword }, args.getString("fixture_origin")!!)
+                    setText(node("staging key field") { it.isEditable && it.isPassword }, args.getString("fixture_key")!!)
+                    click("Upload verified text")
+                    node("verified stage after cancellation") { it.text?.startsWith("Verified private stage") == true }
+                    confirmActivation()
+                    node("Sync active")
+                }
+                "stage-rollback-fences-uncommitted" -> {
+                    saveEditorText(editedWhileStopping, heldRollbackEdit)
+                    node("Sync active · saves pending")
+                    click("Return to local use")
+                    node("Return to local use?")
+                    click("Confirm return to local use")
+                    node("Returned to local use")
+                    noteCard(heldRollbackEdit)
+                    check(stage.status()?.stopping == MigrationStageStop.ROLLED_BACK)
+                    check(stage.pendingBatch() != null && stage.status()?.pending == true)
+                }
                 "stage-rollback-recovery" -> {
                     journal.history.restore(MigrationFixture.STAGING_DELETE_ID, System.currentTimeMillis())
                     node("Recover unsynced text")
@@ -358,6 +380,7 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                 else -> error("Unknown staging fixture phase")
             }
         }
+        if (phase == "stage-rollback-complete") restoreV1()
     }
 
     private fun withStagingJournal(action: (MigrationFixtureJournal) -> Unit) {
@@ -398,6 +421,7 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
     private val editedAfterActivation get() = editedDuringStaging + " queued across activation"
     private val editedBeforeRollback get() = "Sent while rollback was still open"
     private val editedWhileStopping get() = "Newest edit saved locally while confirmation is pending"
+    private val heldRollbackEdit get() = "Saved while the fixture held an uncommitted write"
 
     private fun saveEditorText(original: String, updated: String) {
         setEditorText(original, updated)

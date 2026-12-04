@@ -66,6 +66,8 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
     private var operation = 0L
     private var statusRequest = 0L
     private var retry: Job? = null
+    private var finishRequest: Job? = null
+    private var fenceAttempt = 0L
     private var retryDelayMillis = 3_000L
     private var prepared = false
     private var closed = false
@@ -210,6 +212,11 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         val status = uploadStatus ?: return
         when (status.stopping) {
             MigrationStageStop.CANCEL_PENDING, MigrationStageStop.ROLLBACK_PENDING -> {
+                if (uploading) {
+                    fenceWhileUploading(status.stopping)
+                    return
+                }
+                if (finishRequest != null) return
                 runUpload("The fixture could not confirm the recorded request.") {
                     finishMigration(checkNotNull(history.migrationStage), status.stopping)
                 }
@@ -222,6 +229,27 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         if (activation.cursor != null && !status.pending) return
         runUpload("The fixture could not confirm sync.") {
             reconcileAndSync(checkNotNull(history.migrationStage), activation)
+        }
+    }
+
+    private fun fenceWhileUploading(action: MigrationStageStop) {
+        if (fenceAttempt == operation || finishRequest != null) return
+        fenceAttempt = operation
+        finishRequest = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val client = checkNotNull(history.migrationStage).client()
+                    if (action == MigrationStageStop.CANCEL_PENDING) client.cancel() else client.rollback()
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The existing operation still owns the SQLite outbox. Once it releases
+                // the slot, reconcile from the server's recorded outcome.
+            } finally {
+                finishRequest = null
+            }
+            resumeSync()
         }
     }
 
@@ -278,6 +306,7 @@ internal class MigrationFixtureJournal(context: Context, private val seeded: Boo
         retry = null
         val current = ++operation
         val statusBeforeStop = uploadStatus?.stopping
+        if (statusBeforeStop?.awaitsConfirmation == true) fenceAttempt = current
         uploading = true
         uploadFailure = null
         viewModelScope.launch {
