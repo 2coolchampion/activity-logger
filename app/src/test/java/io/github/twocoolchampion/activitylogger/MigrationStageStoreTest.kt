@@ -21,6 +21,27 @@ class MigrationStageStoreTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test
+    fun `device removal keeps the pending request without inventing a stage on an unconnected journal`() {
+        val path = folder.newFile("device-removal.db")
+        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
+        val pending = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            stage.initialize(db)
+            assertFalse(stage.recordDeviceRemoval())
+            assertNull(stage.status())
+            db.stageTransaction { stage.start(db, connection, listOf(MigrationFixture.formatted)) }
+            checkNotNull(stage.nextBatch()).also { assertTrue(stage.recordDeviceRemoval()) }
+        }
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            val stage = MigrationStageStore { db }
+            assertEquals(MigrationStageStop.DEVICE_REMOVED, stage.status()?.stopping)
+            assertEquals(pending, stage.pendingBatch())
+            assertNull(stage.nextBatch())
+            assertFalse(stage.active(db))
+        }
+    }
+
+    @Test
     fun `a long Unicode history spans batches and preserves the pending body after reopen`() {
         val path = folder.newFile("staging.db")
         val text = "x" + "🌱".repeat(16_490)

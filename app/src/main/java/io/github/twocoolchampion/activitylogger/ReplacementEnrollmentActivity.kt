@@ -65,6 +65,8 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
         private set
     var savedOnDevice by mutableStateOf(false)
         private set
+    var cloudAccessRemoved by mutableStateOf(false)
+        private set
     var recovered by mutableStateOf(emptyList<String>())
         private set
     var deletionConflicts by mutableStateOf(emptyList<ReplacementDeletionConflict>())
@@ -256,13 +258,16 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
     suspend fun synchronize() {
         val enrollment = enrolled ?: return
         val client = ReplacementClient(enrollment.connection)
-        while (true) {
+        while (!cloudAccessRemoved) {
             if (!editorBusy()) {
                 try {
                     withContext(Dispatchers.IO) { sync(client) }
                     savedOnDevice = false
                 } catch (cancelled: CancellationException) {
                     throw cancelled
+                } catch (rejected: ReplacementRejected) {
+                    cloudAccessRemoved = rejected.deviceRemoved
+                    savedOnDevice = withContext(Dispatchers.IO) { journal.pending() }
                 } catch (_: Exception) {
                     savedOnDevice = withContext(Dispatchers.IO) { journal.pending() }
                 }

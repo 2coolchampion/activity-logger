@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startStagingWorker } from './staging-worker.mjs';
+import { deviceAction } from './device-management-forms.mjs';
 
 const prefix = '/v1/replacement';
 const journalId = 'synthetic-walk';
@@ -53,7 +54,7 @@ async function activate(worker) {
     through: 1, sequence: 1,
     manifest: digest(`staged-text-v1\nnote ${note.id} ${digest(seed.part)}\n`),
   }));
-  return { old, note };
+  return { old, note, session };
 }
 
 async function start(worker, installationId = randomUUID()) {
@@ -165,6 +166,153 @@ async function enroll(worker) {
   await reply(await pending.redeem(approval, credential));
   return (path, body) => api(worker, prefix + path, credential, body);
 }
+
+const devicePath = `${prefix}/devices`;
+
+function deviceForm(worker, form, origin = worker.origin) {
+  return fetch(worker.origin + devicePath, { method: 'POST', headers: { Origin: origin }, body: new URLSearchParams(form) });
+}
+
+test('owner explicitly removes the original phone before or after a replacement joins', { timeout: 120_000 }, async (t) => {
+  for (const joinFirst of [true, false]) {
+    await t.test(joinFirst ? 'sync its queued note first' : 'remove it before completing the replacement join', async (t) => {
+      const worker = await startStagingWorker(t, { activation: true });
+      const { old, session } = await activate(worker);
+      const enrollment = await start(worker);
+      const signInProof = await signIn(worker, enrollment);
+      const credential = randomKey();
+      const enrollReplacement = async () => {
+        const { approval } = await reply(await enrollment.confirm(signInProof));
+        await reply(await enrollment.redeem(approval, credential));
+      };
+      const joined = (route, body) => api(worker, prefix + route, credential, body);
+      if (joinFirst) await enrollReplacement();
+      const initial = await reply(await old('/snapshot'));
+      const bike = fixtureNote('fixture-bike', 'Picked up bike lights');
+      const queued = batch(2, bike.id, bike);
+      if (joinFirst) {
+        await reply(await old('/live-batches', queued));
+        const caughtUp = await reply(await joined(`/changes?after=${initial.cursor}`));
+        assert.deepEqual(caughtUp.changes, [{ noteId: bike.id, revision: 1, text: bike.text, migration: bike }]);
+      }
+
+      const signInPage = await fetch(worker.origin + devicePath);
+      assert.equal(signInPage.status, 200);
+      assert.doesNotMatch(await signInPage.text(), /Original phone|Confirm removal/);
+      assert.equal((await deviceForm(worker, { action: 'list', code: randomKey() })).status, 403);
+      const listed = await deviceForm(worker, { action: 'list', code: worker.ownerCode });
+      assert.equal(listed.status, 200);
+      const list = await listed.text();
+      const review = deviceAction(list, 'review', `original:${session}`);
+      assert.equal((await deviceForm(worker, { ...review, action: 'remove' })).status, 403);
+      const confirmPage = await deviceForm(worker, review);
+      assert.equal(confirmPage.status, 200);
+      const confirmation = await confirmPage.text();
+      assert.match(confirmation, /Remove Original phone/);
+      assert.match(confirmation, /Notes saved on this phone stay/);
+      await reply(await old('/snapshot'));
+      const remove = deviceAction(confirmation, 'remove', `original:${session}`);
+      assert.equal((await deviceForm(worker, remove, 'https://other.example')).status, 403);
+      assert.equal((await deviceForm(worker, { ...remove, device: `enrolled:${enrollment.installationId}` })).status, 403);
+      const removed = await deviceForm(worker, remove);
+      assert.equal(removed.status, 200);
+      assert.match(await removed.text(), /Original phone was removed/);
+
+      for (const route of ['/snapshot', `/changes?after=${initial.cursor}`, '/activation']) {
+        assert.deepEqual(await reply(await old(route), 401), { error: 'device_removed' });
+      }
+      assert.deepEqual(await reply(await old('/live-batches', queued), 401), { error: 'device_removed' });
+      assert.deepEqual(await reply(await old('/rollback', {}), 401), { error: 'device_removed' });
+      assert.deepEqual(await reply(await api(worker, '/v1/staging-fixture', worker.stageKey), 401), { error: 'device_removed' });
+      if (!joinFirst) {
+        assert.equal((await reply(await enrollment.review(signInProof))).oldPhoneEnrolled, false);
+        await enrollReplacement();
+      }
+      await reply(await joined('/journal'));
+      const accepted = JSON.parse((await reply(await joined('/snapshot'))).payload);
+      assert.equal(accepted.notes.some(({ noteId }) => noteId === bike.id), joinFirst);
+      const replacementNote = fixtureNote('fixture-brake', 'Adjusted the rear brake.');
+      assert.deepEqual(await reply(await joined('/live-batches', batch(1, replacementNote.id, replacementNote, { baseRevision: null }))),
+        { acknowledged: 1, acceptedRevision: 1 });
+      assert.deepEqual((await reply(await joined(`/changes?after=${accepted.cursor}`))).changes,
+        [{ noteId: replacementNote.id, revision: 1, text: replacementNote.text, migration: replacementNote }]);
+    });
+  }
+});
+
+test('removing an enrolled installation preserves its journal history and prevents another credential for it', { timeout: 60_000 }, async (t) => {
+  const worker = await startStagingWorker(t, { activation: true });
+  const { old } = await activate(worker);
+  const pending = await start(worker);
+  const proof = await signIn(worker, pending);
+  const { approval } = await reply(await pending.confirm(proof));
+  const credential = randomKey();
+  await reply(await pending.redeem(approval, credential));
+  const renewal = await start(worker, pending.installationId);
+  const renewalProof = await signIn(worker, renewal);
+  await reply(await renewal.review(renewalProof));
+  const phone = (path, body) => api(worker, prefix + path, credential, body);
+  const another = await enroll(worker);
+  const note = fixtureNote('fixture-existing-write', 'Rode home.');
+  const committed = batch(1, note.id, note, { baseRevision: null });
+  await reply(await phone('/live-batches', committed));
+  const snapshot = JSON.parse((await reply(await phone('/snapshot'))).payload);
+  const listed = await deviceForm(worker, { action: 'list', code: worker.ownerCode });
+  const device = `enrolled:${pending.installationId}`;
+  const review = await deviceForm(worker, deviceAction(await listed.text(), 'review', device));
+  const remove = deviceAction(await review.text(), 'remove', device);
+  assert.equal((await deviceForm(worker, remove)).status, 200);
+  assert.equal((await deviceForm(worker, remove)).status, 409);
+  for (const path of ['/journal', '/snapshot', `/changes?after=${snapshot.cursor}`]) {
+    assert.deepEqual(await reply(await phone(path), 401), { error: 'device_removed' });
+  }
+  assert.deepEqual(await reply(await phone('/live-batches', committed), 401), { error: 'device_removed' });
+  assert.deepEqual(await reply(await api(worker, prefix + '/start', randomKey(), { installationId: pending.installationId }), 404),
+    { error: 'journal_unavailable' });
+  assert.equal((await fetch(renewal.signInUrl)).status, 409);
+  assert.equal((await browserSubmit(worker, renewal.signInUrl, worker.ownerCode)).status, 409);
+  assert.deepEqual(await reply(await renewal.review(renewalProof), 409), { error: 'request_unavailable' });
+  assert.deepEqual(await reply(await renewal.confirm(renewalProof), 409), { error: 'request_unavailable' });
+  await reply(await pending.redeem(approval, randomKey()), 409);
+  assert.deepEqual(JSON.parse((await reply(await another('/snapshot'))).payload), snapshot);
+  assert.deepEqual(await reply(await old('/snapshot')), { notes: snapshot.notes, cursor: snapshot.cursor, retired: snapshot.retired });
+});
+
+test('removal withholds a delayed snapshot and fences private stage cleanup at commit', { timeout: 90_000 }, async (t) => {
+  const worker = await startStagingWorker(t, { activation: true, entrypoint: 'test/fixtures/staging-activation-race.ts' });
+  const sibling = randomUUID();
+  const siblingPath = `/v1/staging-fixture/${sibling}`;
+  const note = fixtureNote('fixture-sibling', 'Packed a rain jacket.');
+  await reply(await api(worker, siblingPath + '/batches', worker.stageKey, batch(1, note.id, note)));
+  const { session } = await activate(worker);
+  worker.wrangle('d1', 'execute', 'STAGE', '--command',
+    'CREATE TABLE test_activation_delay (mode TEXT PRIMARY KEY, released INTEGER NOT NULL)');
+  const headers = (mode) => ({ Authorization: `Bearer ${worker.stageKey}`, 'X-Test-Delay': mode });
+  const pending = [fetch(worker.origin + siblingPath + '/cancel', { method: 'POST', headers: headers('cancel') }),
+    fetch(worker.origin + `/v1/staging-fixture/${session}/snapshot`, { headers: headers('fragments') })];
+  try {
+    await Promise.all(['cancel', 'fragments'].map(async (mode) => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if ((await fetch(worker.origin + `/test/stage-delay/${mode}`)).ok) return;
+        await delay(100);
+      }
+      assert.fail(`Missing the ${mode} boundary`);
+    }));
+    const listed = await deviceForm(worker, { action: 'list', code: worker.ownerCode });
+    const device = `original:${session}`;
+    const review = await deviceForm(worker, deviceAction(await listed.text(), 'review', device));
+    assert.equal((await deviceForm(worker, deviceAction(await review.text(), 'remove', device))).status, 200);
+  } finally {
+    worker.wrangle('d1', 'execute', 'STAGE', '--command', 'UPDATE test_activation_delay SET released = 1');
+  }
+  for (const response of await Promise.all(pending)) {
+    assert.deepEqual(await reply(response, 401), { error: 'device_removed' });
+  }
+  const sql = (command) => JSON.parse(worker.wrangle('d1', 'execute', 'STAGE', '--json', '--command', command))
+    .flatMap((step) => step.results);
+  assert.deepEqual(sql(`SELECT batch_number FROM staged_text_batches WHERE session_id = '${sibling}'`), [{ batch_number: 1 }]);
+  assert.deepEqual(sql(`SELECT state FROM migration_fixture_finishes WHERE session_id = '${sibling}'`), []);
+});
 
 test('enrolled writes preserve replay, protect competing revisions and leave the old phone connected', { timeout: 60000 }, async (t) => {
   const worker = await startStagingWorker(t, { activation: true });

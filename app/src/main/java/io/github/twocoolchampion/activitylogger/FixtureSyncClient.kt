@@ -48,15 +48,19 @@ internal class FixtureConnection private constructor(
         }.getOrNull()
 
         fun parse(origin: String, key: String): FixtureConnection? {
-            val uri = runCatching { URI(origin.trim()) }.getOrNull() ?: return null
+            val canonicalOrigin = httpsOrigin(origin) ?: return null
             val credential = key.trim()
+            if (!Regex("[a-f0-9]{64}").matches(credential)) return null
+            return FixtureConnection(canonicalOrigin, credential, canonicalOrigin)
+        }
+
+        fun httpsOrigin(origin: String): String? {
+            val uri = runCatching { URI(origin.trim()) }.getOrNull() ?: return null
             if (uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null ||
-                uri.path !in listOf("", "/") || uri.query != null || uri.fragment != null ||
-                !Regex("[a-f0-9]{64}").matches(credential)) return null
+                uri.path !in listOf("", "/") || uri.query != null || uri.fragment != null) return null
             val host = uri.host.lowercase(Locale.ROOT)
             val port = if (uri.port == 443) -1 else uri.port
-            val canonicalOrigin = URI("https", null, host, port, null, null, null).toASCIIString()
-            return FixtureConnection(canonicalOrigin, credential, canonicalOrigin)
+            return URI("https", null, host, port, null, null, null).toASCIIString()
         }
 
         private fun connectionFile(context: Context) = AtomicFile(File(context.noBackupFilesDir, "synthetic-sync-connection.json"))

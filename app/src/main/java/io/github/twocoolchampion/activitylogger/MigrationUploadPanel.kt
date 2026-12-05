@@ -35,6 +35,9 @@ internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
     val stopping = status?.stopping
     val canRun = !journal.uploading && !journal.controllingUpload
     when {
+        stopping == MigrationStageStop.DEVICE_REMOVED -> Text(
+            "Cloud access was removed. Notes stay on this device.", style = MaterialTheme.typography.bodySmall,
+        )
         stopping == MigrationStageStop.ROLLBACK_PENDING || stopping == MigrationStageStop.CANCEL_PENDING -> {
             val rollback = stopping == MigrationStageStop.ROLLBACK_PENDING
             Text(if (rollback) "Rollback pending · saved on this device"
