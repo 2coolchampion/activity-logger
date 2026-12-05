@@ -15,5 +15,6 @@ CREATE TABLE release_stage_installations (
   installation_id TEXT NOT NULL,
   session_id TEXT NOT NULL UNIQUE,
   owner TEXT NOT NULL,
+  attempt_hash TEXT NOT NULL,
   credential_hash TEXT NOT NULL UNIQUE
 );

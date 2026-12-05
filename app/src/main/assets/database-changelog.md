@@ -1,3 +1,9 @@
+## 2026-12-05 · Database v3 · Private first-phone staging rehearsal · Drive backups v1 and v2
+
+The normal-journal rehearsal uses the existing SQLite migration-stage outbox tables to save a private session, batch position, immutable pending payload, and subsequent note and deletion events. The default configuration uses the regular journal path. Note and recording metadata retain their previous storage and units. Drive v1 and v2 preserve their existing read, backup and restore behavior. Batch and event positions count progress and have no timestamp meaning.
+
+The release rehearsal Worker migration 0009 adds owner-approved installation and request records. Pending approval expiry is in Unix milliseconds. Credentials and approvals are represented by hashes. Only the configured inactive release journal can receive private stage fragments.
+
 ## 2026-12-04 · Database v3 · Disposable replacement enrollment · Drive backups v1 and v2
 
 The replacement fixture stores its enrollment and accepted text in a private SQLite cache. After the owner confirms the journal, Android verifies the snapshot and applies changes from its opaque checkpoint before committing the cache. Restart reopens the verified cache and continues from its committed cursor. Note timestamps retain their Unix millisecond meaning and capture zone. Older activated journals may lack a recorded cloud acceptance time. Revision numbers count accepted writes for a note, and the checkpoint has no timestamp or local sequence meaning. The outbox persists local text saves and UTF-16 fragment offsets until sync acknowledges them. Trash stays local until permanent deletion, and a cloud deletion can retain the trashed text for recovery. If a newer cloud revision prevents permanent deletion, the app remembers that revision until the owner dismisses the notice. The original journal and Drive backup formats v1 and v2 keep their existing storage.
@@ -93,8 +99,3 @@ Restoring a v1 generation in the newer app creates a baseline from its saved tex
 ## 2026-11-18 · Database v1
 
 The initial database stored voice recordings and their capture metadata. Text-note records began with database v2.
-
-### 2026-12-05 | Private first-phone staging rehearsal
-
-- The normal-journal rehearsal uses the existing SQLite migration-stage outbox tables to save a private session, batch position, immutable pending payload, and subsequent note and deletion events. The ordinary app still defaults to the existing journal path. The note, recording, and Drive v1/v2 backup schemas are unchanged.
-- The release rehearsal Worker migration `0009_release_first_phone_staging.sql` adds owner-approved installation and request records. Pending approval expiry is stored as Unix milliseconds, with credential and approval hashes. Only the configured inactive release journal can receive private stage fragments.

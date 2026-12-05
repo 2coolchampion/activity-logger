@@ -25,6 +25,7 @@ android {
         buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "false")
         buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "false")
         buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "false")
+        manifestPlaceholders["releaseStagingRehearsal"] = "false"
     }
 
     sourceSets.named("test") { resources.srcDir("src/main/assets/migration-fixture") }
@@ -33,6 +34,7 @@ android {
         getByName("debug") {
             buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "true")
             buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", releaseStagingRehearsal.toString())
+            manifestPlaceholders["releaseStagingRehearsal"] = releaseStagingRehearsal.toString()
             buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "true")
             buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
         }
@@ -40,6 +42,7 @@ android {
             initWith(getByName("debug"))
             isDebuggable = false
             buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "false")
+            manifestPlaceholders["releaseStagingRehearsal"] = "false"
             isMinifyEnabled = true
             isShrinkResources = true
             buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")

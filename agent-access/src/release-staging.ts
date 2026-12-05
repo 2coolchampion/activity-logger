@@ -44,17 +44,26 @@ export async function releaseStage(request: Request, db: D1Database, journal: st
     if (action === 'cancel') {
       const body = installation.safeParse(input);
       if (!body.success) return error('invalid_request', 400);
-      const removed = await db.prepare(`DELETE FROM release_stage_requests WHERE ${filter} AND ${unused}`)
-        .bind(journal, id, hash, body.data.installationId).run();
-      return removed.meta.changes ? reply({ canceled: true }) : error('request_unavailable', 409);
+      const attempt = `journal = ?1 AND id = ?2 AND attempt_hash = ?3 AND installation_id = ?4`;
+      const completed = `EXISTS (SELECT 1 FROM release_stage_installations
+        WHERE journal = ?1 AND session_id = ?2 AND attempt_hash = ?3 AND installation_id = ?4)`;
+      const identifiers = [journal, id, hash, body.data.installationId] as const;
+      const [, outcome] = await db.batch<{ state: string }>([
+        db.prepare(`DELETE FROM release_stage_requests WHERE ${attempt} AND NOT ${completed}`).bind(...identifiers),
+        db.prepare(`SELECT CASE WHEN ${completed} THEN 'enrollment_already_recorded'
+          WHEN EXISTS (SELECT 1 FROM release_stage_requests WHERE journal = ?1 AND id = ?2)
+          THEN 'request_unavailable' ELSE 'cancelled' END AS state`).bind(...identifiers),
+      ]);
+      const state = outcome.results[0].state;
+      return state === 'cancelled' ? reply({ canceled: true }) : error(state, 409);
     }
     const body = redemption.safeParse(input);
     if (!body.success || body.data.journalId !== journal || [ownerCode, bearer].includes(body.data.credential)
       || body.data.credential === body.data.approval) return error('invalid_request', 400);
     const [credential, approval] = await Promise.all([digest(body.data.credential), digest(body.data.approval)]);
     // One insertion consumes the approval and binds the private session to this installation.
-    const result = await db.prepare(`INSERT INTO release_stage_installations (journal, installation_id, session_id, owner, credential_hash)
-      SELECT journal, installation_id, id, owner, ?5 FROM release_stage_requests WHERE ${filter}
+    const result = await db.prepare(`INSERT INTO release_stage_installations (journal, installation_id, session_id, owner, attempt_hash, credential_hash)
+      SELECT journal, installation_id, id, owner, attempt_hash, ?5 FROM release_stage_requests WHERE ${filter}
         AND owner = ?6 AND approval_hash = ?7 AND approval_expires_at_ms > ${databaseNow} AND ${unused}
       ON CONFLICT DO NOTHING`).bind(journal, id, hash, body.data.installationId, credential, owner, approval).run();
     return result.meta.changes ? reply({ journalId: journal, sessionId: id }) : error('invalid_approval', 409);

@@ -50,8 +50,11 @@ test('release staging requires explicit installation-bound consent and stays out
     const abandoned = await start();
     assert.equal(await approve(abandoned, key()), 401);
     const cancelledApproval = await approve(abandoned);
-    assert.equal((await fetchRoute(`/requests/${abandoned.requestId}/cancel`, abandoned.secret,
-      { installationId: abandoned.installationId })).status, 200);
+    const cancel = (attempt) => fetchRoute(`/requests/${attempt.requestId}/cancel`, attempt.secret,
+      { installationId: attempt.installationId });
+    assert.equal((await cancel({ ...abandoned, installationId: randomUUID() })).status, 409);
+    assert.equal((await cancel(abandoned)).status, 200); // Lose the cancellation receipt.
+    assert.deepEqual(await (await cancel(abandoned)).json(), { canceled: true });
     assert.equal((await redeem(abandoned, cancelledApproval)).status, 409);
 
     const expired = await start();
@@ -59,6 +62,9 @@ test('release staging requires explicit installation-bound consent and stays out
     worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
       `UPDATE release_stage_requests SET approval_expires_at_ms = 0 WHERE id = '${expired.requestId}'`);
     assert.equal((await redeem(expired, expiredApproval)).status, 409);
+    worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
+      `UPDATE release_stage_requests SET expires_at_ms = 0 WHERE id = '${expired.requestId}'`);
+    assert.deepEqual(await (await cancel(expired)).json(), { canceled: true });
 
     const attempt = await start();
     const approval = await approve(attempt);
@@ -68,6 +74,9 @@ test('release staging requires explicit installation-bound consent and stays out
     assert.equal((await redeem(attempt, approval, { journalId: 'another-rehearsal-journal' })).status, 400);
     assert.equal((await redeem(attempt, approval)).status, 200);
     assert.equal((await redeem(attempt, approval)).status, 409);
+    const consumed = await cancel(attempt);
+    assert.equal(consumed.status, 409);
+    assert.deepEqual(await consumed.json(), { error: 'enrollment_already_recorded' });
     assert.deepEqual(await (await fetchRoute(session, attempt.credential)).json(), {
       protocol: 'staged-text-v1', journalId: journal, sessionId: attempt.requestId,
     });

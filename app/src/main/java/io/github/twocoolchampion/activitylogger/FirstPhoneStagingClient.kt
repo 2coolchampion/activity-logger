@@ -37,7 +37,10 @@ internal data class FirstPhoneAttempt(
     }
 }
 
-internal class StagingRequestRejected(val status: Int) : IOException("The private staging service returned HTTP $status.")
+internal class StagingRequestRejected(val status: Int, code: String?) : IOException(
+    if (code == "enrollment_already_recorded") "The stage was authorized. Continue with Start private upload to recover it."
+    else "The private staging service returned HTTP $status.",
+)
 
 internal class FirstPhoneStagingClient(private val connection: FixtureConnection) {
     fun cancel(attempt: FirstPhoneAttempt) {
@@ -52,7 +55,8 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
         val sessionPath = "/sessions/${attempt.requestId}"
         val existing = try {
             client.request(sessionPath)
-        } catch (_: StagingRequestRejected) {
+        } catch (failure: StagingRequestRejected) {
+            if (failure.status != 401) throw failure
             null
         }
         if (existing == null) {
@@ -101,7 +105,16 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
                 http.outputStream.use { it.write(bytes) }
             }
             val status = http.responseCode
-            if (status != 200) throw StagingRequestRejected(status)
+            if (status != 200) {
+                val code = if (status == 409) runCatching {
+                    http.errorStream?.bufferedReader()?.use { reader ->
+                        val text = CharArray(512)
+                        val count = reader.read(text)
+                        if (count > 0) JSONObject(String(text, 0, count)).getString("error") else null
+                    }
+                }.getOrNull() else null
+                throw StagingRequestRejected(status, code)
+            }
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         } finally {
             http.disconnect()

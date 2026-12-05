@@ -55,13 +55,13 @@ class FirstPhoneStagingActivity : ComponentActivity() {
             val stage = setup.stage
             val preview = setup.preview
             val openSignIn: (String) -> Unit = { url -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-            MaterialTheme {
+            JournalTheme(JournalAppearance.SYSTEM) {
                 Scaffold { insets ->
                     LazyColumn(Modifier.fillMaxSize().padding(insets).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             JournalBackButton(onClick = ::finish)
                             Text("Prepare private sync", style = MaterialTheme.typography.headlineSmall)
-                            Text("Release rehearsal · Saved notes stay on this device. Recordings and Drive backups stay available.")
+                            Text("Release rehearsal · Your journal stays usable on this device. Recordings and Drive backups stay available.")
                             setup.message?.let { Text(it) }
                             when {
                                 stage != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -70,6 +70,7 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                                 }
                                 attempt?.approval != null && preview != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Review ${preview.notes.size} saved notes for ${attempt.journalId}")
+                                    Text("Start uploads saved text, formatting and edit history, including text retained in earlier edits, to a private stage. Activation is a separate step.")
                                     Button(onClick = setup::authorizeUpload, enabled = !setup.busy) { Text("Start private upload") }
                                     TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
                                 }
@@ -119,7 +120,17 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
     var busy by mutableStateOf(false)
         private set
 
-    fun open(callback: Uri?) = run {
+    private var deferredCallback: Uri? = null
+
+    fun open(callback: Uri?) {
+        if (busy) {
+            if (callback != null) deferredCallback = callback
+            return
+        }
+        run { handleOpen(callback) }
+    }
+
+    private fun handleOpen(callback: Uri?) {
         val saved = store.getString("attempt", null)?.let { FirstPhoneAttempt.read(JSONObject(it)) }
         val next = if (saved != null && saved.credential == null && callback?.scheme == STAGING_CALLBACK &&
             callback.host == "callback" && callback.getQueryParameter("requestId") == saved.requestId) {
@@ -221,8 +232,16 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             } finally {
                 try {
                     withContext(Dispatchers.IO) { refreshState() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    message = message ?: failure.message ?: "Could not reopen the private stage."
                 } finally {
                     busy = false
+                }
+                deferredCallback?.let {
+                    deferredCallback = null
+                    open(it)
                 }
             }
         }
