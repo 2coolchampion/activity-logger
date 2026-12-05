@@ -9,6 +9,7 @@ const journal = 'release-rehearsal-first-phone';
 const rehearsal = { RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: journal };
 const key = () => randomBytes(32).toString('hex');
 const hash = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
+const overlappingId = 'phone-pre-cutover';
 const scope = { from: '2026-11-28T00:00:00Z', to: '2026-11-29T00:00:00Z' };
 
 test('release staging stays private until explicit installation-bound confirmation promotes the exact checkpoint',
@@ -94,12 +95,12 @@ test('release staging stays private until explicit installation-bound confirmati
     const text = 'Private text from the regular journal. 🌱';
     const timestamp = Date.parse('2026-11-28T16:30:00Z');
     const payload = JSON.stringify({
-      id: 'release-note', text, formatting: '[["b",0,7]]', created_at_ms: timestamp, updated_at_ms: timestamp,
+      id: overlappingId, text, formatting: '[["b",0,7]]', created_at_ms: timestamp, updated_at_ms: timestamp,
       legacy_saved_time: false, zone_id_at_capture: 'Europe/Zagreb',
       history: [{ sequence: 1, group_id: 1, at_ms: timestamp, kind: 'insert', offset_utf16: 0,
         removed: '', inserted: text, gap_ms: 3000 }],
     });
-    const batch = { number: 1, sequence: 1, noteId: 'release-note', offset: 0, part: payload, final: true };
+    const batch = { number: 1, sequence: 1, noteId: overlappingId, offset: 0, part: payload, final: true };
     const upload = (body) => fetchRoute(session + '/batches', attempt.credential, body);
     assert.equal((await upload({ ...batch, number: 2 })).status, 409);
     assert.equal((await upload(batch)).status, 200); // Discard the receipt and repeat the same immutable bytes.
@@ -112,7 +113,7 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.equal((await upload({ number: 2, sequence: 2, noteId: 'retired-local-id', offset: 0, part: null, final: true })).status, 200);
     const checkpoint = session + '/checkpoint?through=2';
     const expected = {
-      through: 2, sequence: 2, manifest: hash(`staged-text-v1\nnote release-note ${hash(payload)}\ndeleted retired-local-id\n`),
+      through: 2, sequence: 2, manifest: hash(`staged-text-v1\nnote ${overlappingId} ${hash(payload)}\ndeleted retired-local-id\n`),
     };
     assert.deepEqual(await (await fetchRoute(checkpoint, attempt.credential)).json(), expected);
     assert.equal((await fetchRoute(checkpoint, key())).status, 401);
@@ -143,7 +144,7 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.doesNotMatch(JSON.stringify(denied.content), /Private text|count/);
 
     const selected = {
-      id: 'phone-pre-cutover', body: 'Selected copy remains in owner cleanup.',
+      id: overlappingId, body: 'Selected copy remains in owner cleanup.',
       capture_zone: 'Europe/Zagreb', created_at_ms: timestamp, edited_at_ms: null, legacy_saved_at_ms: null,
     };
     const sharing = worker.origin + '/sharing/notes';
@@ -199,7 +200,7 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.deepEqual(await (await activation()).json(), active);
     assert.equal((await activation({ ...expected, manifest: hash('other checkpoint') })).status, 409);
     assert.deepEqual(await (await snapshot()).json(), {
-      notes: [{ noteId: 'release-note', revision: 1, text, migration: JSON.parse(payload) }],
+      notes: [{ noteId: overlappingId, revision: 1, text, migration: JSON.parse(payload) }],
       retired: [{ noteId: 'retired-local-id', revision: 1, deleted: true }],
       cursor: active.cursor,
     });
@@ -214,6 +215,10 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.equal((await submitApproval(filtered.approval_url, { decision: 'approve', proof })).status, 200);
     const listing = onlyText(await agent.call('list_synced_notes', { execution_id: filtered.execution_id }));
     assert.deepEqual(listing.notes.map(({ preview }) => preview), [text]);
+    const approvedDetails = onlyText(await agent.call('get_synced_notes', {
+      execution_id: filtered.execution_id, refs: listing.notes.map(({ ref }) => ref),
+    }));
+    assert.deepEqual(approvedDetails.notes.map(({ text }) => text), [text]);
     assert.equal((await legacy.call('get_shared_note', { note_id: selected.id })).isError, true);
     assert.equal((await publish()).status, 403);
 
@@ -232,6 +237,8 @@ test('release staging stays private until explicit installation-bound confirmati
     await worker.start({ ...rehearsal, RELEASE_SYNC_JOURNAL: raceJournal });
     assert.equal((await snapshot()).status, 401);
     assert.equal((await activation(expected)).status, 401);
+    await assert.rejects(agent.call('list_synced_notes', { execution_id: filtered.execution_id }),
+      { name: 'InsufficientScopeError' });
     const competing = await start();
     assert.equal((await redeem(competing, await approve(competing), { journalId: raceJournal })).status, 200);
     const [cancellation, firstBatch] = await Promise.all([
