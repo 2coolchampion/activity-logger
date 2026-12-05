@@ -26,6 +26,8 @@ jobs:
           packages: platforms;android-36 build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
       - run: ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+        env:
+          ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR: "true"
 
   agent-access:
     runs-on: ubuntu-24.04
