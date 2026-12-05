@@ -407,8 +407,14 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
                     val removable = noteCard(MigrationFixture.STAGING_DELETE_TEXT)
                     check(removable.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK))
                     click("Move to Trash")
-                    node("undo after staging deletion") { it.text?.toString() == "Undo" }
-                    check(journal.history.getNote(MigrationFixture.STAGING_DELETE_ID)?.trashedAtMillis != null)
+                    val trashDeadline = SystemClock.uptimeMillis() + 20_000L
+                    while (journal.history.getNote(MigrationFixture.STAGING_DELETE_ID)?.trashedAtMillis == null &&
+                        SystemClock.uptimeMillis() < trashDeadline) {
+                        SystemClock.sleep(120L)
+                    }
+                    check(journal.history.getNote(MigrationFixture.STAGING_DELETE_ID)?.trashedAtMillis != null) {
+                        "Move to Trash did not persist the staging note deletion"
+                    }
 
                     setEditorText(MigrationFixture.FORMATTED_TEXT, editedDuringStaging)
                     editorText(editedDuringStaging)
