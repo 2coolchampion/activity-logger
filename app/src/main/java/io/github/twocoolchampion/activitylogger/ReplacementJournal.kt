@@ -11,6 +11,7 @@ internal class ReplacementJournal(context: Context) {
     private val root = File(context.noBackupFilesDir, "replacement-journal")
     val waveforms = VoiceWaveforms(File(root, "waveforms"))
     val history = VoiceHistory(MigrationFixtureContext(context, root), waveforms, enableReplacement = true)
+    val backup by lazy { ReplacementFixtureBackup(context, root, history, ::enrollment) }
     private val cache = checkNotNull(history.replacementCache)
 
     init { check(root.isDirectory || root.mkdirs()) }

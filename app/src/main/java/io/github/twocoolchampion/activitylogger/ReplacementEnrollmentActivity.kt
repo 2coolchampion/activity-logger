@@ -52,6 +52,7 @@ internal class ReplacementEnrollmentModel(private val context: Context) : ViewMo
     val autosave = NoteAutosave(history)
     val editorSession = NoteEditorSession()
     val waveforms = journal.waveforms
+    val backup get() = journal.backup
 
     var origin by mutableStateOf("")
     var attempt by mutableStateOf<ReplacementAttempt?>(null)
