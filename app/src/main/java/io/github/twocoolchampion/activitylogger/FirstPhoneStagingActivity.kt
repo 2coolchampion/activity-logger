@@ -1,0 +1,230 @@
+package io.github.twocoolchampion.activitylogger
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+class FirstPhoneStagingActivity : ComponentActivity() {
+    private val setup by viewModels<FirstPhoneStaging>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) {
+            finish()
+            return
+        }
+        enableEdgeToEdge()
+        setup.open(intent.data)
+        setContent {
+            var origin by rememberSaveable { mutableStateOf("") }
+            val attempt = setup.attempt
+            val stage = setup.stage
+            val preview = setup.preview
+            val openSignIn: (String) -> Unit = { url -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            MaterialTheme {
+                Scaffold { insets ->
+                    LazyColumn(Modifier.fillMaxSize().padding(insets).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        item {
+                            JournalBackButton(onClick = ::finish)
+                            Text("Prepare private sync", style = MaterialTheme.typography.headlineSmall)
+                            Text("Release rehearsal · Saved notes stay on this device. Recordings and Drive backups stay available.")
+                            setup.message?.let { Text(it) }
+                            when {
+                                stage != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(if (stage.verified != null && !stage.pending) "Private upload verified" else "Private upload pending")
+                                    Button(onClick = setup::upload, enabled = !setup.busy) { Text("Resume private upload") }
+                                }
+                                attempt?.approval != null && preview != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Review ${preview.notes.size} saved notes for ${attempt.journalId}")
+                                    Button(onClick = setup::authorizeUpload, enabled = !setup.busy) { Text("Start private upload") }
+                                    TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
+                                }
+                                attempt != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        if (attempt.approval != null) setup.refresh() else openSignIn(attempt.signInUrl)
+                                    }, enabled = !setup.busy) {
+                                        Text(if (attempt.approval != null) "Refresh saved text" else "Open owner sign-in")
+                                    }
+                                    TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
+                                }
+                                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(origin, { origin = it }, Modifier.fillMaxWidth(),
+                                        label = { Text("Rehearsal HTTPS origin") }, singleLine = true)
+                                    Button(onClick = { setup.start(origin, openSignIn) }, enabled = !setup.busy && origin.isNotBlank()) {
+                                        Text("Sign in as owner")
+                                    }
+                                }
+                            }
+                        }
+                        if (stage == null && preview != null) items(preview.notes, key = { it.log.id }) { note ->
+                            Text(note.log.text.ifEmpty { "Cleared saved note" })
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) setup.open(intent.data)
+    }
+}
+
+internal class FirstPhoneStaging(application: Application) : AndroidViewModel(application) {
+    private val history = (application as ActivityLoggerApplication).voiceHistory
+    private val store = application.getSharedPreferences("release-staging-rehearsal", Application.MODE_PRIVATE)
+    var attempt by mutableStateOf<FirstPhoneAttempt?>(null)
+        private set
+    var stage by mutableStateOf<MigrationStageStatus?>(null)
+        private set
+    var preview by mutableStateOf<TextMigrationPreview?>(null)
+        private set
+    var message by mutableStateOf<String?>(null)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+
+    fun open(callback: Uri?) = run {
+        val saved = store.getString("attempt", null)?.let { FirstPhoneAttempt.read(JSONObject(it)) }
+        val next = if (saved != null && saved.credential == null && callback?.scheme == STAGING_CALLBACK &&
+            callback.host == "callback" && callback.getQueryParameter("requestId") == saved.requestId) {
+            val approval = callback.getQueryParameter("approval")
+            if (approval != null && stagingSecretPattern.matches(approval)) saved.copy(approval = approval).also(::persist)
+            else saved
+        } else saved
+        attempt = next
+        refreshState()
+    }
+
+    fun refresh() = run { refreshState() }
+
+    fun start(origin: String, browser: (String) -> Unit) = run {
+        val connection = checkNotNull(stagingConnection(origin, newStagingSecret())) { "Enter the local rehearsal HTTPS origin." }
+        val installationId = store.getString("installation", null) ?: UUID.randomUUID().toString().also {
+            check(store.edit().putString("installation", it).commit())
+        }
+        val started = FirstPhoneStagingClient(connection).start(installationId)
+        persist(started)
+        attempt = started
+        withContext(Dispatchers.Main) { browser(started.signInUrl) }
+    }
+
+    fun cancel() = run {
+        val current = checkNotNull(attempt)
+        // If a committed confirmation is ambiguous, keep its credential until
+        // setup can reconcile it, rather than losing the only path to resume.
+        val client = FirstPhoneStagingClient(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
+        client.cancel(current)
+        clearAttempt()
+        preview = null
+        message = "Setup cancelled. Saved notes are still on this device."
+    }
+
+    fun authorizeUpload() = run {
+        val checkpointId = checkNotNull(preview).checkpointId
+        val current = checkNotNull(attempt).let { it.copy(credential = it.credential ?: newStagingSecret()) }
+        persist(current)
+        attempt = current
+        val client = FirstPhoneStagingClient(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
+        val connection = client.redeem(current)
+        try {
+            history.startMigrationUpload(checkpointId, connection, current.requestId)
+        } catch (failure: IllegalStateException) {
+            refreshState()
+            throw failure
+        }
+        clearAttempt()
+        refreshState()
+        drain()
+    }
+
+    fun upload() = run { drain() }
+
+    private suspend fun drain() {
+        val outbox = checkNotNull(history.migrationStage)
+        val client = outbox.client()
+        outbox.clearVerification()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val batch = outbox.nextBatch()
+            if (batch != null) {
+                client.send(batch)
+                outbox.acknowledge(batch)
+                continue
+            }
+            val checkpoint = history.stagedMigrationCheckpoint() ?: continue
+            client.verify(checkpoint)
+            if (outbox.recordVerification(checkpoint)) break
+        }
+    }
+
+    private fun refreshState() {
+        stage = checkNotNull(history.migrationStage).status()
+        preview = if (stage == null && attempt?.approval != null) history.textMigrationCheckpoint().preview() else null
+    }
+
+    private fun persist(value: FirstPhoneAttempt) {
+        check(store.edit().putString("attempt", value.toJson().toString()).commit())
+    }
+
+    private fun clearAttempt() {
+        check(store.edit().remove("attempt").commit())
+        attempt = null
+    }
+
+    private fun run(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        message = null
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { action() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                message = failure.message ?: "Private staging paused. Your saves remain on this device."
+            } finally {
+                try {
+                    withContext(Dispatchers.IO) { refreshState() }
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+}

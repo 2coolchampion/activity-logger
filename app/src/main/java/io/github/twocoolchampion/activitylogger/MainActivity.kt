@@ -370,6 +370,10 @@ open class MainActivity : ComponentActivity() {
                             !recordFromWidget && !noteFromWidget) ({
                             startActivity(Intent(this@MainActivity, ReplacementEnrollmentActivity::class.java))
                         }) else null,
+                        onFirstPhoneStaging = if (ordinaryJournal && BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL &&
+                            !recordFromWidget && !noteFromWidget) ({
+                            startActivity(Intent(this@MainActivity, FirstPhoneStagingActivity::class.java))
+                        }) else null,
                         fixturePanel = when {
                             fixture?.recovery == true -> ({ Text(fixture.title, modifier = Modifier.padding(12.dp)) })
                             fixture != null -> ({ MigrationPreviewPanel(fixture) })

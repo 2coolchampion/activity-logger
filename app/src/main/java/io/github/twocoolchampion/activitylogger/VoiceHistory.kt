@@ -56,6 +56,7 @@ internal class VoiceHistory(
     enableMigrationStage: Boolean = false,
     enableEnrolledFixture: Boolean = false,
     enableReplacement: Boolean = false,
+    releaseStagingRehearsal: Boolean = false,
 ) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
@@ -63,7 +64,7 @@ internal class VoiceHistory(
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
     private val enrolledFixture = EnrolledFixtureStore().takeIf { enableEnrolledFixture }
-    val migrationStage = if (enableMigrationStage || enableEnrolledFixture) MigrationStageStore {
+    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal) MigrationStageStore(releaseStagingRehearsal) {
         open()
         database.writableDatabase
     } else null
@@ -554,14 +555,15 @@ internal class VoiceHistory(
     }
 
     @Synchronized
-    fun startMigrationUpload(checkpointId: String, connection: FixtureConnection) {
+    fun startMigrationUpload(checkpointId: String, connection: FixtureConnection, sessionId: String? = null) {
         val stage = checkNotNull(migrationStage)
         open()
         val db = database.writableDatabase
         db.stageTransaction {
             val snapshot = TextMigrationCheckpoint(migrationNotes(db)).preview()
             check(snapshot.checkpointId == checkpointId) { "Refresh the preview before uploading changed text." }
-            stage.start(db, connection, snapshot.notes)
+            if (sessionId == null) stage.start(db, connection, snapshot.notes)
+            else stage.start(db, connection, snapshot.notes, sessionId)
         }
     }
 

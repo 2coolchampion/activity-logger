@@ -93,3 +93,8 @@ Restoring a v1 generation in the newer app creates a baseline from its saved tex
 ## 2026-11-18 · Database v1
 
 The initial database stored voice recordings and their capture metadata. Text-note records began with database v2.
+
+### 2026-12-05 | Private first-phone staging rehearsal
+
+- The normal-journal rehearsal uses the existing SQLite migration-stage outbox tables to save a private session, batch position, immutable pending payload, and subsequent note and deletion events. The ordinary app still defaults to the existing journal path. The note, recording, and Drive v1/v2 backup schemas are unchanged.
+- The release rehearsal Worker migration `0009_release_first_phone_staging.sql` adds owner-approved installation and request records. Pending approval expiry is stored as Unix milliseconds, with credential and approval hashes. Only the configured inactive release journal can receive private stage fragments.

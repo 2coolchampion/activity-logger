@@ -294,3 +294,9 @@ npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" \
 npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" \
   --config wrangler.query-fixture.jsonc --file fixtures/synced-query-cutover.sql
 ```
+
+### Private first-phone staging rehearsal
+
+The release Worker exposes `/v1/journal-staging` only for an explicitly enabled loopback rehearsal with `RELEASE_SYNC_STAGING=true`, the inactive authorized `RELEASE_SYNC_JOURNAL` and separate `RELEASE_SYNC` binding. The ordinary Worker keeps this route closed. Browser sign-in produces one short-lived approval bound to the originating installation, request and journal. The Android confirmation redeems it for a private staging credential, and fragment retries and checkpoint verification use that exact session. The stage does not publish notes or suspend existing selected-copy access.
+
+Use a disposable emulator and synthetic journal. The debug build selects the ordinary journal’s rehearsal entry with `-PreleaseStagingRehearsal=true`; the default debug, release and phone-test builds leave it off. Run `npm run check` and `node --test test/release-staging.test.mjs` in `agent-access/` to verify the Worker boundary.

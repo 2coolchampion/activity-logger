@@ -118,6 +118,7 @@ internal fun VoiceScreen(
     onFixtureSync: (() -> Unit)? = null,
     onFixtureMigration: (() -> Unit)? = null,
     onReplacementEnrollment: (() -> Unit)? = null,
+    onFirstPhoneStaging: (() -> Unit)? = null,
     fixturePanel: @Composable (() -> Unit)? = null,
     onAppearance: (() -> Unit)?,
     onHistorySettings: (() -> Unit)?,
@@ -257,6 +258,9 @@ internal fun VoiceScreen(
                 if (onReplacementEnrollment != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onReplacementEnrollment() }
                 }) { Text("Join synced journal (fixture)") }
+                if (onFirstPhoneStaging != null) TextButton(onClick = {
+                    scope.launch { drawer.close(); onFirstPhoneStaging() }
+                }) { Text("Prepare private sync (rehearsal)") }
                 if (extras != null) Box(Modifier.padding(horizontal = 16.dp)) { extras() }
             }
         },
@@ -364,7 +368,8 @@ internal fun VoiceScreen(
                         } else {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                if (fixturePanel != null || onFixtureMigration != null || onReplacementEnrollment != null) {
+                                if (fixturePanel != null || onFixtureMigration != null || onReplacementEnrollment != null ||
+                                    onFirstPhoneStaging != null) {
                                     IconButton(onClick = { scope.launch { drawer.open() } }, modifier = Modifier.size(36.dp)) {
                                         Icon(painterResource(R.drawable.ic_journal_menu), "Open journal menu")
                                     }

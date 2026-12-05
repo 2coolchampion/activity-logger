@@ -1,7 +1,10 @@
 import { createAccessWorker, type AccessEnv } from './access-worker';
+import { ownerCodePattern } from './owner-auth';
+import { releaseStage, releaseStagingPath } from './release-staging';
 
 interface Env extends AccessEnv {
   RELEASE_SYNC_READS?: string;
+  RELEASE_SYNC_STAGING?: string;
   RELEASE_SYNC_JOURNAL?: string;
   RELEASE_SYNC?: D1Database;
 }
@@ -11,7 +14,7 @@ const requiredTables = [
   'synced_query_requests', 'synced_query_items', 'synced_read_grants',
 ];
 
-export default createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC_JOURNAL: journal, RELEASE_SYNC: db }) => {
+const access = createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC_JOURNAL: journal, RELEASE_SYNC: db }) => {
   if (RELEASE_SYNC_READS !== 'true' || !db || !journal || !/^[A-Za-z0-9_-]{1,128}$/.test(journal)) return;
   try {
     // A migrated database still needs the configured journal's manifest. Its active
@@ -29,3 +32,19 @@ export default createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC
     return;
   }
 });
+
+export default {
+  fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith(`${releaseStagingPath}/`)) return access.fetch(request, env, ctx);
+    const journal = env.RELEASE_SYNC_JOURNAL;
+    const code = env.OWNER_ACCESS_CODE;
+    if (env.RELEASE_SYNC_STAGING !== 'true' || url.hostname !== '127.0.0.1' || url.origin !== env.PUBLIC_ORIGIN ||
+      !env.RELEASE_SYNC || !journal || !/^[A-Za-z0-9_-]{1,128}$/.test(journal) || !code || !ownerCodePattern.test(code)) {
+      return new Response('Not found.', { status: 404 });
+    }
+    const origin = request.headers.get('Origin');
+    if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
+    return releaseStage(request, env.RELEASE_SYNC, journal, code);
+  },
+} satisfies ExportedHandler<Env>;
