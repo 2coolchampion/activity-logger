@@ -65,9 +65,11 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
                     assertAccepted(history, arg("accepted_after"), editCount = 2)
 
                     click("Add text note")
-                    setText(node("normal note editor", ::isNoteEditor), arg("replacement_note"))
-                    click("Done")
-                    noteCard(arg("replacement_note"))
+                    val replacementNote = arg("replacement_note")
+                    setText(node("normal note editor", ::isNoteEditor), replacementNote)
+                    node("replacement text in the editor") { isNoteEditor(it) && it.text?.toString() == replacementNote }
+                    click("Back")
+                    noteCard(replacementNote)
                     val cache = checkNotNull(history.replacementCache)
                     await("replacement save acknowledgement") { !cache.pending() }
                     assertOlderCopy()
