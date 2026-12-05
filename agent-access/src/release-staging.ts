@@ -5,6 +5,7 @@ import { checkpointSchema, digest, maxBodyBytes, parseBatch, parseJson, protocol
 import { acceptedChangesPage, readAcceptedSnapshot } from './fixture-sync';
 import { closeLegacyCopies } from './legacy-copy-cutover';
 import { activationState, promoteActivation, sameCheckpoint, sealActivation, selectActivation, type Activation } from './migration-activation';
+import { releaseSyncLifecycle } from './release-sync-lifecycle';
 
 export const releaseStagingPath = '/v1/journal-staging';
 const callback = 'io.github.twocoolchampion.activitylogger.staging://callback';
@@ -86,7 +87,7 @@ export async function releaseStage(request: Request, db: D1Database, notes: D1Da
     return result.meta.changes ? reply({ journalId: journal, sessionId: id }) : error('invalid_approval', 409);
   }
 
-  const stage = /^\/sessions\/([a-f0-9-]+)(?:\/(batches|checkpoint|activation|snapshot|changes))?$/.exec(path);
+  const stage = /^\/sessions\/([a-f0-9-]+)(?:\/(batches|checkpoint|activation|snapshot|changes|live-batches|finish|cancel|rollback|reconcile))?$/.exec(path);
   if (!stage || !uuid.safeParse(stage[1]).success) return error('not_found', 404);
   const [, session, action] = stage;
   const bindings: Bindings = [journal, session, hash, owner];
@@ -101,6 +102,9 @@ export async function releaseStage(request: Request, db: D1Database, notes: D1Da
     if (action === 'activation' && request.method === 'GET') return releaseActivationStatus(db, bindings);
     if (action === 'activation' && request.method === 'POST') return activate(db, notes, request, bindings);
     return error('not_found', 404);
+  }
+  if (action && action !== 'batches' && action !== 'checkpoint') {
+    return releaseSyncLifecycle(request, db, { journal, session, credentialHash: hash, owner }, action);
   }
 
   const gate = `${authorized} AND ${inactive} AND ${stageOpen}`;
