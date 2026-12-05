@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import access from './index';
+import access from './query-fixture';
 import { fixtureJournal as journal, migrationNoteId } from './fixture-journal';
 import { acceptedChangesPage, migrationJournalActive, readAcceptedSnapshot } from './fixture-sync';
 import { readMigrationBatchGroups, readMigrationParts } from './migration-payload';
