@@ -125,7 +125,8 @@ export default {
     const [session, operation, extra] = pathname.slice(prefix.length + 1).split('/');
     if (extra !== undefined || !z.uuid().safeParse(session).success) return error('not_found', 404);
     if (operation === 'finish' && request.method === 'GET') {
-      return finishStatus(await readFinish(env.STAGE, session).first<Finish>());
+      const outcome = await readFinish(env.STAGE, session).first<Finish>();
+      return await originalPhoneRemoved(env.STAGE) ? error('device_removed', 401) : finishStatus(outcome);
     }
     if (request.method === 'POST' && (operation === 'cancel' || operation === 'rollback')) {
       const response = await finish(env.STAGE, session, operation);
@@ -267,16 +268,18 @@ function finishStatus(outcome: Finish | null) {
 }
 
 async function finish(db: D1Database, session: string, operation: 'cancel' | 'rollback') {
+  const originalCanCancel = `NOT EXISTS (SELECT 1 FROM migration_fixture_activation
+    WHERE journal = ?2 AND original_phone_removed_at_ms IS NOT NULL)`;
   const statements = operation === 'cancel' ? [
     db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch)
       SELECT ?1, 'cancelled', 0 WHERE NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE session_id = ?1)
-      ON CONFLICT (session_id) DO NOTHING`).bind(session),
+        AND ${originalCanCancel} ON CONFLICT (session_id) DO NOTHING`).bind(session, journal),
     db.prepare(`DELETE FROM staged_text_batches WHERE session_id = ?1 AND EXISTS (
       SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'cancelled'
-    )`).bind(session),
+    ) AND ${originalCanCancel}`).bind(session, journal),
     db.prepare(`DELETE FROM staged_text_versions WHERE session_id = ?1 AND EXISTS (
       SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'cancelled'
-    )`).bind(session),
+    ) AND ${originalCanCancel}`).bind(session, journal),
   ] : [
     db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch, cursor)
       SELECT ?1, 'rolled_back', coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0),

@@ -3,6 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startStagingWorker } from './staging-worker.mjs';
+import { deviceAction } from './device-management-forms.mjs';
 
 const prefix = '/v1/replacement';
 const journalId = 'synthetic-walk';
@@ -172,13 +173,6 @@ function deviceForm(worker, form, origin = worker.origin) {
   return fetch(worker.origin + devicePath, { method: 'POST', headers: { Origin: origin }, body: new URLSearchParams(form) });
 }
 
-function deviceAction(html, action, device) {
-  const form = [...html.matchAll(/<form method="post">([\s\S]*?)<\/form>/g)].map((match) => match[1])
-    .find((contents) => contents.includes(`value="${device}"`) && contents.includes(`value="${action}"`));
-  assert.ok(form, `Missing ${action} form`);
-  return Object.fromEntries([...form.matchAll(/name="([^" ]+)" value="([^" ]+)"/g)].map((match) => match.slice(1)));
-}
-
 test('owner explicitly removes the original phone before or after a replacement joins', { timeout: 120_000 }, async (t) => {
   for (const joinFirst of [true, false]) {
     await t.test(joinFirst ? 'sync its queued note first' : 'remove it before completing the replacement join', async (t) => {
@@ -254,6 +248,9 @@ test('removing an enrolled installation preserves its journal history and preven
   const { approval } = await reply(await pending.confirm(proof));
   const credential = randomKey();
   await reply(await pending.redeem(approval, credential));
+  const renewal = await start(worker, pending.installationId);
+  const renewalProof = await signIn(worker, renewal);
+  await reply(await renewal.review(renewalProof));
   const phone = (path, body) => api(worker, prefix + path, credential, body);
   const another = await enroll(worker);
   const note = fixtureNote('fixture-existing-write', 'Rode home.');
@@ -272,9 +269,49 @@ test('removing an enrolled installation preserves its journal history and preven
   assert.deepEqual(await reply(await phone('/live-batches', committed), 401), { error: 'device_removed' });
   assert.deepEqual(await reply(await api(worker, prefix + '/start', randomKey(), { installationId: pending.installationId }), 404),
     { error: 'journal_unavailable' });
+  assert.equal((await fetch(renewal.signInUrl)).status, 409);
+  assert.equal((await browserSubmit(worker, renewal.signInUrl, worker.ownerCode)).status, 409);
+  assert.deepEqual(await reply(await renewal.review(renewalProof), 409), { error: 'request_unavailable' });
+  assert.deepEqual(await reply(await renewal.confirm(renewalProof), 409), { error: 'request_unavailable' });
   await reply(await pending.redeem(approval, randomKey()), 409);
   assert.deepEqual(JSON.parse((await reply(await another('/snapshot'))).payload), snapshot);
   assert.deepEqual(await reply(await old('/snapshot')), { notes: snapshot.notes, cursor: snapshot.cursor, retired: snapshot.retired });
+});
+
+test('removal withholds a delayed snapshot and fences private stage cleanup at commit', { timeout: 90_000 }, async (t) => {
+  const worker = await startStagingWorker(t, { activation: true, entrypoint: 'test/fixtures/staging-activation-race.ts' });
+  const sibling = randomUUID();
+  const siblingPath = `/v1/staging-fixture/${sibling}`;
+  const note = fixtureNote('fixture-sibling', 'Packed a rain jacket.');
+  await reply(await api(worker, siblingPath + '/batches', worker.stageKey, batch(1, note.id, note)));
+  const { session } = await activate(worker);
+  worker.wrangle('d1', 'execute', 'STAGE', '--command',
+    'CREATE TABLE test_activation_delay (mode TEXT PRIMARY KEY, released INTEGER NOT NULL)');
+  const headers = (mode) => ({ Authorization: `Bearer ${worker.stageKey}`, 'X-Test-Delay': mode });
+  const pending = [fetch(worker.origin + siblingPath + '/cancel', { method: 'POST', headers: headers('cancel') }),
+    fetch(worker.origin + `/v1/staging-fixture/${session}/snapshot`, { headers: headers('fragments') })];
+  try {
+    await Promise.all(['cancel', 'fragments'].map(async (mode) => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if ((await fetch(worker.origin + `/test/stage-delay/${mode}`)).ok) return;
+        await delay(100);
+      }
+      assert.fail(`Missing the ${mode} boundary`);
+    }));
+    const listed = await deviceForm(worker, { action: 'list', code: worker.ownerCode });
+    const device = `original:${session}`;
+    const review = await deviceForm(worker, deviceAction(await listed.text(), 'review', device));
+    assert.equal((await deviceForm(worker, deviceAction(await review.text(), 'remove', device))).status, 200);
+  } finally {
+    worker.wrangle('d1', 'execute', 'STAGE', '--command', 'UPDATE test_activation_delay SET released = 1');
+  }
+  for (const response of await Promise.all(pending)) {
+    assert.deepEqual(await reply(response, 401), { error: 'device_removed' });
+  }
+  const sql = (command) => JSON.parse(worker.wrangle('d1', 'execute', 'STAGE', '--json', '--command', command))
+    .flatMap((step) => step.results);
+  assert.deepEqual(sql(`SELECT batch_number FROM staged_text_batches WHERE session_id = '${sibling}'`), [{ batch_number: 1 }]);
+  assert.deepEqual(sql(`SELECT state FROM migration_fixture_finishes WHERE session_id = '${sibling}'`), []);
 });
 
 test('enrolled writes preserve replay, protect competing revisions and leave the old phone connected', { timeout: 60000 }, async (t) => {

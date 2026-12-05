@@ -342,6 +342,50 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
         withStagingJournal { journal ->
             val stage = checkNotNull(journal.history.migrationStage)
             when (phase) {
+                "device-removal-stage" -> {
+                    createPreview()
+                    click("Start private upload")
+                    node("Connect private staging fixture")
+                    setText(node("fixture origin field") { it.isEditable && !it.isPassword }, args.getString("fixture_origin")!!)
+                    setText(node("staging key field") { it.isEditable && it.isPassword }, args.getString("fixture_key")!!)
+                    click("Upload verified text")
+                    node("verified private stage") { it.text?.startsWith("Verified private stage · checkpoint ") == true }
+                    confirmActivation()
+                    node("Sync active")
+                }
+                "device-removal-queue-offline" -> {
+                    assertOffline()
+                    saveNewNote(checkNotNull(args.getString("old_queued_note")))
+                    node("Sync active · saves pending")
+                    check(stage.status()?.pending == true)
+                }
+                "device-removal-drain" -> {
+                    noteCard(checkNotNull(args.getString("old_queued_note")))
+                    node("Sync active")
+                    check(stage.status()?.pending == false)
+                }
+                "device-removal-old-learns" -> {
+                    noteCard(MigrationFixture.FORMATTED_TEXT)
+                    noteCard(checkNotNull(args.getString("old_queued_note")))
+                    if (args.getString("queued_before_removal") == "synced") {
+                        saveNewNote(checkNotNull(args.getString("old_rejected_note")))
+                    }
+                    node("Cloud access was removed. Notes stay on this device.")
+                    check(stage.status()?.stopping == MigrationStageStop.DEVICE_REMOVED)
+                    check(stage.status()?.pending == true)
+                }
+                "device-removal-old-reopen-offline" -> {
+                    assertOffline()
+                    node("Cloud access was removed. Notes stay on this device.")
+                    noteCard(MigrationFixture.FORMATTED_TEXT)
+                    noteCard(checkNotNull(args.getString("old_queued_note")))
+                    if (args.getString("queued_before_removal") == "synced") {
+                        noteCard(checkNotNull(args.getString("old_rejected_note")))
+                    }
+                    val batches = stage.status()?.batches
+                    saveNewNote(checkNotNull(args.getString("old_local_note")))
+                    check(stage.status()?.batches == batches)
+                }
                 "stage-interrupt-before-commit" -> {
                     createPreview()
                     val ids = preview(journal).notes.map { it.log.id }
@@ -603,6 +647,14 @@ internal class MigrationPreviewProbe(private val instrumentation: Instrumentatio
         editorText(updated)
         click("Back")
         noteCard(updated)
+    }
+
+    private fun saveNewNote(text: String) {
+        click("Add text note")
+        setText(editorText(""), text)
+        editorText(text)
+        click("Back")
+        noteCard(text)
     }
 
     private fun assertDriveGenerations(journal: MigrationFixtureJournal) {

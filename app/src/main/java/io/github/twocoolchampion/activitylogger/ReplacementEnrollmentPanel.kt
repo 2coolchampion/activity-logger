@@ -68,6 +68,8 @@ internal fun ReplacementEnrollmentPanel(model: ReplacementEnrollmentModel, close
             if (review.oldPhoneEnrolled) {
                 Text("Old phone: Enrolled")
                 Text("Your old phone may have notes saved only on that device.")
+            } else {
+                Text("Old phone: Removed")
             }
         } else if (current == null && !model.busy) {
             OutlinedTextField(
@@ -114,6 +116,7 @@ internal fun ReplacementJournalBanner(model: ReplacementEnrollmentModel) {
     val enrolled = checkNotNull(model.enrolled)
     Column(Modifier.padding(vertical = 8.dp)) {
         Text(enrolled.journalName, style = MaterialTheme.typography.titleLarge)
+        Text("Phone ID ${enrolled.installationId}", style = MaterialTheme.typography.bodySmall)
         if (model.cloudAccessRemoved) Text("Cloud access was removed. Notes stay on this device.")
         else if (model.savedOnDevice) Text("Saved on this device. Waiting to sync.")
         ManageSyncedPhonesButton(enrolled.connection.origin) { browserMissing = it }

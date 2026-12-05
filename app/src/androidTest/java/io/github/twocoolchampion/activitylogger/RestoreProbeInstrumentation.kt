@@ -42,7 +42,8 @@ class RestoreProbeInstrumentation : Instrumentation() {
         val migrationPhase = probeArguments.getString("migration_phase")
         if (migrationPhase != null) {
             runProbe(1, migrationPhase, total = 1) {
-                MigrationPreviewProbe(this, requireOffline = migrationPhase == "stage-reopen-offline")
+                MigrationPreviewProbe(this, requireOffline = migrationPhase in setOf("stage-reopen-offline",
+                    "device-removal-queue-offline", "device-removal-old-reopen-offline"))
                     .runStaging(migrationPhase, probeArguments)
             }
             finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })

@@ -92,7 +92,17 @@ code, select the original or another enrolled phone, and confirm the removal.
 You can open the same page directly when a phone is lost. After removal, that
 phone's credential cannot read or write the journal. Removal leaves its saved
 notes on the phone and keeps accepted operations, including their history, in D1.
-The replacement enrollment tests exercise both owner-confirmed removal orders.
+The original phone's credential uses its own staged journal snapshot and feed.
+The separate fixture observer keys remain available to verify the accepted result.
+
+Run `node --test test/android-device-removal-probe.mjs` with `ANDROID_SERIAL`
+on the disposable emulator and `FIXTURE_UNSUPPORTED_APK` pointing to the older
+debug APK built with `-PfixtureSyncUpgradeFrom`. The probe opens both Android
+journal fixtures in their separate stores, follows the real owner browser forms,
+and checks removal before and after the replacement joins. It updates the original
+phone in place, verifies local and offline saves, and checks cloud access with both
+phone credentials. The Worker enrollment tests also verify removal during a
+pending renewal, snapshot, and staging cleanup.
 
 ## Maintain the deployed Worker
 

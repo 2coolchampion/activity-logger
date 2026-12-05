@@ -25,7 +25,7 @@ export async function manageSyncedDevices(request: Request, url: URL, db: D1Data
     if (!devices.length) return page('<p>There are no enrolled phones to remove.</p>');
     const sections = await Promise.all(devices.map(async (device) => `<section>
 <form method="post">${await actionFields(code, device, 'review', deadline)}
-<h2>${label(device)}</h2><button name="action" value="review">Review removal</button></form></section>`));
+<h2>${label(device)}</h2>${phoneIdentity(device)}<button name="action" value="review">Review removal</button></form></section>`));
     return page(sections.join(''));
   }
 
@@ -38,7 +38,7 @@ export async function manageSyncedDevices(request: Request, url: URL, db: D1Data
   if (!matchesOwnerCode(form.get('proof') ?? '', await proof(code, device, action, deadline))) return unavailableReview();
   if (action === 'review') {
     if (!(await listDevices(db)).some(({ kind, id }) => kind === device.kind && id === device.id)) return unavailableDevice();
-    return page(`<h2>Remove ${label(device)}?</h2>
+    return page(`<h2>Remove ${label(device)}?</h2>${phoneIdentity(device)}
 <p>This phone will lose access to cloud reads and writes. Notes saved on this phone stay on it.</p>
 <form method="post">${await actionFields(code, device, 'remove', deadline)}
 <button name="action" value="remove">Confirm removal</button></form>
@@ -69,6 +69,10 @@ async function listDevices(db: D1Database) {
 
 function label(device: Device) {
   return device.kind === 'original' ? 'Original phone' : `Enrolled phone ${device.id.slice(0, 8)}`;
+}
+
+function phoneIdentity(device: Device) {
+  return device.kind === 'original' ? '' : `<p>Phone ID <code>${device.id}</code></p>`;
 }
 
 function proof(code: string, device: Device, action: 'review' | 'remove', deadline: number) {

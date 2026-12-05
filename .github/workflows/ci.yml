@@ -104,4 +104,5 @@ jobs:
           node --test test/android-fixture-probe.mjs
           node --test test/android-staging-probe.mjs
           node --test test/android-drive-recovery-probe.mjs
+          node --test test/android-device-removal-probe.mjs
           node --test test/android-enrollment-probe.mjs

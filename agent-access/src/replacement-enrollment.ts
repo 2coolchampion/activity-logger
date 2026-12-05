@@ -76,7 +76,8 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
   const { installationId } = body.data;
   const db = env.STAGE;
   const requestFilter = `journal = ?1 AND id = ?2 AND installation_id = ?3 AND attempt_hash = ?4
-    AND expires_at_ms > ${databaseNow}`;
+    AND expires_at_ms > ${databaseNow} AND NOT EXISTS (SELECT 1 FROM replacement_installations
+      WHERE journal = ?1 AND installation_id = ?3 AND removed_at_ms IS NOT NULL)`;
   const args = [journal, id, installationId, attemptHash] as const;
   if (operation === 'cancel') {
     const result = await db.prepare(`DELETE FROM replacement_requests WHERE ${requestFilter}
@@ -130,7 +131,9 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
 async function browserSignIn(request: Request, url: URL, db: D1Database, id: string, ownerCode: string) {
   const page = (contents: string, status = 200) => ownerPage('Sign in to Activity Logger', contents, status);
   if (!uuid.safeParse(id).success) return page('<p>Start again in Activity Logger.</p>', 404);
-  const filter = `journal = ?1 AND id = ?2 AND expires_at_ms > ${databaseNow} AND approval_hash IS NULL AND ${activeJournal}`;
+  const filter = `journal = ?1 AND id = ?2 AND expires_at_ms > ${databaseNow} AND approval_hash IS NULL AND ${activeJournal}
+    AND NOT EXISTS (SELECT 1 FROM replacement_installations i
+      WHERE i.journal = ?1 AND i.installation_id = replacement_requests.installation_id AND i.removed_at_ms IS NOT NULL)`;
   if (request.method === 'GET') {
     const pending = await db.prepare(`SELECT 1 FROM replacement_requests WHERE ${filter}`).bind(journal, id).first();
     if (!pending) return page('<p>This request has expired. Start again in Activity Logger.</p>', 409);

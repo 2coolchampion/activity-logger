@@ -39,7 +39,7 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
         probe.addMonitor(browser)
         var activity: ReplacementEnrollmentActivity? = null
         try {
-            assertOlderCopy()
+            if (!phase.startsWith("device-removal-")) assertOlderCopy()
             click("Open journal menu")
             click("Join synced journal (fixture)")
             activity = probe.waitForMonitorWithTimeout(enrollment, 30_000) as? ReplacementEnrollmentActivity
@@ -47,6 +47,34 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
             val model = activity.replacementFixture
             val history = model.history
             when (phase) {
+                "device-removal-before-join" -> {
+                    node("Join a synced journal")
+                    setText(node("fixture origin field") { it.isEditable }, arg("fixture_origin"))
+                    click("Manage synced phones")
+                }
+                "device-removal-join", "device-removal-join-after-loss" -> {
+                    val originalPresent = phase == "device-removal-join"
+                    openEnrollmentReview()
+                    if (originalPresent) node("Old phone: Enrolled") else node("Old phone: Removed")
+                    click("Join this journal")
+                    node("Manage synced phones")
+                    check(model.enrolled != null)
+                }
+                "device-removal-after-join" -> {
+                    noteCard(arg("old_queued_note"))
+                    click("Manage synced phones")
+                }
+                "device-removal-replacement-write" -> {
+                    node("Manage synced phones")
+                    click("Add text note")
+                    val text = arg("replacement_note")
+                    setText(node("normal note editor", ::isNoteEditor), text)
+                    node("replacement text in the editor") { isNoteEditor(it) && it.text?.toString() == text }
+                    click("Back")
+                    noteCard(text)
+                    val cache = checkNotNull(history.replacementCache)
+                    await("replacement save acknowledgement") { !cache.pending() }
+                }
                 "replacement-enrollment-cancel" -> {
                     signIn()
                     click("Cancel")
@@ -92,13 +120,17 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
     }
 
     private fun signIn() {
+        openEnrollmentReview()
+        node("Old phone: Enrolled")
+        node("Your old phone may have notes saved only on that device.")
+    }
+
+    private fun openEnrollmentReview() {
         node("Join a synced journal")
         setText(node("fixture origin field") { it.isEditable }, arg("fixture_origin"))
         click("Continue in browser")
         node("Review synced journal")
         node("latest cloud change") { it.text?.startsWith("Latest accepted cloud change: ") == true }
-        node("Old phone: Enrolled")
-        node("Your old phone may have notes saved only on that device.")
     }
 
     private fun assertOlderCopy() {
