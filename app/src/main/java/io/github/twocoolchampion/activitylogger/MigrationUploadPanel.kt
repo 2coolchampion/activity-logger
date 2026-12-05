@@ -27,7 +27,6 @@ internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
     var connect by remember { mutableStateOf(false) }
     var confirmation by remember { mutableStateOf<MigrationStageCheckpoint?>(null) }
     var stopConfirmation by remember { mutableStateOf<MigrationStageStop?>(null) }
-    var showRecovery by remember { mutableStateOf(false) }
     val status = journal.uploadStatus
     val activation = status?.activation
     val pending = status?.pending == true
@@ -137,31 +136,7 @@ internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
         )
     }
     if (status?.hasRecoveredEdits == true) {
-        TextButton(onClick = { showRecovery = true }) { Text("Recover unsynced text") }
-    }
-    if (showRecovery) {
-        val context = LocalContext.current
-        var edits by remember { mutableStateOf(emptyList<String>()) }
-        LaunchedEffect(journal) { edits = journal.recoveredEdits() }
-        AlertDialog(
-            onDismissRequest = { showRecovery = false },
-            title = { Text("Recover unsynced text") },
-            text = {
-                Column {
-                    Text("These saves are available here after the cloud accepted a different version or deleted the note.")
-                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
-                        items(edits) { text ->
-                            Text(text)
-                            TextButton(onClick = {
-                                context.getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(ClipData.newPlainText("Unsynced edit", text))
-                            }) { Text("Copy unsynced text") }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showRecovery = false }) { Text("Close") } },
-        )
+        MigrationRecoveryButton(journal::recoveredEdits)
     }
     if (connect) {
         var origin by remember { mutableStateOf("") }
@@ -186,4 +161,34 @@ internal fun MigrationUploadPanel(journal: MigrationFixtureJournal) {
             dismissButton = { TextButton(onClick = { connect = false }) { Text("Cancel") } },
         )
     }
+}
+
+@Composable
+internal fun MigrationRecoveryButton(readEdits: suspend () -> List<String>) {
+    var showRecovery by remember { mutableStateOf(false) }
+    TextButton(onClick = { showRecovery = true }) { Text("Recover unsynced text") }
+    if (!showRecovery) return
+
+    val context = LocalContext.current
+    var edits by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(Unit) { edits = readEdits() }
+    AlertDialog(
+        onDismissRequest = { showRecovery = false },
+        title = { Text("Recover unsynced text") },
+        text = {
+            Column {
+                Text("These saves are available here after the cloud accepted a different version or deleted the note.")
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    items(edits) { text ->
+                        Text(text)
+                        TextButton(onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("Unsynced edit", text))
+                        }) { Text("Copy unsynced text") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showRecovery = false }) { Text("Close") } },
+    )
 }

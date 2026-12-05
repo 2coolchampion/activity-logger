@@ -1,8 +1,14 @@
+## 2026-12-05 · Database v3 · Release sync and return to local use · Drive backups v1 and v2
+
+In the normal-journal rehearsal the existing SQLite outbox keeps the exact pending live fragment until the Worker acknowledges it. Rejected saves retain their text for recovery. A cancellation or return-to-local request survives restart. Android reconciles the recorded receipt, verifies its local journal, and switches off cloud writes in the same SQLite transaction. Batch and event numbers count progress, and cloud revisions count accepted writes for a note. The accepted cursor is opaque. Saved notes, recordings, and Drive backups continue to use their existing storage and timestamp units.
+
+Release Worker migration 0010 retains the journal, session, and hashed owner and installation credential for a cancelled stage receipt. The unsealed stage fragments and active installation record are removed so the owner can start a fresh setup. Return to local use preserves existing cloud history and fences access at the last committed batch and accepted feed cursor.
+
 ## 2026-12-05 · Database v3 · Verified release activation rehearsal · Drive backups v1 and v2
 
 The normal-journal rehearsal uses the existing SQLite activation row for explicit owner consent to a verified private stage. The row records the batch and event positions and manifest, then stores the Worker’s opaque activation cursor after an accepted reply or status reconciliation. Later saves remain in the SQLite outbox awaiting sync. Batch and event positions count progress and have no timestamp meaning. Regular journal storage and Drive v1 and v2 backup and restore behavior are unchanged.
 
-The release rehearsal records the exact accepted snapshot, retired note identities and matching cursor in the existing journal tables. Worker NOTES migration 0002 adds the durable selected-copy cutover after the owner confirms the stage. Stored copies remain available for owner cleanup.
+The release rehearsal records the exact accepted snapshot, retired note identities and matching cursor in the existing journal tables. Worker NOTES migration 0002 gives existing journals a `suspended` value of 0 for open selected-copy publication and reads. Confirmed activation sets it to 1, and it remains 1 after returning to local use. Stored copies remain available for owner cleanup.
 
 ## 2026-12-05 · Database v3 · Private first-phone staging rehearsal · Drive backups v1 and v2
 

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const snapshotPath = '/v1/replacement/snapshot';
 
 export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
-  startPath = '/v1/replacement/start', batchPath, activationPath, allowRequest = () => true,
+  startPath = '/v1/replacement/start', batchPath, activationPath, stopPath, allowRequest = () => true,
 } = {}) {
   const certPath = join(worker.dir, 'enrollment-relay.pem');
   const keyPath = join(worker.dir, 'enrollment-relay.key');
@@ -20,6 +20,7 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
   let origin;
   let interruptBatch;
   let dropActivationReply = false;
+  let dropStopReply = false;
   let installationAuthorization;
   const relay = createServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
     try {
@@ -75,6 +76,14 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
           return;
         }
       }
+      if (response.ok && incoming.method === 'POST' && stopPath?.test(url.pathname)) {
+        attempt.stop = JSON.parse(result);
+        if (dropStopReply) {
+          attempt.interrupted = 'after-commit';
+          outgoing.socket.destroy();
+          return;
+        }
+      }
       if (response.ok && snapshotReply && url.pathname === snapshotPath) {
         result = JSON.stringify(await snapshotReply(JSON.parse(result)));
       }
@@ -102,6 +111,7 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
     origin, cert, requests,
     interruptBatches(when) { interruptBatch = when; },
     dropActivationReply(drop) { dropActivationReply = drop; },
+    dropStopReply(drop) { dropStopReply = drop; },
     browserRequest: (url, options) => trustedRequest(cert, url, options),
     requestAsInstallation(path) {
       assert.ok(installationAuthorization, 'The fixture must observe an authorized Android batch first');
