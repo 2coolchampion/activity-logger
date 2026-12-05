@@ -164,7 +164,8 @@ class MigrationStageStoreTest {
         val later = note.copy(log = note.log.copy(id = "local-later"))
         val queued = note.copy(log = note.log.copy(id = "local-outstanding"))
         val activationCursor = "41f4b51d-0fa5-41a5-99d7-d2016a6901b7"
-        val receipt = MigrationRollbackReceipt(4, "741a858e-92c9-4f68-b6f9-702d820b20a7")
+        val conflicted = note.copy(log = note.log.copy(text = "Old phone text kept for recovery"))
+        val receipt = MigrationRollbackReceipt(5, "741a858e-92c9-4f68-b6f9-702d820b20a7")
         val pending = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
             stage.initialize(db)
@@ -178,6 +179,8 @@ class MigrationStageStoreTest {
             stage.acknowledge(checkNotNull(stage.nextBatch()))
             db.stageTransaction { stage.record(db, note.log.id, note) }
             stage.acknowledge(checkNotNull(stage.nextBatch()), deletedRevision = 2)
+            db.stageTransaction { stage.record(db, note.log.id, conflicted) }
+            stage.acknowledge(checkNotNull(stage.nextBatch()), conflictRevision = 3)
             db.stageTransaction { stage.record(db, later.log.id, later) }
             checkNotNull(stage.nextBatch()).also { stage.requestStop(MigrationStageStop.ROLLBACK_PENDING) }
         }
@@ -189,17 +192,17 @@ class MigrationStageStoreTest {
             stage.acknowledge(pending)
             db.stageTransaction { stage.record(db, queued.log.id, queued) }
             assertThrows(IllegalStateException::class.java) {
-                db.stageTransaction { stage.completeRollback(db, receipt, listOf(note, later)) }
+                db.stageTransaction { stage.completeRollback(db, receipt, listOf(conflicted, later)) }
             }
             assertEquals(MigrationStageStop.ROLLBACK_PENDING, stage.status()?.stopping)
-            db.stageTransaction { stage.completeRollback(db, receipt, listOf(note, later, queued)) }
+            db.stageTransaction { stage.completeRollback(db, receipt, listOf(conflicted, later, queued)) }
         }
         SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
             assertEquals(MigrationStageStop.ROLLED_BACK, stage.status()?.stopping)
             assertTrue(checkNotNull(stage.status()).pending)
             assertFalse(stage.active(db))
-            assertEquals(listOf(note.log.text), stage.recoveredEdits())
+            assertEquals(listOf(conflicted.log.text, note.log.text), stage.recoveredEdits())
         }
     }
 }

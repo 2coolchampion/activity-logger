@@ -84,15 +84,15 @@ export default {
   },
 } satisfies ExportedHandler<FixtureEnv>;
 
-async function migrationJournalActive(db: D1Database) {
+export async function migrationJournalActive(db: D1Database) {
   const state = await db.prepare('SELECT active FROM synced_fixture_journals WHERE journal = ?')
     .bind(journal).first<{ active: number }>();
   return state?.active === 1;
 }
 
 async function readJournal(path: string, url: URL, db: D1Database, migration: boolean) {
-  if (path === '/changes') return changes(url, db, migration);
-  if (path === '/snapshot') return snapshot(db, migration);
+  if (path === '/changes') return acceptedChangesPage(url, db, migration);
+  if (path === '/snapshot') return json(await readAcceptedSnapshot(db, migration));
   if (path.startsWith('/notes/')) {
     const id = path.slice(7);
     if (migration ? migrationNoteId.test(id) : uuid.safeParse(id).success) {
@@ -173,7 +173,7 @@ async function write(request: Request, db: D1Database, client: string, queryFixt
   return json({ kind: 'conflict', note: note(row), incomingText: row.incoming_text });
 }
 
-async function changes(url: URL, db: D1Database, migration: boolean) {
+export async function acceptedChangesPage(url: URL, db: D1Database, migration: boolean) {
   const after = url.searchParams.get('after');
   const limit = Number(url.searchParams.get('limit') ?? 25);
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) return error('invalid_limit', 400);
@@ -210,7 +210,7 @@ async function changes(url: URL, db: D1Database, migration: boolean) {
   });
 }
 
-async function snapshot(db: D1Database, migration: boolean) {
+export async function readAcceptedSnapshot(db: D1Database, migration: boolean) {
   // D1 batches are transactions. Notes, retired identities and the checkpoint
   // describe the same journal state even if other clients write concurrently.
   const [active, retired, checkpoint] = await db.batch<FeedRow>([
@@ -226,11 +226,11 @@ async function snapshot(db: D1Database, migration: boolean) {
     db.prepare(`SELECT coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?1 ORDER BY sequence DESC LIMIT 1),
       (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journal),
   ]);
-  return json({
+  return {
     notes: await acceptedChanges(db, active.results),
     retired: retired.results.map((row) => tombstone(row.note_id, row.revision)),
     cursor: checkpoint.results[0].cursor,
-  });
+  };
 }
 
 async function compact(db: D1Database) {

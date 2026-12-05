@@ -55,6 +55,7 @@ internal class VoiceHistory(
     private val waveforms: VoiceWaveforms? = null,
     enableMigrationStage: Boolean = false,
     enableEnrolledFixture: Boolean = false,
+    enableReplacement: Boolean = false,
 ) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
@@ -63,6 +64,10 @@ internal class VoiceHistory(
     private val database = VoiceDatabase(context)
     private val enrolledFixture = EnrolledFixtureStore().takeIf { enableEnrolledFixture }
     val migrationStage = if (enableMigrationStage || enableEnrolledFixture) MigrationStageStore {
+        open()
+        database.writableDatabase
+    } else null
+    val replacementCache = if (enableReplacement) ReplacementCache {
         open()
         database.writableDatabase
     } else null
@@ -82,6 +87,7 @@ internal class VoiceHistory(
         if (!opened) {
             migrationStage?.initialize(database.writableDatabase)
             enrolledFixture?.initialize(database.writableDatabase)
+            replacementCache?.initialize(database.writableDatabase)
             recoverRestore(database.writableDatabase)
             cleanDiscarded(database.writableDatabase)
             database.writableDatabase.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
@@ -175,7 +181,9 @@ internal class VoiceHistory(
                 val savedNote = stage != null && queryNote("WHERE id = ?", arrayOf(id))?.draft == false
                 val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
                 val note = db.update("text_logs", values, selection, bindings)
-                if (note > 0 && savedNote) stage?.record(db, id, migrationNote(id))
+                if (note > 0 && savedNote) {
+                    stage?.record(db, id, migrationNote(id))
+                }
                 if (voice + note > 0) affected.add(id)
             }
             db.setTransactionSuccessful()
@@ -210,7 +218,8 @@ internal class VoiceHistory(
                 db.update(
                     "voice_logs", state, "id = ? AND trashed_at IS NOT NULL AND state IN ('saved', 'interrupted')", args,
                 )
-                db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
+                val deleted = db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
+                if (deleted > 0) replacementCache?.record(db, id, null)
             }
             db.setTransactionSuccessful()
         } finally {
@@ -395,7 +404,14 @@ internal class VoiceHistory(
                 val delta = TextDelta.between(prior?.text.orEmpty(), editor.text, editor.editOffset, editor.editRemovedCount)
                 appendChange(db, editor.id, atMillis, burstGapMillis, delta)
             }
-            if (!draft) localOutbox(db)?.record(db, editor.id, migrationNote(editor.id))
+            if (!draft) {
+                val stage = localOutbox(db)
+                if (stage != null || replacementCache != null) {
+                    val note = migrationNote(editor.id)
+                    stage?.record(db, editor.id, note)
+                    replacementCache?.record(db, editor.id, note)
+                }
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -430,18 +446,7 @@ internal class VoiceHistory(
             restoreEligibility(db).requireEmpty()
             enrollment.install(db, checkpoint)
             for (entry in checkpoint.entries) {
-                val (note, history) = entry.note ?: continue
-                db.insertOrThrow("text_logs", null, ContentValues().apply {
-                    put("id", note.id)
-                    put("started_at", note.startedAtMillis)
-                    put("zone_id", note.zoneId)
-                    put("text", note.text)
-                    put("updated_at", note.updatedAtMillis)
-                    put("draft", false)
-                    put("format_json", note.formatJson)
-                    put("legacy_updated_at", note.legacyUpdatedAt)
-                })
-                history.forEach { insertChange(db, note.id, it) }
+                entry.note?.let { insertAcceptedText(db, it) }
             }
         }
         refresh()
@@ -475,6 +480,55 @@ internal class VoiceHistory(
             put("inserted", change.inserted)
             put("gap_ms", change.gapMillis)
         })
+    }
+
+    @Synchronized
+    fun joinReplacement(enrollment: ReplacementEnrollment, snapshot: ReplacementSnapshot, pages: List<ReplacementPage>) {
+        open()
+        val db = database.writableDatabase
+        db.stageTransaction {
+            check(!hasLocalRows(db)) { "Use a separate journal for the accepted snapshot." }
+            checkNotNull(replacementCache).install(db, enrollment, snapshot, pages) { writeAcceptedText(db, it) }
+        }
+        refresh()
+    }
+
+    @Synchronized
+    fun applyReplacementPage(after: String, page: ReplacementPage, editorBusy: () -> Boolean): Boolean {
+        if (editorBusy()) return false
+        open()
+        val db = database.writableDatabase
+        val applied = db.stageTransaction {
+            checkNotNull(replacementCache).apply(db, after, page) { writeAcceptedText(db, it) }
+        }
+        if (applied && page.notes.isNotEmpty()) refresh()
+        return applied
+    }
+
+    private fun writeAcceptedText(db: SQLiteDatabase, accepted: AcceptedText) {
+        val local = queryNote("WHERE id = ?", arrayOf(accepted.id))
+        val trashedAt = local?.trashedAtMillis
+        if (accepted.note == null && local?.trashedAtMillis != null && !local.draft) {
+            checkNotNull(replacementCache).preserve(db, MigrationNote(local, readNoteChanges(local.id) { it.toList() }))
+        }
+        db.delete("text_logs", "id = ?", arrayOf(accepted.id))
+        accepted.note?.let { insertAcceptedText(db, it, trashedAt) }
+    }
+
+    private fun insertAcceptedText(db: SQLiteDatabase, note: MigrationNote, trashedAt: Long? = null) {
+        val log = note.log
+        db.insertOrThrow("text_logs", null, ContentValues().apply {
+            put("id", log.id)
+            put("started_at", log.startedAtMillis)
+            put("zone_id", log.zoneId)
+            put("text", log.text)
+            put("updated_at", log.updatedAtMillis)
+            put("trashed_at", trashedAt)
+            put("draft", false)
+            put("format_json", log.formatJson)
+            put("legacy_updated_at", log.legacyUpdatedAt)
+        })
+        note.changes.forEach { insertChange(db, log.id, it) }
     }
 
     @Synchronized

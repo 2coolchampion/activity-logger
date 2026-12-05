@@ -23,6 +23,14 @@ class RestoreProbeInstrumentation : Instrumentation() {
     }
 
     override fun onStart() {
+        val enrollmentPhase = probeArguments.getString("enrollment_phase")
+        if (enrollmentPhase != null) {
+            runProbe(1, enrollmentPhase, total = 1) {
+                ReplacementEnrollmentProbe(this, probeArguments).run(enrollmentPhase)
+            }
+            finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })
+            return
+        }
         val recoveryPhase = probeArguments.getString("drive_recovery_phase")
         if (recoveryPhase != null) {
             runProbe(1, recoveryPhase, total = 1) {
