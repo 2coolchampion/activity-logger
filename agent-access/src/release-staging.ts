@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { encoder, matchesOwnerCode, ownerCodePattern as keyPattern, ownerId } from './owner-auth';
 import { ownerPage, readOwnerForm } from './owner-forms';
-import { digest, maxBodyBytes, parseBatch, parseJson, protocol, readStage } from './staging-protocol';
+import { checkpointSchema, digest, maxBodyBytes, parseBatch, parseJson, protocol, readStage } from './staging-protocol';
+import { acceptedChangesPage, readAcceptedSnapshot } from './fixture-sync';
+import { closeLegacyCopies } from './legacy-copy-cutover';
+import { activationState, promoteActivation, sameCheckpoint, sealActivation, selectActivation, type Activation } from './migration-activation';
 
 export const releaseStagingPath = '/v1/journal-staging';
 const callback = 'io.github.twocoolchampion.activitylogger.staging://callback';
@@ -14,7 +17,14 @@ const inactive = `EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = 
   AND NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?1)`;
 const unused = `${inactive} AND NOT EXISTS (SELECT 1 FROM release_stage_installations WHERE journal = ?1)`;
 
-export async function releaseStage(request: Request, db: D1Database, journal: string, ownerCode: string) {
+const authorized = `EXISTS (SELECT 1 FROM release_stage_installations
+  WHERE journal = ?1 AND session_id = ?2 AND credential_hash = ?3 AND owner = ?4)`;
+const stageOpen = 'NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)';
+const removed = `EXISTS (SELECT 1 FROM migration_fixture_activation
+  WHERE journal = ?1 AND session_id = ?2 AND original_phone_removed_at_ms IS NOT NULL)`;
+type Bindings = readonly [journal: string, session: string, credentialHash: string, owner: string];
+
+export async function releaseStage(request: Request, db: D1Database, notes: D1Database, journal: string, ownerCode: string) {
   const url = new URL(request.url);
   const path = url.pathname.slice(releaseStagingPath.length);
   const owner = await ownerId(ownerCode);
@@ -47,7 +57,8 @@ export async function releaseStage(request: Request, db: D1Database, journal: st
       const attempt = `journal = ?1 AND id = ?2 AND attempt_hash = ?3 AND installation_id = ?4`;
       const completed = `EXISTS (SELECT 1 FROM release_stage_installations
         WHERE journal = ?1 AND session_id = ?2 AND attempt_hash = ?3 AND installation_id = ?4)`;
-      const emptyStage = `NOT EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?2)`;
+      const emptyStage = `NOT EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?2)
+        AND NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE session_id = ?2)`;
       const identifiers = [journal, id, hash, body.data.installationId] as const;
       // Abandon an approved session if the local review became stale before
       // staging began. This transaction competes with the first private append.
@@ -75,12 +86,24 @@ export async function releaseStage(request: Request, db: D1Database, journal: st
     return result.meta.changes ? reply({ journalId: journal, sessionId: id }) : error('invalid_approval', 409);
   }
 
-  const stage = /^\/sessions\/([a-f0-9-]+)(?:\/(batches|checkpoint))?$/.exec(path);
+  const stage = /^\/sessions\/([a-f0-9-]+)(?:\/(batches|checkpoint|activation|snapshot|changes))?$/.exec(path);
   if (!stage || !uuid.safeParse(stage[1]).success) return error('not_found', 404);
   const [, session, action] = stage;
-  const gate = `EXISTS (SELECT 1 FROM release_stage_installations
-    WHERE journal = ?1 AND session_id = ?2 AND credential_hash = ?3 AND owner = ?4) AND ${inactive}`;
-  const bindings = [journal, session, hash, owner] as const;
+  const bindings: Bindings = [journal, session, hash, owner];
+  if (action === 'activation' || action === 'snapshot' || action === 'changes') {
+    const permission = await db.prepare(`SELECT ${removed} AS removed WHERE ${authorized}`)
+      .bind(...bindings).first<{ removed: number }>();
+    if (!permission) return error('unauthorized', 401);
+    if (permission.removed) return error('device_removed', 401);
+    if ((action === 'snapshot' || action === 'changes') && request.method === 'GET') {
+      return readActiveJournal(db, bindings, url, action);
+    }
+    if (action === 'activation' && request.method === 'GET') return releaseActivationStatus(db, bindings);
+    if (action === 'activation' && request.method === 'POST') return activate(db, notes, request, bindings);
+    return error('not_found', 404);
+  }
+
+  const gate = `${authorized} AND ${inactive} AND ${stageOpen}`;
   const permitted = await db.prepare(`SELECT 1 WHERE ${gate}`).bind(...bindings).first();
   if (!permitted) return error('unauthorized', 401);
   if (!action && request.method === 'GET') return reply({ protocol, journalId: journal, sessionId: session });
@@ -90,9 +113,58 @@ export async function releaseStage(request: Request, db: D1Database, journal: st
     const through = raw !== null && /^\d+$/.test(raw) ? Number(raw) : NaN;
     if (!Number.isSafeInteger(through)) return error('invalid_checkpoint', 400);
     const result = await readStage(db, session, through, true);
+    if (!await db.prepare(`SELECT 1 WHERE ${gate}`).bind(...bindings).first()) return error('unauthorized', 401);
     return result ? reply(result.checkpoint) : error('inconsistent_stage', 409);
   }
   return error('not_found', 404);
+}
+
+async function releaseActivationStatus(db: D1Database, bindings: Bindings) {
+  const [journal, session] = bindings;
+  const [permission, recorded] = await db.batch([
+    db.prepare(`SELECT ${stageOpen} AS stage_open, ${removed} AS removed WHERE ${authorized}`).bind(...bindings),
+    selectActivation(db, journal),
+  ]);
+  const rights = permission.results[0] as { stage_open: number; removed: number } | undefined;
+  if (!rights) return error('unauthorized', 401);
+  if (rights.removed) return error('device_removed', 401);
+  if (!rights.stage_open) return error('stage_closed', 409);
+  return reply(activationState((recorded.results[0] as Activation | undefined) ?? null, session));
+}
+
+async function activate(db: D1Database, notes: D1Database, request: Request, bindings: Bindings) {
+  const [journal, session, credentialHash, owner] = bindings;
+  const checked = checkpointSchema.safeParse(await readJson(request, 512));
+  if (!checked.success) return error('invalid_checkpoint', 400);
+  const expected = checked.data;
+  let intent = await selectActivation(db, journal).first<Activation>();
+  if (!intent) {
+    const stage = await readStage(db, session, expected.through, true);
+    if (!stage || !sameCheckpoint(expected, stage.checkpoint)) return error('checkpoint_changed', 409);
+    await sealActivation(db, journal, session, stage, { credentialHash, owner });
+    intent = await selectActivation(db, journal).first<Activation>();
+    if (!intent) return error('checkpoint_changed', 409);
+  }
+  if (intent.session_id !== session || !sameCheckpoint(expected, intent)) return error('activation_conflict', 409);
+  if (!intent.active) {
+    // The seal survives an interrupted NOTES fence or journal promotion. A retry
+    // resumes the same confirmation, and GET never advances a prepared intent.
+    if (!await closeLegacyCopies(notes)) return error('legacy_fence_unavailable', 503);
+    await promoteActivation(db, journal, session);
+  }
+  return releaseActivationStatus(db, bindings);
+}
+
+async function readActiveJournal(db: D1Database, bindings: Bindings, url: URL, action: 'snapshot' | 'changes') {
+  const [journal] = bindings;
+  const available = db.prepare(`SELECT 1 WHERE ${authorized} AND ${stageOpen} AND EXISTS (
+    SELECT 1 FROM migration_fixture_activation a JOIN synced_fixture_journals j USING (journal)
+    WHERE a.journal = ?1 AND a.session_id = ?2 AND a.active = 1 AND j.active = 1 AND a.original_phone_removed_at_ms IS NULL
+  )`).bind(...bindings);
+  if (!await available.first()) return error('not_found', 404);
+  const response = action === 'snapshot' ? reply(await readAcceptedSnapshot(db, true, journal))
+    : await acceptedChangesPage(url, db, true, journal);
+  return await available.first() ? response : error('not_found', 404);
 }
 
 async function signIn(request: Request, url: URL, db: D1Database, journal: string, id: string, ownerCode: string, owner: string) {
@@ -118,7 +190,7 @@ async function signIn(request: Request, url: URL, db: D1Database, journal: strin
 <p><a href="${callback}?requestId=${id}&amp;approval=${approval}">Return to Activity Logger</a></p>`);
 }
 
-async function writeBatch(db: D1Database, request: Request, gate: string, bindings: readonly [string, string, string, string]) {
+async function writeBatch(db: D1Database, request: Request, gate: string, bindings: Bindings) {
   if (Number(request.headers.get('Content-Length')) > maxBodyBytes) return error('batch_size', 413);
   const body = await request.text();
   if (encoder.encode(body).length > maxBodyBytes) return error('batch_size', 413);
@@ -139,10 +211,10 @@ async function writeBatch(db: D1Database, request: Request, gate: string, bindin
   return stored.request_body === body ? reply({ acknowledged: batch.number }) : error('different_retry', 409);
 }
 
-async function readJson(request: Request) {
-  if (Number(request.headers.get('Content-Length')) > 1024) return null;
+async function readJson(request: Request, limit = 1024) {
+  if (Number(request.headers.get('Content-Length')) > limit) return null;
   const body = await request.text();
-  return body.length <= 1024 ? parseJson(body) : null;
+  return body.length <= limit ? parseJson(body) : null;
 }
 
 function reply(value: unknown, status = 200) {

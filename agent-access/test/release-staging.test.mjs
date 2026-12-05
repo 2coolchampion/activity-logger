@@ -5,14 +5,14 @@ import { createRehearsal } from './release-rehearsal-worker.mjs';
 import { authorize, onlyText, registerClient, submitApproval } from './query-worker.mjs';
 
 const path = '/v1/journal-staging';
-const journal = 'release-rehearsal-staged';
+const journal = 'release-rehearsal-first-phone';
 const rehearsal = { RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: journal };
 const key = () => randomBytes(32).toString('hex');
 const hash = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 const scope = { from: '2026-11-28T00:00:00Z', to: '2026-11-29T00:00:00Z' };
 
-test('release staging requires explicit installation-bound consent and stays out of normal and agent reads',
-  { timeout: 90000 }, async (t) => {
+test('release staging stays private until explicit installation-bound confirmation promotes the exact checkpoint',
+  { timeout: 180000 }, async (t) => {
     const worker = await createRehearsal(t, 'wrangler.release-rehearsal.jsonc');
     const fetchRoute = (route, bearer, body) => fetch(worker.origin + path + route, {
       method: body === undefined ? 'GET' : 'POST', headers: {
@@ -44,6 +44,9 @@ test('release staging requires explicit installation-bound consent and stays out
 
     worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
     worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', 'fixtures/release-rehearsal.sql');
+    const sql = (binding, command) => JSON.parse(worker.wrangle('d1', 'execute', binding, '--json', '--command', command))
+      .flatMap(({ results }) => results);
+    sql('RELEASE_SYNC', `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${journal}', 0)`);
     await worker.start();
     assert.equal((await fetchRoute('/start', key(), { installationId: randomUUID() })).status, 404);
     await worker.start(rehearsal);
@@ -108,11 +111,19 @@ test('release staging requires explicit installation-bound consent and stays out
     assert.equal((await upload({ ...batch, part: payload + ' ' })).status, 409);
     assert.equal((await upload({ number: 2, sequence: 2, noteId: 'retired-local-id', offset: 0, part: null, final: true })).status, 200);
     const checkpoint = session + '/checkpoint?through=2';
-    assert.deepEqual(await (await fetchRoute(checkpoint, attempt.credential)).json(), {
+    const expected = {
       through: 2, sequence: 2, manifest: hash(`staged-text-v1\nnote release-note ${hash(payload)}\ndeleted retired-local-id\n`),
-    });
+    };
+    assert.deepEqual(await (await fetchRoute(checkpoint, attempt.credential)).json(), expected);
     assert.equal((await fetchRoute(checkpoint, key())).status, 401);
-    assert.equal((await fetchRoute(session + '/activation', attempt.credential, {})).status, 404);
+    const activation = (body) => fetchRoute(session + '/activation', attempt.credential, body);
+    const snapshot = () => fetchRoute(session + '/snapshot', attempt.credential);
+    assert.deepEqual(await (await activation()).json(), { state: 'staged' });
+    assert.equal((await snapshot()).status, 404);
+    assert.equal((await fetchRoute(session + '/changes', attempt.credential)).status, 404);
+    assert.equal((await activation({})).status, 400);
+    assert.equal((await fetchRoute(session + '/activation', attempt.secret, expected)).status, 401);
+    assert.equal((await fetchRoute(session + '/snapshot', worker.fixtureKey)).status, 401);
     for (const route of ['/v1/fixture/snapshot', '/v1/staging-fixture', '/v1/replacement/snapshot']) {
       assert.equal((await fetch(worker.origin + route, { headers: { Authorization: `Bearer ${attempt.credential}` } })).status, 404);
     }
@@ -131,10 +142,96 @@ test('release staging requires explicit installation-bound consent and stays out
     assert.equal(denied.isError, true);
     assert.doesNotMatch(JSON.stringify(denied.content), /Private text|count/);
 
+    const selected = {
+      id: 'phone-pre-cutover', body: 'Selected copy remains in owner cleanup.',
+      capture_zone: 'Europe/Zagreb', created_at_ms: timestamp, edited_at_ms: null, legacy_saved_at_ms: null,
+    };
+    const sharing = worker.origin + '/sharing/notes';
+    const ownerHeaders = { Authorization: `Bearer ${worker.ownerCode}` };
+    const publish = () => fetch(sharing, { method: 'PUT', headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ notes: [selected] }) });
+    assert.equal((await publish()).status, 204);
+    assert.equal((await legacy.call('get_shared_note', { note_id: selected.id })).structuredContent.note.text, selected.body);
+
+    const encoded = (data) => "'" + JSON.stringify(data).replaceAll("'", "''") + "'";
+    const first = `WHERE session_id = '${attempt.requestId}' AND batch_number = 1`;
+    for (const tampered of [
+      null, { ...batch, part: JSON.stringify({ ...JSON.parse(payload), text: 'Modified release note' }) },
+      { ...batch, noteId: 'substitute', part: JSON.stringify({ ...JSON.parse(payload), id: 'substitute' }) },
+    ]) {
+      sql('RELEASE_SYNC', tampered ? `UPDATE staged_text_batches SET request_body = ${encoded(tampered)} ${first}`
+        : `DELETE FROM staged_text_batches ${first}`);
+      const rejected = await activation(expected);
+      assert.equal(rejected.status, 409);
+      assert.deepEqual(await rejected.json(), { error: 'checkpoint_changed' });
+      assert.deepEqual(await (await activation()).json(), { state: 'staged' });
+      assert.equal((await snapshot()).status, 404);
+      sql('RELEASE_SYNC', `INSERT INTO staged_text_batches VALUES ('${attempt.requestId}', 1, ${encoded(batch)})
+        ON CONFLICT (session_id, batch_number) DO UPDATE SET request_body = excluded.request_body`);
+    }
+
+    sql('NOTES', 'DELETE FROM synced_fixture_legacy_state WHERE id = 1');
+    const interrupted = await activation(expected);
+    assert.equal(interrupted.status, 503);
+    assert.deepEqual(await interrupted.json(), { error: 'legacy_fence_unavailable' });
+    assert.deepEqual(await (await activation()).json(), { ...expected, state: 'prepared', cursor: null });
+    assert.equal((await snapshot()).status, 404);
+    assert.equal((await upload({ ...batch, number: 3, sequence: 3 })).status, 401);
+    sql('NOTES', 'INSERT INTO synced_fixture_legacy_state (id, suspended) VALUES (1, 0)');
+
+    sql('RELEASE_SYNC', `CREATE TRIGGER test_interrupt_release_promotion BEFORE INSERT ON fixture_feed_floor
+      BEGIN SELECT RAISE(ABORT, 'release promotion interrupted'); END`);
+    assert.equal((await activation(expected)).status, 500);
+    assert.deepEqual(await (await activation()).json(), { ...expected, state: 'prepared', cursor: null });
+    assert.equal((await snapshot()).status, 404);
+    assert.equal((await publish()).status, 403);
+    assert.equal((await legacy.call('list_shared_notes', scope)).isError, true);
+    sql('RELEASE_SYNC', 'DROP TRIGGER test_interrupt_release_promotion');
+
+    const [lost, repeat] = await Promise.all([activation(expected), activation(expected)]);
+    assert.equal(lost.status, 200);
+    await lost.body.cancel();
+    assert.equal(repeat.status, 200);
+    const active = await repeat.json();
+    assert.deepEqual(active, { ...expected, state: 'active', cursor: active.cursor });
+    assert.match(active.cursor, /^[a-f0-9-]{36}$/);
+    await worker.start(rehearsal);
+    assert.deepEqual(await (await activation()).json(), active);
+    assert.equal((await activation({ ...expected, manifest: hash('other checkpoint') })).status, 409);
+    assert.deepEqual(await (await snapshot()).json(), {
+      notes: [{ noteId: 'release-note', revision: 1, text, migration: JSON.parse(payload) }],
+      retired: [{ noteId: 'retired-local-id', revision: 1, deleted: true }],
+      cursor: active.cursor,
+    });
+    const changes = await fetchRoute(`${session}/changes?after=${active.cursor}`, attempt.credential);
+    assert.equal(changes.status, 200);
+    assert.deepEqual(await changes.json(), { changes: [], cursor: active.cursor, more: false });
+    const filtered = onlyText(await agent.call('request_synced_notes', { ...scope, time_zone: 'UTC' }));
+    const review = await submitApproval(filtered.approval_url, { decision: 'review', code: worker.ownerCode });
+    assert.equal(review.status, 200);
+    const proof = (await review.text()).match(/name="proof" value="([a-f0-9]+)"/)?.[1];
+    assert.ok(proof);
+    assert.equal((await submitApproval(filtered.approval_url, { decision: 'approve', proof })).status, 200);
+    const listing = onlyText(await agent.call('list_synced_notes', { execution_id: filtered.execution_id }));
+    assert.deepEqual(listing.notes.map(({ preview }) => preview), [text]);
+    assert.equal((await legacy.call('get_shared_note', { note_id: selected.id })).isError, true);
+    assert.equal((await publish()).status, 403);
+
+    await worker.start({ RELEASE_SYNC_STAGING: 'false', RELEASE_SYNC_READS: 'false' });
+    assert.equal((await snapshot()).status, 404);
+    assert.equal((await legacy.call('list_shared_notes', scope)).isError, true);
+    assert.equal((await publish()).status, 403);
+    const cleanup = await (await fetch(sharing, { headers: ownerHeaders })).json();
+    assert.deepEqual(cleanup.notes.map(({ id }) => id), [selected.id]);
+    assert.equal((await fetch(`${sharing}/${selected.id}`, { method: 'DELETE', headers: ownerHeaders })).status, 204);
+    assert.deepEqual((await (await fetch(sharing, { headers: ownerHeaders })).json()).notes, []);
+
     const raceJournal = 'release-rehearsal-race';
     worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
       `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${raceJournal}', 0)`);
     await worker.start({ ...rehearsal, RELEASE_SYNC_JOURNAL: raceJournal });
+    assert.equal((await snapshot()).status, 401);
+    assert.equal((await activation(expected)).status, 401);
     const competing = await start();
     assert.equal((await redeem(competing, await approve(competing), { journalId: raceJournal })).status, 200);
     const [cancellation, firstBatch] = await Promise.all([
@@ -149,4 +246,27 @@ test('release staging requires explicit installation-bound consent and stays out
       assert.deepEqual(await cancellation.json(), { error: 'enrollment_already_recorded' });
       assert.equal((await fetchRoute(`/sessions/${competing.requestId}`, competing.credential)).status, 200);
     }
+
+    // A valid empty checkpoint seals the installation even though no batch exists.
+    const emptyJournal = 'release-rehearsal-empty';
+    sql('RELEASE_SYNC', `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${emptyJournal}', 0)`);
+    await worker.start({ ...rehearsal, RELEASE_SYNC_JOURNAL: emptyJournal });
+    const emptyAttempt = await start();
+    assert.equal((await redeem(emptyAttempt, await approve(emptyAttempt), { journalId: emptyJournal })).status, 200);
+    const emptySession = `/sessions/${emptyAttempt.requestId}`;
+    const emptyCheckpoint = { through: 0, sequence: 0, manifest: hash('staged-text-v1\n') };
+    assert.deepEqual(await (await fetchRoute(emptySession + '/checkpoint?through=0', emptyAttempt.credential)).json(),
+      emptyCheckpoint);
+    sql('NOTES', 'DELETE FROM synced_fixture_legacy_state WHERE id = 1');
+    const activateEmpty = () => fetchRoute(emptySession + '/activation', emptyAttempt.credential, emptyCheckpoint);
+    assert.equal((await activateEmpty()).status, 503);
+    assert.equal((await cancel(emptyAttempt)).status, 409);
+    assert.deepEqual(await (await fetchRoute(emptySession + '/activation', emptyAttempt.credential)).json(),
+      { ...emptyCheckpoint, state: 'prepared', cursor: null });
+    sql('NOTES', 'INSERT INTO synced_fixture_legacy_state (id, suspended) VALUES (1, 1)');
+    const emptyActive = await (await activateEmpty()).json();
+    assert.equal(emptyActive.state, 'active');
+    assert.equal((await cancel(emptyAttempt)).status, 409);
+    assert.deepEqual(await (await fetchRoute(emptySession + '/snapshot', emptyAttempt.credential)).json(),
+      { notes: [], retired: [], cursor: emptyActive.cursor });
   });

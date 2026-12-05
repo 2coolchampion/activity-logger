@@ -45,6 +45,6 @@ export default {
     }
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
-    return releaseStage(request, env.RELEASE_SYNC, journal, code);
+    return releaseStage(request, env.RELEASE_SYNC, env.NOTES, journal, code);
   },
 } satisfies ExportedHandler<Env>;
