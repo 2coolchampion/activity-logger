@@ -249,7 +249,7 @@ internal class MigrationFixtureJournal(
             val client = stage.client()
             stage.clearVerification()
             while (!stage.stopRequested()) {
-                sendPending(stage, client, live = false)
+                stage.sendPendingBatches(client, live = false)
                 currentCoroutineContext().ensureActive()
                 if (stage.stopRequested()) break
                 val checkpoint = history.stagedMigrationCheckpoint() ?: continue
@@ -303,7 +303,7 @@ internal class MigrationFixtureJournal(
                 }
                 if (finishRequest != null) return
                 runUpload("The fixture could not confirm the recorded request.") {
-                    finishMigration(checkNotNull(history.migrationStage), status.stopping)
+                    history.finishMigration(status.stopping)
                 }
                 return
             }
@@ -338,24 +338,6 @@ internal class MigrationFixtureJournal(
         }
     }
 
-    private fun finishMigration(stage: MigrationStageStore, action: MigrationStageStop) {
-        val client = stage.client()
-        when (action) {
-            MigrationStageStop.CANCEL_PENDING -> {
-                client.cancel()
-                stage.completeCancellation()
-            }
-            MigrationStageStop.ROLLBACK_PENDING -> {
-                val rollback = client.rollback()
-                stage.pendingBatch()?.let { batch ->
-                    client.reconcile(batch)?.let { stage.acknowledge(batch, it.deletedRevision, it.conflictRevision) }
-                }
-                history.completeMigrationRollback(rollback)
-            }
-            else -> error("Expected a cancellation or rollback request.")
-        }
-    }
-
     private suspend fun reconcileAndSync(stage: MigrationStageStore, activation: MigrationActivation) {
         val client = stage.client()
         val checkpoint = activation.checkpoint
@@ -363,17 +345,7 @@ internal class MigrationFixtureJournal(
             val cursor = client.reconcileActivation(checkpoint) { stage.rejectActivation(checkpoint) }
             stage.recordActivation(checkpoint, cursor)
         }
-        sendPending(stage, client, live = true)
-    }
-
-    private suspend fun sendPending(stage: MigrationStageStore, client: MigrationStageClient, live: Boolean) {
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val batch = stage.nextBatch() ?: return
-            if (stage.stopRequested()) return
-            val receipt = client.send(batch, live)
-            stage.acknowledge(batch, receipt.deletedRevision, receipt.conflictRevision)
-        }
+        stage.sendPendingBatches(client, live = true)
     }
 
     suspend fun recoveredEdits(): List<String> = withContext(Dispatchers.IO) {
