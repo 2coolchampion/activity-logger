@@ -86,6 +86,14 @@ The tests activate synthetic text in disposable D1, exercise browser sign-in,
 reject canceled, expired, wrong-installation, and replayed approvals, and
 verify shared revisions, old-phone access, and rollback.
 
+In the setup screen or joined journal, **Manage synced phones** opens the owner-only
+browser page at `/v1/replacement/devices`. Sign in with the fixture owner access
+code, select the original or another enrolled phone, and confirm the removal.
+You can open the same page directly when a phone is lost. After removal, that
+phone's credential cannot read or write the journal. Removal leaves its saved
+notes on the phone and keeps accepted operations, including their history, in D1.
+The replacement enrollment tests exercise both owner-confirmed removal orders.
+
 ## Maintain the deployed Worker
 
 1. Sign in to the owner's Cloudflare account with `npx wrangler login`. Look up the existing Worker `activity-logger-agent-access`, D1 database `activity-logger-shared-notes`, and KV namespace `activity-logger-agent-access-oauth-kv`. Use `npx wrangler d1 list` and `npx wrangler kv namespace list` or the dashboard for the IDs.

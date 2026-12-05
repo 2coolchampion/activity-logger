@@ -23,7 +23,7 @@ internal data class MigrationStageBatch(val number: Long, val body: String)
 internal data class MigrationStageCheckpoint(val through: Long, val sequence: Long, val manifest: String)
 
 internal enum class MigrationStageStop {
-    PAUSED, CANCEL_PENDING, ROLLBACK_PENDING, CANCELLED, ROLLED_BACK;
+    PAUSED, CANCEL_PENDING, ROLLBACK_PENDING, CANCELLED, ROLLED_BACK, DEVICE_REMOVED;
 
     val awaitsConfirmation get() = this == CANCEL_PENDING || this == ROLLBACK_PENDING
 }
@@ -87,7 +87,8 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
     }
 
     fun active(db: SQLiteDatabase): Boolean = db.rawQuery("""SELECT 1 FROM migration_stage_session
-        WHERE NOT EXISTS (SELECT 1 FROM migration_stage_stop WHERE state = 'ROLLED_BACK')""", null).use { it.moveToFirst() }
+        WHERE NOT EXISTS (SELECT 1 FROM migration_stage_stop WHERE state IN ('ROLLED_BACK', 'DEVICE_REMOVED'))""", null)
+        .use { it.moveToFirst() }
 
     fun record(db: SQLiteDatabase, id: String, note: MigrationNote?) {
         check(db.inTransaction())
@@ -170,6 +171,14 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
     }
 
     fun stopRequested(): Boolean = stop(writableDatabase()) != null
+
+    fun recordDeviceRemoval() {
+        val db = writableDatabase()
+        db.stageTransaction {
+            check(session(db) != null)
+            setStop(db, MigrationStageStop.DEVICE_REMOVED)
+        }
+    }
 
     private fun stop(db: SQLiteDatabase): MigrationStageStop? = db.rawQuery(
         "SELECT state FROM migration_stage_stop WHERE slot = 1", null,

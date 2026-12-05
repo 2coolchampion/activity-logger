@@ -83,6 +83,9 @@ internal fun ReplacementEnrollmentPanel(model: ReplacementEnrollmentModel, close
         }
         model.failure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         if (browserMissing) Text("Install a browser to sign in.", color = MaterialTheme.colorScheme.error)
+        if (current == null && !model.busy) {
+            ManageSyncedPhonesButton(FixtureConnection.httpsOrigin(model.origin)) { browserMissing = it }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (current?.confirmed != true) TextButton(onClick = { model.cancel(close) }, enabled = !model.busy) {
@@ -107,9 +110,14 @@ internal fun ReplacementEnrollmentPanel(model: ReplacementEnrollmentModel, close
 internal fun ReplacementJournalBanner(model: ReplacementEnrollmentModel) {
     val context = LocalContext.current
     var showRecovered by remember { mutableStateOf(false) }
+    var browserMissing by remember { mutableStateOf(false) }
+    val enrolled = checkNotNull(model.enrolled)
     Column(Modifier.padding(vertical = 8.dp)) {
-        Text(checkNotNull(model.enrolled).journalName, style = MaterialTheme.typography.titleLarge)
-        if (model.savedOnDevice) Text("Saved on this device. Waiting to sync.")
+        Text(enrolled.journalName, style = MaterialTheme.typography.titleLarge)
+        if (model.cloudAccessRemoved) Text("Cloud access was removed. Notes stay on this device.")
+        else if (model.savedOnDevice) Text("Saved on this device. Waiting to sync.")
+        ManageSyncedPhonesButton(enrolled.connection.origin) { browserMissing = it }
+        if (browserMissing) Text("Install a browser to manage synced phones.", color = MaterialTheme.colorScheme.error)
         if (model.deletionConflicts.isNotEmpty()) {
             Text("A newer cloud version was kept for a note you tried to delete.")
             TextButton(onClick = model::dismissDeletionConflicts) { Text("Dismiss") }
@@ -134,4 +142,21 @@ internal fun ReplacementJournalBanner(model: ReplacementEnrollmentModel) {
             confirmButton = { TextButton(onClick = { showRecovered = false }) { Text("Close") } },
         )
     }
+}
+
+@Composable
+private fun ManageSyncedPhonesButton(origin: String?, browserMissing: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    TextButton(enabled = origin != null, onClick = {
+        if (origin != null) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("$origin/v1/replacement/devices"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+            try {
+                context.startActivity(intent)
+                browserMissing(false)
+            } catch (_: ActivityNotFoundException) {
+                browserMissing(true)
+            }
+        }
+    }) { Text("Manage synced phones") }
 }

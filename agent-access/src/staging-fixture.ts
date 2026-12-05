@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import access from './query-fixture';
 import { fixtureJournal as journal, migrationNoteId } from './fixture-journal';
-import { acceptedChangesPage, migrationJournalActive, readAcceptedSnapshot } from './fixture-sync';
+import { acceptedChangesPage, readAcceptedSnapshot } from './fixture-sync';
 import { readMigrationBatchGroups, readMigrationParts } from './migration-payload';
-import { authenticateInstallation, enrollment, enrollmentError, enrollmentReply, replacementPath, type Installation } from './replacement-enrollment';
+import { authenticateInstallation, enrollment, enrollmentError, enrollmentReply, readInstallation, replacementPath, type Installation } from './replacement-enrollment';
+import { manageSyncedDevices } from './replacement-device-management';
 
 type Env = Parameters<typeof access.fetch>[1] & { STAGE: D1Database; MIGRATION_STAGE_KEY?: string };
 const prefix = '/v1/staging-fixture';
@@ -88,10 +89,12 @@ export default {
         return enrollmentError('invalid_origin', 403);
       }
       const path = pathname.slice(replacementPath.length);
+      if (path === '/devices') return manageSyncedDevices(request, url, env.STAGE, env.OWNER_ACCESS_CODE);
       const flow = await enrollment(request, url, env, path);
       if (flow) return flow;
       const installation = await authenticateInstallation(request, env.STAGE);
       if (!installation) return enrollmentError('unauthorized', 401);
+      if (installation.removedAtMs !== null) return enrollmentError('device_removed', 401);
       if (request.method === 'GET' && path === '/journal') {
         return enrollmentReply({ journalId: installation.journalId, installationId: installation.installationId });
       }
@@ -99,8 +102,8 @@ export default {
         const response = path === '/snapshot'
           ? await replacementSnapshot(env.STAGE, installation.journalId)
           : await acceptedChangesPage(url, env.STAGE, true);
-        // The journal can be fenced while immutable fragments are being read.
-        return await migrationJournalActive(env.STAGE) ? response : enrollmentError('unauthorized', 401);
+        // A rollback or owner removal can fence this installation while immutable fragments are being read.
+        return await installationFence(env.STAGE, installation) ?? response;
       }
       if (request.method === 'POST' && path === '/live-batches') {
         return writeBatch(env.STAGE, installation.streamId, request, true, installation);
@@ -117,6 +120,7 @@ export default {
       !crypto.subtle.timingSafeEqual(encoder.encode(key), encoder.encode(expectedKey))) {
       return error('unauthorized', 401);
     }
+    if (await originalPhoneRemoved(env.STAGE)) return error('device_removed', 401);
     if (pathname === prefix && request.method === 'GET') return reply({ protocol });
     const [session, operation, extra] = pathname.slice(prefix.length + 1).split('/');
     if (extra !== undefined || !z.uuid().safeParse(session).success) return error('not_found', 404);
@@ -124,10 +128,21 @@ export default {
       return finishStatus(await readFinish(env.STAGE, session).first<Finish>());
     }
     if (request.method === 'POST' && (operation === 'cancel' || operation === 'rollback')) {
-      return finish(env.STAGE, session, operation);
+      const response = await finish(env.STAGE, session, operation);
+      return await originalPhoneRemoved(env.STAGE) ? error('device_removed', 401) : response;
     }
-    if (operation === 'reconcile' && request.method === 'POST') return reconcile(env.STAGE, session, request);
+    if (operation === 'reconcile' && request.method === 'POST') {
+      const response = await reconcile(env.STAGE, session, request);
+      return await originalPhoneRemoved(env.STAGE) ? error('device_removed', 401) : response;
+    }
     if (await readFinish(env.STAGE, session).first()) return error('stage_closed', 409);
+    if (request.method === 'GET' && (operation === 'snapshot' || operation === 'changes')) {
+      const closed = await originalPhoneReadFence(env.STAGE, session);
+      if (closed) return closed;
+      const response = operation === 'snapshot'
+        ? reply(await readAcceptedSnapshot(env.STAGE, true)) : await acceptedChangesPage(url, env.STAGE, true);
+      return await originalPhoneReadFence(env.STAGE, session) ?? response;
+    }
     if (request.method === 'POST' && (operation === 'batches' || operation === 'live-batches')) {
       return writeBatch(env.STAGE, session, request, operation === 'live-batches');
     }
@@ -137,15 +152,37 @@ export default {
         return error('invalid_checkpoint', 400);
       }
       const stage = await readStage(env.STAGE, session, Number(through));
+      if (await originalPhoneRemoved(env.STAGE)) return error('device_removed', 401);
       return stage ? reply(stage.checkpoint) : error('inconsistent_stage', 409);
     }
     if (operation === 'activation') {
-      if (request.method === 'GET') return currentActivationStatus(env.STAGE, session);
-      if (request.method === 'POST') return activate(env, session, request);
+      const response = request.method === 'GET' ? await currentActivationStatus(env.STAGE, session)
+        : request.method === 'POST' ? await activate(env, session, request) : error('not_found', 404);
+      return await originalPhoneRemoved(env.STAGE) ? error('device_removed', 401) : response;
     }
     return error('not_found', 404);
   },
 } satisfies ExportedHandler<Env>;
+
+async function installationFence(db: D1Database, installation: Installation) {
+  const current = await readInstallation(db, installation.credentialHash);
+  if (!current) return enrollmentError('unauthorized', 401);
+  return current.removedAtMs === null ? null : enrollmentError('device_removed', 401);
+}
+
+async function originalPhoneRemoved(db: D1Database) {
+  return Boolean(await db.prepare(`SELECT 1 FROM migration_fixture_activation
+    WHERE journal = ? AND original_phone_removed_at_ms IS NOT NULL`).bind(journal).first());
+}
+
+async function originalPhoneReadFence(db: D1Database, session: string) {
+  const state = await db.prepare(`SELECT a.original_phone_removed_at_ms AS removedAtMs
+    FROM migration_fixture_activation a JOIN synced_fixture_journals j USING (journal)
+    WHERE a.journal = ?1 AND a.session_id = ?2 AND a.active = 1 AND j.active = 1`)
+    .bind(journal, session).first<{ removedAtMs: number | null }>();
+  if (!state) return error('journal_unavailable', 404);
+  return state.removedAtMs === null ? null : error('device_removed', 401);
+}
 
 async function replacementSnapshot(db: D1Database, journalId: string) {
   const snapshot = await readAcceptedSnapshot(db, true);
@@ -176,8 +213,9 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
     if (stageClosed) return error('stage_closed', 409);
   }
   if (prior) {
-    if (installation && !await migrationJournalActive(db)) return enrollmentError('unauthorized', 401);
-    return acknowledge(prior, batch.number, body, receipt);
+    const fence = installation ? await installationFence(db, installation)
+      : await originalPhoneRemoved(db) ? error('device_removed', 401) : null;
+    return fence ?? acknowledge(prior, batch.number, body, receipt);
   }
   const event = live ? await liveEvent(db, session, batch, Boolean(installation)) : null;
   if (live && !event) return error('unexpected_batch', 409);
@@ -186,9 +224,10 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
   // cannot append to the sealed prefix or enter the accepted journal.
   const gate = installation
     ? `EXISTS (SELECT 1 FROM replacement_installations i JOIN synced_fixture_journals j USING (journal)
-      WHERE i.journal = ?4 AND i.stream_id = ?1 AND i.credential_hash = ?5 AND j.active = 1)`
+      WHERE i.journal = ?4 AND i.stream_id = ?1 AND i.credential_hash = ?5 AND i.removed_at_ms IS NULL AND j.active = 1)`
     : live
-    ? 'EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?4 AND session_id = ?1 AND active = 1)'
+    ? `EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?4 AND session_id = ?1 AND active = 1
+      AND original_phone_removed_at_ms IS NULL)`
     : 'NOT EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?4)';
   const statements = [db.prepare(`INSERT INTO staged_text_batches (session_id, batch_number, request_body)
       SELECT ?1, ?2, ?3 WHERE ?2 = coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0) + 1
@@ -211,8 +250,9 @@ async function writeBatch(db: D1Database, session: string, request: Request, liv
         body, batch.baseRevision ?? null));
   }
   const results = await db.batch<BatchRow>([...statements, storedBatch(db, session, batch.number)]);
-  if (installation && !await migrationJournalActive(db)) return enrollmentError('unauthorized', 401);
-  return acknowledge(results.at(-1)?.results[0], batch.number, body, receipt);
+  const fence = installation ? await installationFence(db, installation)
+    : await originalPhoneRemoved(db) ? error('device_removed', 401) : null;
+  return fence ?? acknowledge(results.at(-1)?.results[0], batch.number, body, receipt);
 }
 
 function readFinish(db: D1Database, session: string) {
@@ -241,7 +281,7 @@ async function finish(db: D1Database, session: string, operation: 'cancel' | 'ro
     db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch, cursor)
       SELECT ?1, 'rolled_back', coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?1), 0),
         coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?2 ORDER BY sequence DESC LIMIT 1), cursor)
-      FROM migration_fixture_activation WHERE journal = ?2 AND session_id = ?1 AND active = 1
+      FROM migration_fixture_activation WHERE journal = ?2 AND session_id = ?1 AND active = 1 AND original_phone_removed_at_ms IS NULL
       ON CONFLICT (session_id) DO NOTHING`).bind(session, journal),
     db.prepare(`UPDATE synced_fixture_journals SET active = 0 WHERE journal = ?2 AND EXISTS (
       SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?1 AND state = 'rolled_back'

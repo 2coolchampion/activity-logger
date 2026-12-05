@@ -400,7 +400,11 @@ internal class MigrationFixtureJournal(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                uploadFailure = failure.message ?: fallback
+                if (failure is MigrationStageRejected && failure.reason == "device_removed") {
+                    withContext(Dispatchers.IO) { checkNotNull(history.migrationStage).recordDeviceRemoval() }
+                } else {
+                    uploadFailure = failure.message ?: fallback
+                }
             } finally {
                 val feedVersion = history.feedVersion.value
                 try {

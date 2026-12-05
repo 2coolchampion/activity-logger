@@ -32,7 +32,13 @@ type Pending = {
   owner: string | null;
   approval_hash: string | null;
 };
-export type Installation = { installationId: string; journalId: string; streamId: string; credentialHash: string };
+export type Installation = {
+  installationId: string;
+  journalId: string;
+  streamId: string;
+  credentialHash: string;
+  removedAtMs: number | null;
+};
 
 // A browser has the request ID. The originating installation separately holds
 // the attempt secret, so the browser link alone cannot authorize an installation.
@@ -52,6 +58,8 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
     const inserted = await env.STAGE.prepare(`INSERT INTO replacement_requests
       (journal, id, installation_id, attempt_hash, expires_at_ms)
       SELECT ?1, ?2, ?3, ?4, ${databaseNow} + ?5 WHERE ${activeJournal}
+        AND NOT EXISTS (SELECT 1 FROM replacement_installations
+          WHERE journal = ?1 AND installation_id = ?3 AND removed_at_ms IS NOT NULL)
       RETURNING expires_at_ms AS expiresAtMs`)
       .bind(journal, requestId, body.data.installationId, attemptHash, attemptLifetimeMs).first<{ expiresAtMs: number }>();
     if (!inserted) return enrollmentError('journal_unavailable', 404);
@@ -100,12 +108,14 @@ export async function enrollment(request: Request, url: URL, env: Env, path: str
   }
   if (operation === 'review') {
     const change = await db.prepare(`SELECT (SELECT accepted_at_ms FROM operations
-      WHERE journal = ?1 AND accepted = 1 ORDER BY sequence DESC LIMIT 1) AS latestAcceptedChangeAtMs
+      WHERE journal = ?1 AND accepted = 1 ORDER BY sequence DESC LIMIT 1) AS latestAcceptedChangeAtMs,
+      EXISTS (SELECT 1 FROM migration_fixture_activation WHERE journal = ?1 AND original_phone_removed_at_ms IS NULL) AS originalEnrolled
       WHERE ${activeJournal} AND EXISTS (SELECT 1 FROM replacement_requests
         WHERE ${requestFilter} AND review_hash = ?5 AND owner = ?6)`)
-      .bind(...args, pending.review_hash, owner).first<{ latestAcceptedChangeAtMs: number | null }>();
+      .bind(...args, pending.review_hash, owner).first<{ latestAcceptedChangeAtMs: number | null; originalEnrolled: number }>();
     if (!change) return enrollmentError('request_unavailable', 409);
-    return enrollmentReply({ journalId: journal, journalName: 'Synthetic walk journal', ...change, oldPhoneEnrolled: true });
+    return enrollmentReply({ journalId: journal, journalName: 'Synthetic walk journal',
+      latestAcceptedChangeAtMs: change.latestAcceptedChangeAtMs, oldPhoneEnrolled: change.originalEnrolled === 1 });
   }
   if (pending.approval_hash) return enrollmentError('already_confirmed', 409);
   const approval = randomKey();
@@ -142,10 +152,14 @@ async function browserSignIn(request: Request, url: URL, db: D1Database, id: str
 export async function authenticateInstallation(request: Request, db: D1Database) {
   const credential = bearer(request);
   if (!credential) return null;
+  return readInstallation(db, await digest(credential));
+}
+
+export function readInstallation(db: D1Database, credentialHash: string) {
   return db.prepare(`SELECT installation_id AS installationId, journal AS journalId,
-      stream_id AS streamId, credential_hash AS credentialHash FROM replacement_installations
+      stream_id AS streamId, credential_hash AS credentialHash, removed_at_ms AS removedAtMs FROM replacement_installations
     WHERE journal = ?1 AND credential_hash = ?2 AND ${activeJournal}`)
-    .bind(journal, await digest(credential)).first<Installation>();
+    .bind(journal, credentialHash).first<Installation>();
 }
 
 function bearer(request: Request) {
