@@ -172,11 +172,12 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
 
     fun stopRequested(): Boolean = stop(writableDatabase()) != null
 
-    fun recordDeviceRemoval() {
+    fun recordDeviceRemoval(): Boolean {
         val db = writableDatabase()
-        db.stageTransaction {
-            check(session(db) != null)
+        return db.stageTransaction {
+            if (session(db) == null) return@stageTransaction false
             setStop(db, MigrationStageStop.DEVICE_REMOVED)
+            true
         }
     }
 
