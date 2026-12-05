@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const snapshotPath = '/v1/replacement/snapshot';
 
 export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
-  startPath = '/v1/replacement/start', batchPath,
+  startPath = '/v1/replacement/start', batchPath, allowRequest = () => true,
 } = {}) {
   const certPath = join(worker.dir, 'enrollment-relay.pem');
   const keyPath = join(worker.dir, 'enrollment-relay.key');
@@ -23,8 +23,15 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
     try {
       const url = new URL(incoming.url, origin);
       assert.equal(url.origin, origin);
-      const attempt = { method: incoming.method, path: url.pathname, search: url.searchParams };
+      const attempt = { method: incoming.method, path: url.pathname, search: url.searchParams,
+        version: incoming.headers['x-fixture-sync-version'] };
       requests.push(attempt);
+      if (!allowRequest(url, incoming.method)) {
+        await readBody(incoming);
+        attempt.status = 503;
+        outgoing.writeHead(attempt.status).end();
+        return;
+      }
       const headers = new Headers();
       for (const [name, value] of Object.entries(incoming.headers)) {
         if (typeof value !== 'string' || hopHeaders.has(name)) continue;

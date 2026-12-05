@@ -275,9 +275,15 @@ open class MainActivity : ComponentActivity() {
                 var showBackup by rememberSaveable { mutableStateOf(false) }
                 if (showBackup && !preferRecording) {
                     BackHandler { showBackup = false }
-                    if (fixture == null) BackupScreen(onBack = { showBackup = false })
+                    val replacementBackup = replacement?.backup
+                    if (fixture == null && replacementBackup == null) BackupScreen(onBack = { showBackup = false })
                     else FixtureBackupScreen(
-                        fixture,
+                        history = history,
+                        loadGenerations = replacementBackup?.let { it::generations } ?: checkNotNull(fixture)::generations,
+                        inspectRecovery = replacementBackup?.let { it::inspect }
+                            ?: fixture?.takeIf { it.recovery }?.let { it::inspectRecovery },
+                        restore = fixture?.let { it::restore },
+                        backUp = replacementBackup?.let { it::backUp },
                         onBack = {
                             playback.stop()
                             showBackup = false
@@ -360,7 +366,7 @@ open class MainActivity : ComponentActivity() {
                             }
                         },
                         onSettings = { openAppSettings() },
-                        onBackup = if (replacement == null) ({ showBackup = true }) else null,
+                        onBackup = { showBackup = true },
                         onFixtureSync = if (ordinaryJournal && BuildConfig.ENABLE_FIXTURE_SYNC && !recordFromWidget && !noteFromWidget) {
                             { startActivity(Intent(this@MainActivity, FixtureSyncActivity::class.java)) }
                         } else null,

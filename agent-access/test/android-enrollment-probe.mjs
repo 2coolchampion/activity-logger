@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
-import { promisify } from 'node:util';
+import { adb, adbShell, completeBrowserSignIn, enrollmentPhases } from './android-enrollment-support.mjs';
 import { enrollmentHttpsRelay } from './enrollment-https-relay.mjs';
 import { startStagingWorker } from './staging-worker.mjs';
 
 const app = 'io.github.twocoolchampion.activitylogger';
 const serial = process.env.ANDROID_SERIAL;
-const run = promisify(execFile);
 const digest = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 const journalId = 'synthetic-walk';
 const replacementPath = '/v1/replacement';
@@ -22,7 +20,7 @@ const replacementNote = 'Adjusted the rear brake.';
 const createdAt = Date.parse('2026-12-01T10:00:00Z');
 
 test('a replacement Android phone reviews, retries, and joins the activated journal through browser sign-in',
-  { timeout: 300_000 }, async (t) => {
+  { timeout: 360_000 }, async (t) => {
     assert.match(serial ?? '', /^emulator-\d+$/, 'Select a disposable Android emulator with ANDROID_SERIAL');
     await adb('install', '-r', '../app/build/outputs/apk/debug/app-debug.apk');
     await adb('install', '-r', '../app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
@@ -40,7 +38,9 @@ test('a replacement Android phone reviews, retries, and joins the activated jour
     let heldSnapshot;
     let snapshotDownloads = 0;
     let changesDuringDownload;
+    let checkingDriveRecovery = false;
     const relay = await enrollmentHttpsRelay(t, worker, async (envelope) => {
+      if (checkingDriveRecovery) return envelope;
       snapshotDownloads++;
       if (snapshotDownloads > 2) throw new Error('Joining and reopening should need only the failed download and its Retry');
       if (heldSnapshot) return heldSnapshot;
@@ -116,6 +116,25 @@ test('a replacement Android phone reviews, retries, and joins the activated jour
     const oldSnapshot = await oldPhone.read('/snapshot');
     assert.deepEqual(oldSnapshot.retired, [changesDuringDownload.changes[1], alreadyRetired]);
     t.diagnostic('The old phone read the replacement save and remained able to write. A fresh Android process reopened the verified cache and caught up to the later old-phone edit.');
+
+    checkingDriveRecovery = true;
+    const beforeDriveRecovery = relay.requests.length;
+    await phase('replacement-drive-recovery');
+    assert.ok(relay.requests.slice(beforeDriveRecovery).every(({ path }) => path !== replacementPath + '/snapshot'),
+      'Recovery should use the locally verified checkpoint without downloading the snapshot again');
+    const restoredText = 'Discard this synthetic note during staging';
+    const recovered = await oldPhone.changes(final.cursor);
+    const [copy, edit] = recovered.changes;
+    assert.equal(recovered.changes.length, 2);
+    assert.equal(copy.text, restoredText);
+    assert.equal(edit.text, restoredText + '. Added after recovery.');
+    assert.notEqual(copy.noteId, retiredBeforeJoin);
+    assert.equal(edit.noteId, copy.noteId);
+    assert.equal(copy.revision, 1);
+    assert.equal(edit.revision, 2);
+    assert.equal(edit.migration.created_at_ms, copy.migration.created_at_ms);
+    assert.deepEqual((await oldPhone.read('/snapshot')).retired, oldSnapshot.retired);
+    t.diagnostic('After confirmed enrollment, Android inspected an older synthetic backup, copied retired text as a new note, and verified the original, new, edited, and unchanged backup generations.');
   });
 
 async function activateOldPhone(worker) {
@@ -174,85 +193,4 @@ async function requestJson(worker, path, key, value) {
   const body = await response.text();
   assert.equal(response.status, 200, `${path} returned ${body}`);
   return JSON.parse(body);
-}
-
-function enrollmentPhases(t, relay, notes) {
-  const pids = new Set();
-  const args = Object.entries({ fixture_origin: relay.origin, fixture_cert: relay.cert.toString('base64'), ...notes })
-    .flatMap(([name, value]) => ['-e', name, value]);
-  return async (name, signIn) => {
-    await adbShell('am', 'force-stop', app);
-    const operation = adbShell('am', 'instrument', '-w', '-r', '-e', 'enrollment_phase', name,
-      ...args, `${app}.test/${app}.RestoreProbeInstrumentation`);
-    const complete = operation.then(({ stdout }) => {
-      assert.match(stdout, /INSTRUMENTATION_STATUS_CODE: 0\b/, stdout);
-      assert.doesNotMatch(stdout, /INSTRUMENTATION_STATUS_CODE: -\d/, stdout);
-      const pid = stdout.match(/INSTRUMENTATION_RESULT: fixture_pid=(\d+)/)?.[1];
-      assert.ok(pid && !pids.has(pid), `New process required for ${name}`);
-      pids.add(pid);
-      t.diagnostic(`${name} passed (Android PID ${pid})`);
-    });
-    if (signIn) await Promise.all([complete, browserUrl(operation.child.stdout).then(signIn)]);
-    else await complete;
-  };
-}
-
-function browserUrl(stream) {
-  return new Promise((resolve, reject) => {
-    let pending = '';
-    stream.setEncoding('utf8');
-    stream.on('data', function read(chunk) {
-      pending += chunk;
-      const lines = pending.split(/\r?\n/);
-      pending = lines.pop();
-      const prefix = 'INSTRUMENTATION_STATUS: fixture_browser_url=';
-      for (const line of lines) {
-        if (line.startsWith(prefix)) {
-          stream.removeListener('data', read);
-          resolve(line.slice(prefix.length));
-          return;
-        }
-      }
-    });
-    stream.once('end', () => reject(new Error('Android did not open the owner sign-in URL in the browser')));
-  });
-}
-
-async function completeBrowserSignIn(relay, ownerCode, openedUrl) {
-  const started = relay.requests.find(({ started }) => started?.signInUrl === openedUrl)?.started;
-  assert.ok(started, 'The Android browser intent must open the URL returned by the Worker');
-  const signIn = new URL(openedUrl);
-  assert.equal(signIn.origin, relay.origin);
-  const page = await relay.browserRequest(signIn);
-  assert.equal(page.status, 200);
-  assert.match(page.headers['content-type'], /^text\/html\b/);
-  const form = page.body.match(/<form\b([^>]*)>/i)?.[1];
-  assert.match(form ?? '', /\bmethod=["']post["']/i);
-  assert.match(page.body, /<input\b[^>]*\bname=["']code["']/i);
-  const action = form?.match(/\baction=["']([^"']*)["']/i)?.[1];
-  const target = new URL(action || signIn.href, signIn);
-  assert.equal(target.origin, signIn.origin);
-  const body = new URLSearchParams({ code: ownerCode }).toString();
-  const signedIn = await relay.browserRequest(target, { method: 'POST', headers: {
-    Origin: signIn.origin, 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body),
-  }, body });
-  assert.equal(signedIn.status, 200);
-  const href = signedIn.body.match(/\bhref=["'](io\.github\.twocoolchampion\.activitylogger\.enrollment:\/\/callback\?[^"']+)["']/i)?.[1];
-  assert.ok(href, 'The owner sign-in form must return the Android callback');
-  const callback = new URL(href.replaceAll('&amp;', '&'));
-  assert.equal(callback.searchParams.get('requestId'), started.requestId);
-  assert.match(callback.searchParams.get('reviewProof') ?? '', /^[a-f0-9]{64}$/);
-  const { stdout } = await adbShell('am', 'start', '-W', '-a', 'android.intent.action.VIEW',
-    '-c', 'android.intent.category.BROWSABLE', '-d', callback.href);
-  assert.match(stdout, /Status: ok/, stdout);
-}
-
-async function adb(...args) {
-  const { stdout } = await run('adb', ['-s', serial, ...args], { timeout: 30_000 });
-  return stdout;
-}
-
-function adbShell(...args) {
-  const command = args.map((part) => "'" + part.replaceAll("'", "'\\''") + "'").join(' ');
-  return run('adb', ['-s', serial, 'shell', command], { timeout: 120_000, maxBuffer: 1024 * 1024 });
 }

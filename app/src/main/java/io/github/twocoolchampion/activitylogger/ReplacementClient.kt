@@ -63,6 +63,7 @@ internal class ReplacementRejected(val status: Int, val code: String?) : IOExcep
         "request_unavailable", "sign_in_required", "already_confirmed", "invalid_approval",
     )
     val unauthorizedInstallation: Boolean get() = status == 401 && code == "unauthorized"
+    val deviceRemoved: Boolean get() = status == 401 && code == "device_removed"
 }
 
 internal class ReplacementClient(private val connection: FixtureConnection) {

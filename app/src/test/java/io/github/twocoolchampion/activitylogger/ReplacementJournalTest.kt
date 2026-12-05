@@ -118,6 +118,30 @@ class ReplacementJournalTest {
     }
 
     @Test
+    fun `Drive recovery can use the accepted checkpoint until an optimistic edit makes it ambiguous`() {
+        val note = joinedNote().log
+        val history = replacement.history
+        val id = note.id
+        history.moveToTrash(id, 3_000)
+        assertEquals(EnrolledFixtureCheckpoint(CHECKPOINT, mapOf(id to note), emptySet()),
+            history.replacementRecoveryCheckpoint())
+        history.restore(id, 3_100)
+        assertTrue(history.saveNote(NoteEditor(id, "Edited offline", note.startedAtMillis, note.zoneId, draft = false),
+            done = true, atMillis = 4_000))
+        assertNull(history.replacementRecoveryCheckpoint())
+
+        val edited = MigrationNote(checkNotNull(history.getNote(id)), history.noteChanges(id))
+        replacement.acknowledge(checkNotNull(replacement.nextBatch()), ReplacementBatchOutcome.Accepted(3))
+        assertNull(history.replacementRecoveryCheckpoint())
+        assertTrue(replacement.apply(CHECKPOINT, ReplacementPage(listOf(AcceptedText(id, 3, edited)), NEXT, false)))
+        assertEquals(EnrolledFixtureCheckpoint(NEXT, mapOf(id to edited.log), emptySet()),
+            history.replacementRecoveryCheckpoint())
+        assertTrue(replacement.apply(NEXT, ReplacementPage(listOf(AcceptedText(id, 4, null)), CHECKPOINT, false)))
+        assertEquals(EnrolledFixtureCheckpoint(CHECKPOINT, emptyMap(), setOf(id)), history.replacementRecoveryCheckpoint())
+        replacement.close()
+    }
+
+    @Test
     fun `a rejected permanent deletion reports the kept cloud revision after reopening`() {
         val note = joinedNote()
         val id = note.log.id

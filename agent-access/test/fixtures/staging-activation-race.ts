@@ -10,7 +10,7 @@ export default {
       return new Response(null, { status: waiting === 0 ? 200 : 404 });
     }
     const mode = request.headers.get('X-Test-Delay');
-    if (mode !== 'notes' && mode !== 'fragments') return staging.fetch(request, env, context);
+    if (mode !== 'notes' && mode !== 'fragments' && mode !== 'cancel') return staging.fetch(request, env, context);
     const binding = mode === 'notes' ? 'NOTES' : 'STAGE';
     const db = env[binding];
     let heldFragments = false;
@@ -20,17 +20,17 @@ export default {
         ...db,
         prepare: db.prepare.bind(db),
         async batch<T>(statements: D1PreparedStatement[]) {
-          const result = await db.batch<T>(statements);
+          const result = mode === 'cancel' ? null : await db.batch<T>(statements);
           if (mode === 'fragments') {
-            if (heldFragments || !result.some(({ results }) => results.some((row) =>
+            if (heldFragments || !result?.some(({ results }) => results.some((row) =>
               typeof row === 'object' && row !== null && 'part' in row,
-            ))) return result;
+            ))) return result!;
             heldFragments = true;
           }
           await env.STAGE.prepare('INSERT INTO test_activation_delay VALUES (?, 0)').bind(mode).run();
           for (let attempt = 0; attempt < 480; attempt++) {
             if (await env.STAGE.prepare('SELECT released FROM test_activation_delay WHERE mode = ?')
-              .bind(mode).first('released')) return result;
+              .bind(mode).first('released')) return result ?? db.batch<T>(statements);
             await new Promise((resolve) => setTimeout(resolve, 250));
           }
           throw new Error('Timed out waiting to release the delayed request');

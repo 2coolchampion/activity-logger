@@ -10,6 +10,10 @@ The replacement fixture stores its enrollment and accepted text in a private SQL
 
 The old fixture phone records the accepted cloud revision when a stale local write conflicts. It keeps the original edit in recovery and continues through its queue. Existing deletion receipts keep their stored revision and rollback verification. Conflict revisions count accepted cloud writes, independently of local timestamps and migration batch numbers.
 
+## 2026-12-05 · Database v3 · Disposable sync Worker migration 0008 · Drive backups v1 and v2
+
+The disposable Worker records the owner's device removal on the original or replacement enrollment in Unix milliseconds. Existing enrollments start with no removal time. Removal times record access decisions and carry no journal-edit or revision meaning. Retained enrollment and stream identities keep accepted history and old approval outcomes available to the fixture. The original Android fixture records confirmed device removal in its existing SQLite sync state and keeps its notes, unsent work, and recovery text. Existing journals and Drive backup formats v1 and v2 keep their storage.
+
 ## 2026-12-04 · Database v3 · Enrolled fixture Drive recovery · Drive backups v1 and v2
 
 An enrolled fixture stores a verified Drive generation in its own local database and recordings directory. Timestamps remain milliseconds and retain their original capture time zone. The ordinary empty-journal restore still validates downloaded files and checks eligibility again before it commits.

@@ -8,6 +8,7 @@ import org.json.JSONObject
 internal class MigrationStageRejected(val reason: String) : IOException(
     if (reason == "checkpoint_changed") "The private stage differs from the verified checkpoint."
     else if (reason == "finish_conflict") "The fixture has a different recorded migration state."
+    else if (reason == "device_removed") "Cloud access was removed. Notes stay on this device."
     else "The fixture could not accept this checkpoint.",
 )
 
@@ -98,6 +99,7 @@ internal class MigrationStageClient(
             http.connectTimeout = 5_000
             http.readTimeout = 5_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
+            http.setRequestProperty("X-Fixture-Sync-Version", BuildConfig.FIXTURE_SYNC_VERSION.toString())
             http.setRequestProperty("X-Migration-Conflict-Receipts", "1")
             if (body != null) {
                 val bytes = body.toByteArray(Charsets.UTF_8)
@@ -108,11 +110,11 @@ internal class MigrationStageClient(
                 http.outputStream.use { it.write(bytes) }
             }
             val status = http.responseCode
-            if (status == 409) {
+            if (status == 401 || status == 409) {
                 val reason = http.errorStream?.bufferedReader(Charsets.UTF_8)?.use {
                     JSONObject(it.readText()).getString("error")
                 } ?: "conflict"
-                throw MigrationStageRejected(reason)
+                if (status == 409 || reason == "device_removed") throw MigrationStageRejected(reason)
             }
             if (status != 200) throw IOException("The migration fixture returned HTTP $status.")
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
