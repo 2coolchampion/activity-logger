@@ -1,10 +1,13 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
 
 export async function createRehearsal(t, config) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-release-rehearsal-'));
@@ -36,6 +39,12 @@ export async function createRehearsal(t, config) {
   function wrangle(...command) {
     return execFileSync(process.execPath, [wrangler, ...command, ...args], { stdio: 'pipe' });
   }
+  async function wrangleAsync(...command) {
+    // Fault injection between requests keeps the HTTP event loop free to handle
+    // idle connections closing while Wrangler runs.
+    const { stdout } = await exec(process.execPath, [wrangler, ...command, ...args], { encoding: 'buffer' });
+    return stdout;
+  }
   wrangle('d1', 'migrations', 'apply', 'NOTES');
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/sample-notes.sql');
   async function start(vars = {}) {
@@ -52,5 +61,5 @@ export async function createRehearsal(t, config) {
     }
     throw new Error('The local release rehearsal Worker did not start');
   }
-  return { dir, origin, ownerCode, fixtureKey, start, wrangle };
+  return { dir, origin, ownerCode, fixtureKey, start, wrangle, wrangleAsync };
 }
