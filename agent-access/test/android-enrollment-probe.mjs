@@ -120,7 +120,10 @@ test('a replacement Android phone reviews, retries, and joins the activated jour
     t.diagnostic('The old phone read the replacement save and remained able to write. A fresh Android process reopened the verified cache and caught up to the later old-phone edit.');
 
     checkingDriveRecovery = true;
+    const beforeDriveRecovery = relay.requests.length;
     await phase('replacement-drive-recovery');
+    assert.ok(relay.requests.slice(beforeDriveRecovery).every(({ path }) => path !== replacementPath + '/snapshot'),
+      'Recovery should use the locally verified checkpoint without downloading the snapshot again');
     const restoredText = 'Discard this synthetic note during staging';
     const recovered = await oldPhone.changes(final.cursor);
     const [copy, edit] = recovered.changes;

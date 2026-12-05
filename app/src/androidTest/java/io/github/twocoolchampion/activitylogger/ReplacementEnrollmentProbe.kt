@@ -133,6 +133,17 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
         scrollTo("Fixture recovery v2") { it.text?.endsWith(" · Fixture recovery v2") == true }
         click("Fixture recovery v2") { it.text?.endsWith(" · Fixture recovery v2") == true }
         node("Verified backup recovery")
+        scrollTo("Current synced note")
+        node("Current synced note")
+        scrollTo("View accepted note")
+        click("View accepted note")
+        node("Accepted note at the joined checkpoint")
+        node(accepted)
+        click("Close accepted note")
+        scrollTo("Deleted from synced journal")
+        node("Deleted from synced journal")
+        scrollTo("Backup-only note · unverified ID")
+        node("Backup-only note · unverified ID")
         val olderEntries = backup.inspect(older).associateBy { it.original.id }
         val current = olderEntries.getValue(acceptedId)
         check(current.state == RecoveryDisposition.ACCEPTED && current.accepted?.text == accepted)
@@ -159,7 +170,9 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
         noteCard(REVIVED_TEXT)
         val copied = history.journalSnapshot().filterIsInstance<TextLog>().single { it.text == REVIVED_TEXT }
         check(copied.id != retiredNote.id && copied.startedAtMillis >= beforeNewNote && !copied.draft)
-        await("recovered copy acknowledgement") { !checkNotNull(history.replacementCache).pending() }
+        await("recovered copy at the accepted checkpoint") {
+            history.replacementRecoveryCheckpoint()?.accepted?.get(copied.id)?.text == REVIVED_TEXT
+        }
 
         openBackup()
         click("Back up now")
@@ -178,7 +191,9 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
         val edited = checkNotNull(history.getNote(copied.id))
         check(edited.text == EDITED_TEXT && edited.startedAtMillis == copied.startedAtMillis &&
             edited.updatedAtMillis > copied.updatedAtMillis)
-        await("later edit acknowledgement") { !checkNotNull(history.replacementCache).pending() }
+        await("later edit at the accepted checkpoint") {
+            history.replacementRecoveryCheckpoint()?.accepted?.get(copied.id)?.text == EDITED_TEXT
+        }
 
         openBackup()
         click("Back up now")
@@ -195,15 +210,12 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
         node("Fixture backup verified.")
         check(backup.generations() == afterEdit)
         check(backup.inspect(older).associateBy { it.original.id } == olderEntries)
-        // Verify the original remote files again, independently of the already inspected recovery copy.
-        val stage = Files.createTempDirectory(context.cacheDir.toPath(), "replacement-older-drive-").toFile()
-        try {
-            val restored = backup.engine.restore(older, stage).logs.associateBy { it.metadata.id }
+        // Verify both earlier generations independently of the saved recovery copy.
+        assertBackedUpCopy(backup, first, copied)
+        withFreshDriveGeneration(backup, older) { restored ->
             check(restored.keys == olderEntries.keys)
             check(restored.getValue("fixture-retired").note?.text() == REVIVED_TEXT)
             check(restored.getValue(voice.id).metadata.durationMillis == 500L)
-        } finally {
-            stage.deleteRecursively()
         }
         check(history.getNote(acceptedId)?.text == accepted && history.getNote(retiredNote.id) == null &&
             history.getNote(MigrationFixture.PRE_SYNC_ID) == null && !history.audioFile(voice.id).exists())
@@ -211,10 +223,28 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
     }
 
     private fun assertBackedUpCopy(backup: ReplacementFixtureBackup, generation: BackupGeneration, expected: TextLog) {
-        val entries = backup.inspect(generation).associateBy { it.original.id }
-        val restored = entries.getValue(expected.id).original as TextLog
-        check(restored == expected && "fixture-retired" !in entries && MigrationFixture.PRE_SYNC_ID !in entries)
-        check((entries.getValue(acceptedId).original as TextLog).text == arg("accepted_reopened"))
+        withFreshDriveGeneration(backup, generation) { restored ->
+            val log = restored.getValue(expected.id)
+            val note = checkNotNull(log.note)
+            check(note.text() == expected.text && note.formatJson() == expected.formatJson &&
+                log.metadata.startedAtMillis == expected.startedAtMillis &&
+                log.metadata.updatedAtMillis == expected.updatedAtMillis && log.metadata.zoneId == expected.zoneId)
+            check("fixture-retired" !in restored && MigrationFixture.PRE_SYNC_ID !in restored)
+            check(restored.getValue(acceptedId).note?.text() == arg("accepted_reopened"))
+        }
+    }
+
+    private fun withFreshDriveGeneration(
+        backup: ReplacementFixtureBackup,
+        generation: BackupGeneration,
+        verify: (Map<String, StagedLog>) -> Unit,
+    ) {
+        val stage = Files.createTempDirectory(context.cacheDir.toPath(), "replacement-drive-proof-").toFile()
+        try {
+            verify(backup.engine.restore(generation, stage).logs.associateBy { it.metadata.id })
+        } finally {
+            stage.deleteRecursively()
+        }
     }
 
     private fun openBackup() {
@@ -224,16 +254,22 @@ internal class ReplacementEnrollmentProbe(private val probe: Instrumentation, pr
     }
 
     private fun scrollTo(label: String, matches: (AccessibilityNodeInfo) -> Boolean = { describes(it, label) }) {
+        probe.waitForIdleSync()
         val screen = context.resources.displayMetrics
         val x = screen.widthPixels / 2
-        repeat(12) {
-            if (automation.rootInActiveWindow?.let { find(it, matches) } != null) return
-            ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
-                "input swipe $x ${screen.heightPixels * 4 / 5} $x ${screen.heightPixels * 2 / 5} 350",
-            )).use { it.readBytes() }
-            SystemClock.sleep(200)
+        val top = screen.heightPixels * 2 / 5
+        val bottom = screen.heightPixels * 4 / 5
+        fun search(start: Int, end: Int): Boolean {
+            repeat(10) {
+                if (automation.rootInActiveWindow?.let { find(it, matches) } != null) return true
+                ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand(
+                    "input swipe $x $start $x $end 350",
+                )).use { it.readBytes() }
+                SystemClock.sleep(200)
+            }
+            return false
         }
-        error("Could not scroll to $label in the backup fixture")
+        check(search(bottom, top) || search(top, bottom)) { "Could not scroll to $label in the backup fixture" }
     }
 
     private fun arg(name: String): String = checkNotNull(args.getString(name)) { "Missing instrumentation argument $name" }

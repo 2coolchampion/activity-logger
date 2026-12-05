@@ -26,7 +26,10 @@ internal class ReplacementFixtureBackup(
 
     fun inspect(generation: BackupGeneration): List<RecoveredDriveEntry> {
         val joined = checkNotNull(enrollment()) { "Join the fixture journal before inspecting a backup." }
-        // The accepted snapshot distinguishes cloud text from edits waiting in the local journal.
+        history.replacementRecoveryCheckpoint()?.let { checkpoint ->
+            return recovery.inspect(generation, checkpoint.accepted, checkpoint.retired)
+        }
+        // Consult the Worker when the local rows cannot represent the accepted checkpoint.
         val snapshot = ReplacementClient(joined.connection).snapshot(joined.journalId)
         val accepted = snapshot.notes.mapNotNull { entry -> entry.note?.log?.let { entry.id to it } }.toMap()
         val retired = snapshot.notes.filter { it.note == null }.mapTo(mutableSetOf(), AcceptedText::id)
