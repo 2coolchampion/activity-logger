@@ -32,8 +32,9 @@ test('owner removes an old phone and the replacement keeps syncing', { timeout: 
         const beforeVersion = await versionCode();
         const worker = await startStagingWorker(t, { activation: true });
         let oldPhoneOffline = false;
-        const relay = await enrollmentHttpsRelay(t, worker, (snapshot) => snapshot,
-          (url) => !oldPhoneOffline || !url.pathname.startsWith(stagePrefix));
+        const relay = await enrollmentHttpsRelay(t, worker, (snapshot) => snapshot, {
+          allowRequest: (url) => !oldPhoneOffline || !url.pathname.startsWith(stagePrefix),
+        });
         const reverse = `tcp:${new URL(relay.origin).port}`;
         await adb('reverse', reverse, reverse);
         t.after(() => adb('reverse', '--remove', reverse));

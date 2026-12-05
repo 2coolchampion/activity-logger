@@ -47,7 +47,7 @@ jobs:
 
   android-fixture:
     runs-on: ubuntu-24.04
-    timeout-minutes: 27
+    timeout-minutes: 32
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -98,12 +98,14 @@ jobs:
           ./gradlew :app:assembleDebug -PfixtureSyncUpgradeFrom
           export FIXTURE_UNSUPPORTED_APK="$RUNNER_TEMP/activity-logger-sync-v1.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$FIXTURE_UNSUPPORTED_APK"
-          ./gradlew :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.require_offline=true
+          ./gradlew :app:connectedDebugAndroidTest -PreleaseStagingRehearsal=true -Pandroid.testInstrumentationRunnerArguments.require_offline=true
           adb shell cmd connectivity airplane-mode disable
           adb shell svc wifi enable
           adb shell svc data enable
           cd agent-access
           node --test test/android-fixture-probe.mjs
+          # This probe clears the disposable app journal, as does enrollment.
+          node --test test/android-release-staging-probe.mjs
           node --test test/android-staging-probe.mjs
           node --test test/android-drive-recovery-probe.mjs
           node --test test/android-device-removal-probe.mjs

@@ -31,6 +31,14 @@ class RestoreProbeInstrumentation : Instrumentation() {
             finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })
             return
         }
+        val releaseStagingPhase = probeArguments.getString("release_staging_phase")
+        if (releaseStagingPhase != null) {
+            runProbe(1, releaseStagingPhase, total = 1) {
+                FirstPhoneStagingProbe(this, probeArguments).run(releaseStagingPhase)
+            }
+            finish(Activity.RESULT_OK, Bundle().apply { putInt("fixture_pid", Process.myPid()) })
+            return
+        }
         val recoveryPhase = probeArguments.getString("drive_recovery_phase")
         if (recoveryPhase != null) {
             runProbe(1, recoveryPhase, total = 1) {

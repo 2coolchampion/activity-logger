@@ -30,8 +30,11 @@ internal enum class MigrationStageStop {
 
 internal data class MigrationRollbackReceipt(val through: Long, val cursor: String)
 
-/** Present only in the resumable disposable journal. Journal mutations and outbox inserts share one transaction. */
-internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDatabase) {
+/** Journal mutations and resumable outbox inserts share one transaction. */
+internal class MigrationStageStore(
+    private val releaseRehearsal: Boolean = false,
+    private val writableDatabase: () -> SQLiteDatabase,
+) {
     private data class Session(
         val id: String,
         val connection: FixtureConnection,
@@ -72,14 +75,16 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
         )""")
     }
 
-    fun start(db: SQLiteDatabase, connection: FixtureConnection, notes: List<MigrationNote>) {
+    fun start(db: SQLiteDatabase, connection: FixtureConnection, notes: List<MigrationNote>,
+        sessionId: String = UUID.randomUUID().toString(),
+    ) {
         check(db.inTransaction())
         check(session(db) == null) { "Resume the existing private upload." }
         check(stop(db) == null || stop(db) == MigrationStageStop.CANCELLED)
         db.delete("migration_stage_stop", "slot = 1", null)
         db.insertOrThrow("migration_stage_session", null, ContentValues().apply {
             put("slot", 1)
-            put("id", UUID.randomUUID().toString())
+            put("id", sessionId)
             put("origin", connection.origin)
             put("credential", connection.key)
         })
@@ -235,7 +240,7 @@ internal class MigrationStageStore(private val writableDatabase: () -> SQLiteDat
 
     fun client(): MigrationStageClient {
         val state = checkNotNull(session(writableDatabase())) { "Start a private upload first." }
-        return MigrationStageClient(state.connection, state.id)
+        return MigrationStageClient(state.connection, state.id, releaseRehearsal)
     }
 
     fun clearVerification() {

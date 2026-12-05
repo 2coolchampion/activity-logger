@@ -14,7 +14,11 @@ internal class MigrationStageRejected(val reason: String) : IOException(
 
 internal data class MigrationBatchReceipt(val deletedRevision: Long?, val conflictRevision: Long? = null)
 
-internal class MigrationStageClient(private val connection: FixtureConnection, private val session: String) {
+internal class MigrationStageClient(
+    private val connection: FixtureConnection,
+    private val session: String,
+    private val releaseRehearsal: Boolean = false,
+) {
     fun checkConnection() {
         check(request("").getString("protocol") == "staged-text-v1") { "Select the private migration fixture." }
     }
@@ -88,7 +92,8 @@ internal class MigrationStageClient(private val connection: FixtureConnection, p
     }
 
     private fun request(path: String, body: String? = null): JSONObject {
-        val http = URL("${connection.origin}/v1/staging-fixture$path").openConnection() as HttpsURLConnection
+        val base = if (releaseRehearsal) "/v1/journal-staging/sessions" else "/v1/staging-fixture"
+        val http = URL("${connection.origin}$base$path").openConnection() as HttpsURLConnection
         try {
             http.instanceFollowRedirects = false
             http.connectTimeout = 5_000

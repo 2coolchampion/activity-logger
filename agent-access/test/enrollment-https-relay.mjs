@@ -4,10 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { createServer, request } from 'node:https';
 import { join } from 'node:path';
 
-const startPath = '/v1/replacement/start';
 const snapshotPath = '/v1/replacement/snapshot';
 
-export async function enrollmentHttpsRelay(t, worker, snapshotReply, allowRequest = () => true) {
+export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
+  startPath = '/v1/replacement/start', batchPath, allowRequest = () => true,
+} = {}) {
   const certPath = join(worker.dir, 'enrollment-relay.pem');
   const keyPath = join(worker.dir, 'enrollment-relay.key');
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -17,6 +18,7 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, allowReques
   const requests = [];
   const failures = [];
   let origin;
+  let interruptBatch;
   const relay = createServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
     try {
       const url = new URL(incoming.url, origin);
@@ -37,6 +39,14 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, allowReques
         headers.set(name, name === 'origin' && value === origin ? worker.origin : value);
       }
       const body = await readBody(incoming);
+      if (batchPath && batchPath.test(url.pathname)) {
+        attempt.batch = body.toString('utf8');
+        if (interruptBatch === 'before-commit') {
+          attempt.interrupted = interruptBatch;
+          outgoing.socket.destroy();
+          return;
+        }
+      }
       const response = await fetch(worker.origin + url.pathname + url.search, {
         method: incoming.method, headers, body: body.length ? body : undefined, redirect: 'manual',
         signal: AbortSignal.timeout(15_000),
@@ -51,8 +61,14 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, allowReques
         attempt.started = started;
         result = JSON.stringify(started);
       }
-      if (response.ok && url.pathname === snapshotPath) {
+      if (batchPath && response.ok && url.pathname.endsWith('/checkpoint')) attempt.checkpoint = JSON.parse(result);
+      if (response.ok && snapshotReply && url.pathname === snapshotPath) {
         result = JSON.stringify(await snapshotReply(JSON.parse(result)));
+      }
+      if (attempt.batch && response.ok && interruptBatch === 'after-commit') {
+        attempt.interrupted = interruptBatch;
+        outgoing.socket.destroy();
+        return;
       }
       const responseHeaders = Object.fromEntries([...response.headers].filter(([name]) => !hopHeaders.has(name)));
       outgoing.writeHead(response.status, responseHeaders).end(result);
@@ -69,7 +85,7 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, allowReques
     await new Promise((resolve) => relay.close(resolve));
     assert.deepEqual(failures, [], 'The HTTPS relay must forward the fixture traffic');
   });
-  return { origin, cert, requests, browserRequest: (url, options) => trustedRequest(cert, url, options) };
+  return { origin, cert, requests, interruptBatches(when) { interruptBatch = when; }, browserRequest: (url, options) => trustedRequest(cert, url, options) };
 }
 
 const hopHeaders = new Set([
