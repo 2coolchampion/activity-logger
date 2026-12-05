@@ -42,6 +42,7 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
       if (batchPath && batchPath.test(url.pathname)) {
         attempt.batch = body.toString('utf8');
         if (interruptBatch === 'before-commit') {
+          attempt.interrupted = interruptBatch;
           outgoing.socket.destroy();
           return;
         }
@@ -65,6 +66,7 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
         result = JSON.stringify(await snapshotReply(JSON.parse(result)));
       }
       if (attempt.batch && response.ok && interruptBatch === 'after-commit') {
+        attempt.interrupted = interruptBatch;
         outgoing.socket.destroy();
         return;
       }

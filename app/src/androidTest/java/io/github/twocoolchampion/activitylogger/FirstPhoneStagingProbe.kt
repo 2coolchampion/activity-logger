@@ -68,12 +68,14 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     check(outbox.status() == null)
                     click("Start private upload")
                     node("Private upload pending")
+                    node("Private upload paused. Saved notes are still on this device.")
                     buttonReady("Resume private upload")
                     check(outbox.status()?.batches == 0L && outbox.status()?.pending == true)
                 }
                 "release-after-commit" -> {
                     node("Private upload pending")
                     click("Resume private upload")
+                    node("Private upload paused. Saved notes are still on this device.")
                     buttonReady("Resume private upload")
                     check(outbox.status()?.batches == 0L && outbox.status()?.pending == true)
                 }

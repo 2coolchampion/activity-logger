@@ -61,6 +61,8 @@ test('the regular Android journal prepares a private resumable release stage', {
     assert.match(stdout, /Status: ok/, stdout);
   }
   const batches = () => relay.requests.filter(({ batch }) => batch);
+  const batchOutcomes = () => JSON.stringify(batches().map(({ status, interrupted, replied }) =>
+    ({ status: status ?? null, interrupted: interrupted ?? null, replied: replied === true })));
   const sql = (statement) => JSON.parse(worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--json', '--command', statement))[0].results;
   const rows = () => sql('SELECT session_id, batch_number, request_body FROM staged_text_batches ORDER BY batch_number');
 
@@ -78,14 +80,15 @@ test('the regular Android journal prepares a private resumable release stage', {
   assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 2);
   assert.deepEqual(rows(), []);
   const first = batches()[0];
-  assert.ok(first?.path);
+  assert.equal(first?.interrupted, 'before-commit', batchOutcomes());
   assert.ok(batches().every(({ path, batch }) => path === first.path && batch === first.batch));
 
   relay.interruptBatches('after-commit');
   await phase('release-after-commit');
-  assert.equal(rows().length, 1);
-  assert.equal(rows()[0].request_body, first.batch);
-  assert.ok(batches().some(({ status }) => status === 200));
+  assert.ok(batches().some(({ status, interrupted }) => status === 200 && interrupted === 'after-commit'), batchOutcomes());
+  const committed = rows();
+  assert.equal(committed.length, 1, batchOutcomes());
+  assert.equal(committed[0].request_body, first.batch);
 
   relay.interruptBatches(undefined);
   await phase('release-resume');

@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -194,7 +195,13 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             currentCoroutineContext().ensureActive()
             val batch = outbox.nextBatch()
             if (batch != null) {
-                client.send(batch)
+                try {
+                    client.send(batch)
+                } catch (failure: IOException) {
+                    if (failure is MigrationStageRejected) throw failure
+                    message = "Private upload paused. Saved notes are still on this device."
+                    return
+                }
                 outbox.acknowledge(batch)
                 continue
             }
