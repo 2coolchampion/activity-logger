@@ -47,9 +47,15 @@ export async function releaseStage(request: Request, db: D1Database, journal: st
       const attempt = `journal = ?1 AND id = ?2 AND attempt_hash = ?3 AND installation_id = ?4`;
       const completed = `EXISTS (SELECT 1 FROM release_stage_installations
         WHERE journal = ?1 AND session_id = ?2 AND attempt_hash = ?3 AND installation_id = ?4)`;
+      const emptyStage = `NOT EXISTS (SELECT 1 FROM staged_text_batches WHERE session_id = ?2)`;
       const identifiers = [journal, id, hash, body.data.installationId] as const;
-      const [, outcome] = await db.batch<{ state: string }>([
-        db.prepare(`DELETE FROM release_stage_requests WHERE ${attempt} AND NOT ${completed}`).bind(...identifiers),
+      // Abandon an approved session if the local review became stale before
+      // staging began. This transaction competes with the first private append.
+      const [, , outcome] = await db.batch<{ state: string }>([
+        db.prepare(`DELETE FROM release_stage_requests WHERE ${attempt} AND (NOT ${completed} OR ${emptyStage})`)
+          .bind(...identifiers),
+        db.prepare(`DELETE FROM release_stage_installations WHERE journal = ?1 AND session_id = ?2
+          AND attempt_hash = ?3 AND installation_id = ?4 AND ${emptyStage}`).bind(...identifiers),
         db.prepare(`SELECT CASE WHEN ${completed} THEN 'enrollment_already_recorded'
           WHEN EXISTS (SELECT 1 FROM release_stage_requests WHERE journal = ?1 AND id = ?2)
           THEN 'request_unavailable' ELSE 'cancelled' END AS state`).bind(...identifiers),

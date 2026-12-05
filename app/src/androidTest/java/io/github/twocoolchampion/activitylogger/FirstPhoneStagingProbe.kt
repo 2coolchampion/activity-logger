@@ -39,19 +39,32 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
             click("Prepare private sync (rehearsal)")
             when (phase) {
                 "release-cancel" -> {
-                    signIn()
+                    signIn(2)
                     click("Cancel setup")
                     node("Setup cancelled. Saved notes are still on this device.")
                     check(outbox.status() == null)
                     check(history.getNote(noteId)?.text == savedText)
                 }
+                "release-abandon" -> {
+                    signIn(2)
+                    check(history.saveNote(NoteEditor("release-abandoned-review-note", "Saved during abandoned review",
+                        1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
+                    click("Start private upload")
+                    node("Refresh the preview before uploading changed text.")
+                    check(outbox.status() == null)
+                    click("Cancel setup")
+                    node("Setup cancelled. Saved notes are still on this device.")
+                    node("Sign in as owner")
+                    check(outbox.status() == null)
+                    check(history.getNote("release-abandoned-review-note")?.text == "Saved during abandoned review")
+                }
                 "release-before-commit" -> {
-                    signIn()
+                    signIn(3)
                     check(history.saveNote(NoteEditor("release-stale-preview-note", "Saved while the review was open",
                         1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
                     click("Start private upload")
                     node("Refresh the preview before uploading changed text.")
-                    node("Review 3 saved notes for release-rehearsal-staged")
+                    node("Review 4 saved notes for release-rehearsal-staged")
                     check(outbox.status() == null)
                     click("Start private upload")
                     node("Private upload pending")
@@ -130,11 +143,11 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         check(outbox.status()?.pending == true)
     }
 
-    private fun signIn() {
+    private fun signIn(count: Int) {
         node("Prepare private sync")
         setText(node("rehearsal origin field") { it.isEditable }, arg("fixture_origin"))
         click("Sign in as owner")
-        node("Review 2 saved notes for release-rehearsal-staged")
+        node("Review $count saved notes for release-rehearsal-staged")
         node(savedText)
     }
 

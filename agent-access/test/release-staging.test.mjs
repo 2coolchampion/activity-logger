@@ -66,6 +66,14 @@ test('release staging requires explicit installation-bound consent and stays out
       `UPDATE release_stage_requests SET expires_at_ms = 0 WHERE id = '${expired.requestId}'`);
     assert.deepEqual(await (await cancel(expired)).json(), { canceled: true });
 
+    const unused = await start();
+    const unusedApproval = await approve(unused);
+    assert.equal((await redeem(unused, unusedApproval)).status, 200);
+    assert.deepEqual(await (await cancel(unused)).json(), { canceled: true });
+    assert.deepEqual(await (await cancel(unused)).json(), { canceled: true });
+    assert.equal((await redeem(unused, unusedApproval)).status, 409);
+    assert.equal((await fetchRoute(`/sessions/${unused.requestId}`, unused.credential)).status, 401);
+
     const attempt = await start();
     const approval = await approve(attempt);
     const session = `/sessions/${attempt.requestId}`;
@@ -74,9 +82,6 @@ test('release staging requires explicit installation-bound consent and stays out
     assert.equal((await redeem(attempt, approval, { journalId: 'another-rehearsal-journal' })).status, 400);
     assert.equal((await redeem(attempt, approval)).status, 200);
     assert.equal((await redeem(attempt, approval)).status, 409);
-    const consumed = await cancel(attempt);
-    assert.equal(consumed.status, 409);
-    assert.deepEqual(await consumed.json(), { error: 'enrollment_already_recorded' });
     assert.deepEqual(await (await fetchRoute(session, attempt.credential)).json(), {
       protocol: 'staged-text-v1', journalId: journal, sessionId: attempt.requestId,
     });
@@ -95,6 +100,9 @@ test('release staging requires explicit installation-bound consent and stays out
     const upload = (body) => fetchRoute(session + '/batches', attempt.credential, body);
     assert.equal((await upload({ ...batch, number: 2 })).status, 409);
     assert.equal((await upload(batch)).status, 200); // Discard the receipt and repeat the same immutable bytes.
+    const consumed = await cancel(attempt);
+    assert.equal(consumed.status, 409);
+    assert.deepEqual(await consumed.json(), { error: 'enrollment_already_recorded' });
     await worker.start(rehearsal);
     assert.deepEqual(await (await upload(batch)).json(), { acknowledged: 1 });
     assert.equal((await upload({ ...batch, part: payload + ' ' })).status, 409);
@@ -122,4 +130,23 @@ test('release staging requires explicit installation-bound consent and stays out
     const denied = await agent.call('list_synced_notes', { execution_id: query.execution_id });
     assert.equal(denied.isError, true);
     assert.doesNotMatch(JSON.stringify(denied.content), /Private text|count/);
+
+    const raceJournal = 'release-rehearsal-race';
+    worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
+      `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${raceJournal}', 0)`);
+    await worker.start({ ...rehearsal, RELEASE_SYNC_JOURNAL: raceJournal });
+    const competing = await start();
+    assert.equal((await redeem(competing, await approve(competing), { journalId: raceJournal })).status, 200);
+    const [cancellation, firstBatch] = await Promise.all([
+      cancel(competing), fetchRoute(`/sessions/${competing.requestId}/batches`, competing.credential, batch),
+    ]);
+    if (cancellation.status === 200) {
+      assert.ok([401, 409].includes(firstBatch.status));
+      assert.equal((await fetchRoute(`/sessions/${competing.requestId}`, competing.credential)).status, 401);
+    } else {
+      assert.equal(firstBatch.status, 200);
+      assert.equal(cancellation.status, 409);
+      assert.deepEqual(await cancellation.json(), { error: 'enrollment_already_recorded' });
+      assert.equal((await fetchRoute(`/sessions/${competing.requestId}`, competing.credential)).status, 200);
+    }
   });

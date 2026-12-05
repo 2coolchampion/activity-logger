@@ -68,9 +68,14 @@ test('the regular Android journal prepares a private resumable release stage', {
   assert.equal(relay.requests.filter(({ path }) => path.endsWith('/cancel')).length, 1);
   assert.equal(relay.requests.filter(({ path }) => path.endsWith('/redeem')).length, 0);
   assert.deepEqual(rows(), []);
+  await phase('release-abandon', true);
+  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 1);
+  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/cancel') && status === 200).length, 2);
+  assert.deepEqual(batches(), []);
+  assert.deepEqual(rows(), []);
   relay.interruptBatches('before-commit');
   await phase('release-before-commit', true);
-  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 1);
+  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 2);
   assert.deepEqual(rows(), []);
   const first = batches()[0];
   assert.ok(first?.path);
@@ -88,7 +93,7 @@ test('the regular Android journal prepares a private resumable release stage', {
   assert.ok(staged.length >= 4);
   assert.equal(new Set(staged.map(({ session_id }) => session_id)).size, 1);
   assert.deepEqual(staged.map(({ batch_number }) => batch_number), staged.map((_, index) => index + 1));
-  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 1);
+  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 2);
   const latest = new Map();
   for (const { request_body: body } of staged) {
     const event = JSON.parse(body);
@@ -114,7 +119,7 @@ test('the regular Android journal prepares a private resumable release stage', {
   assert.deepEqual(checkpoint.checkpoint, {
     through: staged.length, sequence: staged.length, manifest: hash('staged-text-v1\n' + lines.join('')),
   });
-  t.diagnostic('Private checkpoint matched saved text and history after starting four disposable Android processes.');
+  t.diagnostic('Private checkpoint matched saved text and history across five disposable Android processes.');
 });
 
 function readBrowserUrl(stream) {
