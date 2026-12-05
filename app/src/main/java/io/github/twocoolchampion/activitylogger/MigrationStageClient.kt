@@ -66,18 +66,24 @@ internal class MigrationStageClient(
             proof.getString("manifest") == checkpoint.manifest) { "The private stage differs from the saved checkpoint." }
     }
 
-    fun activation(checkpoint: MigrationStageCheckpoint): String? =
-        activationCursor(request("/$session/activation"), checkpoint)
+    fun reconcileActivation(checkpoint: MigrationStageCheckpoint, onCheckpointChanged: () -> Unit): String {
+        try {
+            return activationCursor(request("/$session/activation"), checkpoint) ?: activate(checkpoint)
+        } catch (rejected: MigrationStageRejected) {
+            if (rejected.reason == "checkpoint_changed" && request("/$session/activation").getString("state") == "staged") {
+                onCheckpointChanged()
+            }
+            throw rejected
+        }
+    }
 
-    fun activate(checkpoint: MigrationStageCheckpoint): String {
+    private fun activate(checkpoint: MigrationStageCheckpoint): String {
         val body = JSONObject().put("through", checkpoint.through).put("sequence", checkpoint.sequence)
             .put("manifest", checkpoint.manifest).toString()
         return checkNotNull(activationCursor(request("/$session/activation", body), checkpoint)) {
             "The fixture has not confirmed activation."
         }
     }
-
-    fun stillStaged(): Boolean = request("/$session/activation").getString("state") == "staged"
 
     private fun activationCursor(result: JSONObject, checkpoint: MigrationStageCheckpoint): String? {
         val state = result.getString("state")

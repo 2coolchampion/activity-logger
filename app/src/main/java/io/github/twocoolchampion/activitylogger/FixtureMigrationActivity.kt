@@ -360,12 +360,7 @@ internal class MigrationFixtureJournal(
         val client = stage.client()
         val checkpoint = activation.checkpoint
         if (activation.cursor == null) {
-            val cursor = try {
-                client.activation(checkpoint) ?: client.activate(checkpoint)
-            } catch (rejected: MigrationStageRejected) {
-                if (rejected.reason == "checkpoint_changed" && client.stillStaged()) stage.rejectActivation(checkpoint)
-                throw rejected
-            }
+            val cursor = client.reconcileActivation(checkpoint) { stage.rejectActivation(checkpoint) }
             stage.recordActivation(checkpoint, cursor)
         }
         sendPending(stage, client, live = true)

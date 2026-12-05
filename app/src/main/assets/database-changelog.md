@@ -1,3 +1,9 @@
+## 2026-12-05 · Database v3 · Verified release activation rehearsal · Drive backups v1 and v2
+
+The normal-journal rehearsal uses the existing SQLite activation row for explicit owner consent to a verified private stage. The row records the batch and event positions and manifest, then stores the Worker’s opaque activation cursor after an accepted reply or status reconciliation. Later saves remain in the SQLite outbox awaiting sync. Batch and event positions count progress and have no timestamp meaning. Regular journal storage and Drive v1 and v2 backup and restore behavior are unchanged.
+
+The release rehearsal records the exact accepted snapshot, retired note identities and matching cursor. After the owner confirms the stage, the Worker fences legacy selected-copy publication while preserving stored copies for cleanup.
+
 ## 2026-12-05 · Database v3 · Private first-phone staging rehearsal · Drive backups v1 and v2
 
 The normal-journal rehearsal uses the existing SQLite migration-stage outbox tables to save a private session, batch position, immutable pending payload, and subsequent note and deletion events. The default configuration uses the regular journal path. Note and recording metadata retain their previous storage and units. Drive v1 and v2 preserve their existing read, backup and restore behavior. Batch and event positions count progress and have no timestamp meaning.

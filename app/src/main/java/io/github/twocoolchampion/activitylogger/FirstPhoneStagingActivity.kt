@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -23,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -52,6 +54,7 @@ class FirstPhoneStagingActivity : ComponentActivity() {
         setup.open(intent.data)
         setContent {
             var origin by rememberSaveable { mutableStateOf("") }
+            var activationReview by remember { mutableStateOf<MigrationStageCheckpoint?>(null) }
             val attempt = setup.attempt
             val stage = setup.stage
             val preview = setup.preview
@@ -66,8 +69,24 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                             setup.message?.let { Text(it) }
                             when {
                                 stage != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(if (stage.verified != null && !stage.pending) "Private upload verified" else "Private upload pending")
-                                    Button(onClick = setup::upload, enabled = !setup.busy) { Text("Resume private upload") }
+                                    val activation = stage.activation
+                                    val verified = stage.verified
+                                    when {
+                                        activation?.cursor != null -> Text("Journal activated")
+                                        activation != null -> {
+                                            Text("Activation pending")
+                                            Button(onClick = setup::checkActivation, enabled = !setup.busy) { Text("Check activation") }
+                                        }
+                                        verified != null && !stage.pending -> {
+                                            Text("Private upload verified")
+                                            Button(onClick = { activationReview = verified }, enabled = !setup.busy) { Text("Review activation") }
+                                        }
+                                        else -> {
+                                            Text("Private upload pending")
+                                            Button(onClick = setup::upload, enabled = !setup.busy) { Text("Resume private upload") }
+                                        }
+                                    }
+                                    if (activation != null && stage.pending) Text("Later saves are waiting to sync.")
                                 }
                                 attempt?.approval != null && preview != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Review ${preview.notes.size} saved notes for ${attempt.journalId}")
@@ -96,6 +115,22 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                             Text(note.log.text.ifEmpty { "Cleared saved note" })
                         }
                     }
+                }
+                activationReview?.let { checkpoint ->
+                    AlertDialog(
+                        onDismissRequest = { activationReview = null },
+                        title = { Text("Activate verified journal?") },
+                        text = { Text("Activate this verified text, formatting and edit history for approved sync access. Separate selected copies will stop being shared and stay available for owner cleanup.") },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                activationReview = null
+                                setup.activate(checkpoint)
+                            }, enabled = !setup.busy) { Text("Activate journal") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { activationReview = null }) { Text("Keep private") }
+                        },
+                    )
                 }
             }
         }
@@ -128,7 +163,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             if (callback != null) deferredCallback = callback
             return
         }
-        run { handleOpen(callback) }
+        run {
+            handleOpen(callback)
+            reconcileActivation()
+        }
     }
 
     private fun handleOpen(callback: Uri?) {
@@ -187,8 +225,32 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
 
     fun upload() = run { drain() }
 
+    fun activate(checkpoint: MigrationStageCheckpoint) = run {
+        checkNotNull(history.migrationStage).confirmActivation(checkpoint)
+        refreshState()
+        reconcileActivation()
+    }
+
+    fun checkActivation() = run { reconcileActivation() }
+
+    private fun reconcileActivation() {
+        val outbox = checkNotNull(history.migrationStage)
+        val activation = outbox.status()?.activation ?: return
+        if (activation.cursor != null) return
+        val checkpoint = activation.checkpoint
+        val cursor = try {
+            outbox.client().reconcileActivation(checkpoint) { outbox.rejectActivation(checkpoint) }
+        } catch (failure: IOException) {
+            if (failure is MigrationStageRejected) throw failure
+            message = "Activation response interrupted. Your saves remain on this device."
+            return
+        }
+        outbox.recordActivation(checkpoint, cursor)
+    }
+
     private suspend fun drain() {
         val outbox = checkNotNull(history.migrationStage)
+        check(outbox.status()?.activation == null) { "Activation has already been confirmed for this stage." }
         val client = outbox.client()
         outbox.clearVerification()
         while (true) {

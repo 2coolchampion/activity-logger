@@ -34,7 +34,17 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         probe.addMonitor(browser)
         val launcher = probe.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
-            if (phase == "release-resume") saveLaterInEditor()
+            if (phase == "release-resume") {
+                saveInEditor(laterText)
+                history.moveToTrash(deletedId, System.currentTimeMillis())
+                check(outbox.status()?.pending == true)
+            }
+            if (phase == "release-activation-restart") {
+                val pendingActivation = checkNotNull(outbox.status()?.activation)
+                check(pendingActivation.cursor == null)
+                saveInEditor(afterConfirmationText)
+                check(outbox.status()?.pending == true)
+            }
             click("Open journal menu")
             click("Prepare private sync (rehearsal)")
             when (phase) {
@@ -94,6 +104,34 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     click("Backup and restore")
                     node("Backup and restore")
                 }
+                "release-activation-cancel" -> {
+                    click("Review activation")
+                    node("Activate verified journal?")
+                    click("Keep private")
+                    node("Private upload verified")
+                    check(outbox.status()?.activation == null)
+                    check(history.getNote(noteId)?.text == savedText)
+                }
+                "release-activation-lost" -> {
+                    val reviewed = checkNotNull(outbox.status()?.verified)
+                    click("Review activation")
+                    click("Activate journal")
+                    node("Activation response interrupted. Your saves remain on this device.")
+                    buttonReady("Check activation")
+                    check(outbox.status()?.activation == MigrationActivation(reviewed, cursor = null))
+                }
+                "release-activation-restart" -> {
+                    node("Journal activated")
+                    node("Later saves are waiting to sync.")
+                    val status = checkNotNull(outbox.status())
+                    val activation = checkNotNull(status.activation)
+                    check(activation.cursor != null && status.batches == activation.checkpoint.through && status.pending)
+                    check(history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == afterConfirmationText })
+                    check(history.getNote(noteId)?.text == savedText)
+                    check(history.getNote(deletedId)?.trashedAtMillis != null)
+                    verifyRestoredRecording(history.audioFile(recordingId))
+                    verifyDriveGenerations()
+                }
                 else -> error("Unknown release staging phase $phase")
             }
         } finally {
@@ -134,15 +172,13 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         }
     }
 
-    private fun saveLaterInEditor() {
+    private fun saveInEditor(text: String) {
         click("Add text note")
         val editor = node("regular note editor") { it.isEditable && it.contentDescription?.toString() == "Note content" }
-        setText(editor, laterText)
-        node("later local note text") { it.isEditable && it.text?.toString() == laterText }
+        setText(editor, text)
+        node("later local note text") { it.isEditable && it.text?.toString() == text }
         click("Back")
-        await("ordinary journal save") { history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == laterText } }
-        history.moveToTrash(deletedId, System.currentTimeMillis())
-        check(outbox.status()?.pending == true)
+        await("ordinary journal save") { history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == text } }
     }
 
     private fun signIn(count: Int) {
@@ -214,5 +250,6 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         const val recordingId = "release-local-recording"
         const val savedText = "Formatted text 🌱"
         const val laterText = "Saved later through the regular editor."
+        const val afterConfirmationText = "Saved after the activation response was lost."
     }
 }
