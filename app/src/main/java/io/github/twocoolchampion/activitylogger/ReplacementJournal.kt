@@ -11,6 +11,7 @@ internal class ReplacementJournal(context: Context) {
     private val root = File(context.noBackupFilesDir, "replacement-journal")
     val waveforms = VoiceWaveforms(File(root, "waveforms"))
     val history = VoiceHistory(MigrationFixtureContext(context, root), waveforms, enableReplacement = true)
+    val backup by lazy { ReplacementFixtureBackup(context, root, history, ::enrollment) }
     private val cache = checkNotNull(history.replacementCache)
 
     init { check(root.isDirectory || root.mkdirs()) }
@@ -77,6 +78,30 @@ internal class ReplacementCache(private val database: () -> SQLiteDatabase) {
 
     private fun cursor(db: SQLiteDatabase): String? =
         db.rawQuery("SELECT cursor FROM replacement_enrollment", null).use { if (it.moveToFirst()) it.getString(0) else null }
+
+    fun recoveryCheckpoint(db: SQLiteDatabase, note: (String) -> TextLog?): EnrolledFixtureCheckpoint? {
+        check(db.inTransaction())
+        val checkpoint = cursor(db) ?: return null
+        val accepted = mutableMapOf<String, TextLog>()
+        val retired = mutableSetOf<String>()
+        db.rawQuery("""SELECT revisions.id, revisions.retired,
+            revisions.revision IS NOT revisions.write_revision OR EXISTS (
+                SELECT 1 FROM replacement_events WHERE note_id = revisions.id
+            ) FROM replacement_revisions revisions WHERE revisions.revision IS NOT NULL""", null).use { rows ->
+            while (rows.moveToNext()) {
+                val id = rows.getString(0)
+                if (rows.getInt(1) != 0) {
+                    retired.add(id)
+                } else {
+                    // Pending, acknowledged-but-unapplied, and rejected saves may have changed the local row.
+                    if (rows.getInt(2) != 0) return null
+                    val saved = note(id)?.takeUnless(TextLog::draft) ?: return null
+                    accepted[id] = saved.copy(trashedAtMillis = null)
+                }
+            }
+        }
+        return EnrolledFixtureCheckpoint(checkpoint, accepted, retired)
+    }
 
     fun install(
         db: SQLiteDatabase,

@@ -22,7 +22,7 @@ const replacementNote = 'Adjusted the rear brake.';
 const createdAt = Date.parse('2026-12-01T10:00:00Z');
 
 test('a replacement Android phone reviews, retries, and joins the activated journal through browser sign-in',
-  { timeout: 300_000 }, async (t) => {
+  { timeout: 360_000 }, async (t) => {
     assert.match(serial ?? '', /^emulator-\d+$/, 'Select a disposable Android emulator with ANDROID_SERIAL');
     await adb('install', '-r', '../app/build/outputs/apk/debug/app-debug.apk');
     await adb('install', '-r', '../app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
@@ -40,7 +40,9 @@ test('a replacement Android phone reviews, retries, and joins the activated jour
     let heldSnapshot;
     let snapshotDownloads = 0;
     let changesDuringDownload;
+    let checkingDriveRecovery = false;
     const relay = await enrollmentHttpsRelay(t, worker, async (envelope) => {
+      if (checkingDriveRecovery) return envelope;
       snapshotDownloads++;
       if (snapshotDownloads > 2) throw new Error('Joining and reopening should need only the failed download and its Retry');
       if (heldSnapshot) return heldSnapshot;
@@ -116,6 +118,25 @@ test('a replacement Android phone reviews, retries, and joins the activated jour
     const oldSnapshot = await oldPhone.read('/snapshot');
     assert.deepEqual(oldSnapshot.retired, [changesDuringDownload.changes[1], alreadyRetired]);
     t.diagnostic('The old phone read the replacement save and remained able to write. A fresh Android process reopened the verified cache and caught up to the later old-phone edit.');
+
+    checkingDriveRecovery = true;
+    const beforeDriveRecovery = relay.requests.length;
+    await phase('replacement-drive-recovery');
+    assert.ok(relay.requests.slice(beforeDriveRecovery).every(({ path }) => path !== replacementPath + '/snapshot'),
+      'Recovery should use the locally verified checkpoint without downloading the snapshot again');
+    const restoredText = 'Discard this synthetic note during staging';
+    const recovered = await oldPhone.changes(final.cursor);
+    const [copy, edit] = recovered.changes;
+    assert.equal(recovered.changes.length, 2);
+    assert.equal(copy.text, restoredText);
+    assert.equal(edit.text, restoredText + '. Added after recovery.');
+    assert.notEqual(copy.noteId, retiredBeforeJoin);
+    assert.equal(edit.noteId, copy.noteId);
+    assert.equal(copy.revision, 1);
+    assert.equal(edit.revision, 2);
+    assert.equal(edit.migration.created_at_ms, copy.migration.created_at_ms);
+    assert.deepEqual((await oldPhone.read('/snapshot')).retired, oldSnapshot.retired);
+    t.diagnostic('After confirmed enrollment, Android inspected an older synthetic backup, copied retired text as a new note, and verified the original, new, edited, and unchanged backup generations.');
   });
 
 async function activateOldPhone(worker) {

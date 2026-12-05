@@ -505,6 +505,16 @@ internal class VoiceHistory(
         return applied
     }
 
+    @Synchronized
+    fun replacementRecoveryCheckpoint(): EnrolledFixtureCheckpoint? {
+        val replacement = checkNotNull(replacementCache)
+        open()
+        val db = database.writableDatabase
+        return db.stageTransaction {
+            replacement.recoveryCheckpoint(db) { id -> queryNote("WHERE id = ?", arrayOf(id)) }
+        }
+    }
+
     private fun writeAcceptedText(db: SQLiteDatabase, accepted: AcceptedText) {
         val local = queryNote("WHERE id = ?", arrayOf(accepted.id))
         val trashedAt = local?.trashedAtMillis

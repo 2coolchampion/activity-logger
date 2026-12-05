@@ -36,7 +36,11 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun FixtureBackupScreen(
-    journal: MigrationFixtureJournal,
+    history: VoiceHistory,
+    loadGenerations: () -> List<BackupGeneration>,
+    inspectRecovery: ((BackupGeneration) -> List<RecoveredDriveEntry>)?,
+    restore: ((BackupGeneration, (() -> Unit) -> Unit) -> Unit)?,
+    backUp: (() -> BackupCommit)?,
     onBack: () -> Unit,
     onCopy: (String) -> Unit,
     playingPath: String?,
@@ -84,9 +88,22 @@ internal fun FixtureBackupScreen(
                 Text("Backup and restore", style = MaterialTheme.typography.headlineSmall)
             }
             Text("Fixture Drive storage · offline")
+            if (backUp != null) OutlinedButton(enabled = !working, onClick = {
+                stopPlayback()
+                runOnIo({
+                    backUp()
+                    loadGenerations()
+                }) {
+                    generations = it
+                    inspected = null
+                    message = "Fixture backup verified."
+                }
+            }) {
+                Text("Back up now")
+            }
             OutlinedButton(enabled = !working, onClick = {
                 stopPlayback()
-                runOnIo(journal::generations) {
+                runOnIo(loadGenerations) {
                     generations = it
                     inspected = null
                 }
@@ -99,11 +116,11 @@ internal fun FixtureBackupScreen(
             }
             generations?.takeIf { inspected == null }?.let { available ->
                 BackupGenerationList(available, working, date) { generation ->
-                    if (journal.recovery) {
+                    if (inspectRecovery != null) {
                         stopPlayback()
-                        runOnIo({ journal.inspectRecovery(generation) }) { inspected = it }
+                        runOnIo({ inspectRecovery(generation) }) { inspected = it }
                     } else {
-                        runOnIo({ journal.history.restoreEligibility().requireEmpty() }) { selection = generation }
+                        runOnIo({ history.restoreEligibility().requireEmpty() }) { selection = generation }
                     }
                 }
             }
@@ -115,7 +132,7 @@ internal fun FixtureBackupScreen(
             selection = null
             runOnIo({
                 val operation = currentCoroutineContext()
-                journal.restore(generation) { activate ->
+                checkNotNull(restore)(generation) { activate ->
                     operation.ensureActive()
                     activate()
                 }
