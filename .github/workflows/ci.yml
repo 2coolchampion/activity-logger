@@ -109,6 +109,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
+          # Free unused preinstalled SDK/runtime directories so the AVD's 7.4 GB userdata-space check passes after Gradle builds.
+          sudo rm -rf /usr/local/lib/android/sdk/ndk /usr/share/dotnet
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           export ANDROID_AVD_HOME="$RUNNER_TEMP/activity-logger-avd"
@@ -116,12 +118,9 @@ jobs:
           avdmanager create avd --name activity-logger-fixture --device pixel_2 \
             --package 'system-images;android-30;default;x86_64'
           test -f "$ANDROID_AVD_HOME/activity-logger-fixture.ini"
-          avd_config="$ANDROID_AVD_HOME/activity-logger-fixture.avd/config.ini"
-          sed -i '/^disk\.dataPartition\.size=/d' "$avd_config"
-          echo 'disk.dataPartition.size=2048M' >> "$avd_config"
           emulator_log="$RUNNER_TEMP/activity-logger-emulator.log"
           "$ANDROID_HOME/emulator/emulator" -avd activity-logger-fixture \
-            -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -partition-size 2048 -port 5554 > "$emulator_log" 2>&1 &
+            -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -port 5554 > "$emulator_log" 2>&1 &
           emulator_pid=$!
           trap 'status=$?; kill "$emulator_pid" 2>/dev/null || true; if (( status )); then tail -100 "$emulator_log"; fi' EXIT
           export ANDROID_SERIAL=emulator-5554
