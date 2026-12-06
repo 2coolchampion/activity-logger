@@ -185,11 +185,16 @@ async function signIn(request: Request, url: URL, db: D1Database, journal: strin
   const form = await readOwnerForm(request, url, page);
   if (form instanceof Response) return form;
   if (!matchesOwnerCode(form.get('code') ?? '', ownerCode)) return page('<p>The owner access code was rejected.</p>', 401);
+  const native = request.headers.get('Accept') === 'application/json';
+  const attempt = native ? request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] : undefined;
+  if (native && (!attempt || attempt === ownerCode)) return error('unauthorized', 401);
   const approval = Array.from(crypto.getRandomValues(new Uint8Array(32)), (part) => part.toString(16).padStart(2, '0')).join('');
   const result = await db.prepare(`UPDATE release_stage_requests SET owner = ?3, approval_hash = ?4,
-      approval_expires_at_ms = min(expires_at_ms, ${databaseNow} + 300000) WHERE ${filter}`)
-    .bind(journal, id, owner, await digest(approval)).run();
+      approval_expires_at_ms = min(expires_at_ms, ${databaseNow} + 300000) WHERE ${filter}
+      ${attempt ? 'AND attempt_hash = ?5' : ''}`)
+    .bind(journal, id, owner, await digest(approval), ...(attempt ? [await digest(attempt)] : [])).run();
   if (!result.meta.changes) return unavailable();
+  if (native) return reply({ requestId: id, approval });
   return page(`<p>Review and approve the private upload in Activity Logger.</p>
 <p><a href="${callback}?requestId=${id}&amp;approval=${approval}">Return to Activity Logger</a></p>`);
 }

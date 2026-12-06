@@ -64,7 +64,10 @@ internal class VoiceHistory(
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
     private val enrolledFixture = EnrolledFixtureStore().takeIf { enableEnrolledFixture }
-    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal) MigrationStageStore(releaseStagingRehearsal) {
+    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal) MigrationStageStore(
+        releaseStagingRehearsal,
+        if (BuildConfig.ENABLE_HANDSET_REHEARSAL) HandsetRehearsalTls(context) else null,
+    ) {
         open()
         database.writableDatabase
     } else null

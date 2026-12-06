@@ -33,6 +33,7 @@ internal data class MigrationRollbackReceipt(val through: Long, val cursor: Stri
 /** Journal mutations and resumable outbox inserts share one transaction. */
 internal class MigrationStageStore(
     private val releaseRehearsal: Boolean = false,
+    private val handsetTls: HandsetRehearsalTls? = null,
     private val writableDatabase: () -> SQLiteDatabase,
 ) {
     private data class Session(
@@ -240,7 +241,7 @@ internal class MigrationStageStore(
 
     fun client(): MigrationStageClient {
         val state = checkNotNull(session(writableDatabase())) { "Start a private upload first." }
-        return MigrationStageClient(state.connection, state.id, releaseRehearsal)
+        return MigrationStageClient(state.connection, state.id, releaseRehearsal, handsetTls?.pinFor(state.connection.origin))
     }
 
     fun clearVerification() {

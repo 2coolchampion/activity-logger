@@ -304,7 +304,7 @@ open class MainActivity : ComponentActivity() {
                         status = status,
                         saved = if (ordinaryJournal) VoiceUndo.recentSave.collectAsStateWithLifecycle().value else null,
                         history = history,
-                        noteSharing = if (ordinaryJournal) journalApp.noteSharing else null,
+                        noteSharing = if (ordinaryJournal && !BuildConfig.ENABLE_HANDSET_REHEARSAL) journalApp.noteSharing else null,
                         editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
                         savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
                         journalUndo = journalUndo.collectAsStateWithLifecycle().value,
@@ -366,7 +366,7 @@ open class MainActivity : ComponentActivity() {
                             }
                         },
                         onSettings = { openAppSettings() },
-                        onBackup = { showBackup = true },
+                        onBackup = if (BuildConfig.ENABLE_HANDSET_REHEARSAL) null else ({ showBackup = true }),
                         onFixtureSync = if (ordinaryJournal && BuildConfig.ENABLE_FIXTURE_SYNC && !recordFromWidget && !noteFromWidget) {
                             { startActivity(Intent(this@MainActivity, FixtureSyncActivity::class.java)) }
                         } else null,

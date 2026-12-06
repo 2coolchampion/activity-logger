@@ -8,6 +8,7 @@ plugins {
 
 val fixtureSyncUpgradeFrom = providers.gradleProperty("fixtureSyncUpgradeFrom").isPresent
 val releaseStagingRehearsal = providers.gradleProperty("releaseStagingRehearsal").orNull == "true"
+val handsetRehearsalTest = providers.gradleProperty("handsetRehearsalTest").orNull == "true"
 
 android {
     namespace = "io.github.twocoolchampion.activitylogger"
@@ -25,6 +26,7 @@ android {
         buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "false")
         buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "false")
         buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "false")
+        buildConfigField("boolean", "ENABLE_HANDSET_REHEARSAL", "false")
         manifestPlaceholders["releaseStagingRehearsal"] = "false"
     }
 
@@ -48,8 +50,17 @@ android {
             buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
+        create("handsetRehearsal") {
+            applicationIdSuffix = ".rehearsal"
+            versionNameSuffix = "-rehearsal"
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "true")
+            buildConfigField("boolean", "ENABLE_HANDSET_REHEARSAL", "true")
+        }
     }
     sourceSets.named("phoneTest") { manifest.srcFile("src/debug/AndroidManifest.xml") }
+    if (handsetRehearsalTest) testBuildType = "handsetRehearsal"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

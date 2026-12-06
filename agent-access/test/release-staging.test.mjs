@@ -78,6 +78,24 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.equal((await redeem(unused, unusedApproval)).status, 409);
     assert.equal((await fetchRoute(`/sessions/${unused.requestId}`, unused.credential)).status, 401);
 
+    const handset = await start();
+    const nativeSignIn = (secret, code = worker.ownerCode) => fetch(handset.signInUrl, { method: 'POST', headers: {
+      Origin: worker.origin, 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json',
+      ...(secret ? { Authorization: `Bearer ${secret}` } : {}),
+    }, body: new URLSearchParams({ code }) });
+    assert.equal((await nativeSignIn()).status, 401);
+    assert.equal((await nativeSignIn(key())).status, 409);
+    assert.equal((await nativeSignIn(handset.secret, key())).status, 401);
+    const nativeApproved = await nativeSignIn(handset.secret);
+    assert.equal(nativeApproved.status, 200);
+    const { requestId, approval: nativeApproval } = await nativeApproved.json();
+    assert.equal(requestId, handset.requestId);
+    assert.match(nativeApproval, /^[a-f0-9]{64}$/);
+    assert.equal((await nativeSignIn(handset.secret)).status, 409);
+    assert.equal((await redeem(handset, nativeApproval)).status, 200);
+    assert.equal((await redeem(handset, nativeApproval)).status, 409);
+    assert.equal((await cancel(handset)).status, 200);
+
     const attempt = await start();
     const approval = await approve(attempt);
     const session = `/sessions/${attempt.requestId}`;

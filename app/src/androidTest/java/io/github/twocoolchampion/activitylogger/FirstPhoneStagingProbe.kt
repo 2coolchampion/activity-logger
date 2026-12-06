@@ -18,7 +18,9 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
     private val outbox = checkNotNull(history.migrationStage)
 
     fun run(phase: String) {
-        trustFixtureCertificate(Base64.decode(arg("fixture_cert"), Base64.DEFAULT))
+        if (!BuildConfig.ENABLE_HANDSET_REHEARSAL) {
+            trustFixtureCertificate(Base64.decode(arg("fixture_cert"), Base64.DEFAULT))
+        }
         automation.serviceInfo = automation.serviceInfo.apply {
             flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
         }
@@ -75,7 +77,7 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     check(outbox.status() == null)
                     click("Cancel setup")
                     node("Setup cancelled. Saved notes are still on this device.")
-                    node("Sign in as owner")
+                    node(connectLabel)
                     check(outbox.status() == null)
                     check(history.getNote("release-abandoned-review-note")?.text == "Saved during abandoned review")
                 }
@@ -91,7 +93,7 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                 }
                 "release-discard-restart" -> {
                     node("Private upload discarded. Saved notes are still on this device.")
-                    node("Sign in as owner")
+                    node(connectLabel)
                     check(outbox.status()?.stopping == MigrationStageStop.CANCELLED)
                     check(history.getNote(noteId)?.text == savedText)
                 }
@@ -126,10 +128,12 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     check(history.backupEntries().any { it.id == recordingId })
                     verifyRestoredRecording(history.audioFile(recordingId))
                     verifyDriveGenerations()
-                    click("Back")
-                    click("Open journal menu")
-                    click("Backup and restore")
-                    node("Backup and restore")
+                    if (!BuildConfig.ENABLE_HANDSET_REHEARSAL) {
+                        click("Back")
+                        click("Open journal menu")
+                        click("Backup and restore")
+                        node("Backup and restore")
+                    }
                 }
                 "release-activation-cancel" -> {
                     click("Review activation")
@@ -261,19 +265,35 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         await("ordinary journal save") { history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == text } }
     }
 
+    private val connectLabel get() = if (BuildConfig.ENABLE_HANDSET_REHEARSAL) "Connect to rehearsal" else "Sign in as owner"
+
     private fun signIn(count: Int) {
         node("Prepare private sync")
-        setText(node("rehearsal origin field") { it.isEditable }, arg("fixture_origin"))
-        click("Sign in as owner")
+        setText(field("rehearsal-origin"), arg("fixture_origin"))
+        if (BuildConfig.ENABLE_HANDSET_REHEARSAL) {
+            val pin = arg("fixture_fingerprint")
+            if (args.getString("release_staging_phase") == "release-cancel") {
+                val wrongPin = (if (pin.first() == '0') "1" else "0") + pin.drop(1)
+                setText(field("rehearsal-certificate"), wrongPin)
+                click(connectLabel)
+                node("Could not verify the rehearsal host certificate. Check the fingerprint and the host.")
+            }
+            setText(field("rehearsal-certificate"), pin)
+            click(connectLabel)
+            setText(field("rehearsal-owner-code"), arg("fixture_owner_code"))
+            click("Approve rehearsal")
+        } else click(connectLabel)
         node("Review $count saved notes for release-rehearsal-staged")
         node(savedText)
     }
+
+    private fun field(id: String) = node(id) { it.isEditable && it.viewIdResourceName == id }
 
     private fun arg(key: String) = checkNotNull(args.getString(key)) { "Missing instrumentation argument $key" }
 
     private fun setText(node: AccessibilityNodeInfo, text: String) {
         val value = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
-        check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value)) { "Could not set $text" }
+        check(node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value)) { "Could not set the rehearsal field" }
     }
 
     private fun buttonReady(label: String) = node(label) { candidate ->

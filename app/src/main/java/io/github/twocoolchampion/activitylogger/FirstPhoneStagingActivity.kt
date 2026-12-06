@@ -28,11 +28,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.IOException
 import java.util.UUID
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -44,6 +50,7 @@ import org.json.JSONObject
 class FirstPhoneStagingActivity : ComponentActivity() {
     private val setup by viewModels<FirstPhoneStaging>()
 
+    @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) {
@@ -54,6 +61,8 @@ class FirstPhoneStagingActivity : ComponentActivity() {
         setup.open(intent.data)
         setContent {
             var origin by rememberSaveable { mutableStateOf("") }
+            var certificatePin by rememberSaveable { mutableStateOf("") }
+            var ownerCode by remember { mutableStateOf("") }
             var activationReview by remember { mutableStateOf<MigrationStageCheckpoint?>(null) }
             var stopReview by remember { mutableStateOf<MigrationStageStop?>(null) }
             val attempt = setup.attempt
@@ -62,12 +71,14 @@ class FirstPhoneStagingActivity : ComponentActivity() {
             val preview = setup.preview
             val openSignIn: (String) -> Unit = { url -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             JournalTheme(JournalAppearance.SYSTEM) {
-                Scaffold { insets ->
+                Scaffold(Modifier.semantics { testTagsAsResourceId = true }) { insets ->
                     LazyColumn(Modifier.fillMaxSize().padding(insets).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             JournalBackButton(onClick = ::finish)
                             Text("Prepare private sync", style = MaterialTheme.typography.headlineSmall)
-                            Text("Release rehearsal · Your journal stays usable on this device. Recordings and Drive backups stay available.")
+                            Text(if (BuildConfig.ENABLE_HANDSET_REHEARSAL) {
+                                "Disposable rehearsal · Use synthetic notes only. Recordings stay on this device."
+                            } else "Release rehearsal · Your journal stays usable on this device. Recordings and Drive backups stay available.")
                             setup.message?.let { Text(it) }
                             if (discarded) Text("Private upload discarded. Saved notes are still on this device.")
                             when {
@@ -121,18 +132,35 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                                     TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
                                 }
                                 attempt != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        if (attempt.approval != null) setup.refresh() else openSignIn(attempt.signInUrl)
-                                    }, enabled = !setup.busy) {
-                                        Text(if (attempt.approval != null) "Refresh saved text" else "Open owner sign-in")
+                                    if (BuildConfig.ENABLE_HANDSET_REHEARSAL && attempt.approval == null) {
+                                        OutlinedTextField(ownerCode, { ownerCode = it }, Modifier.fillMaxWidth().testTag("rehearsal-owner-code"),
+                                            label = { Text("Rehearsal owner code") }, singleLine = true,
+                                            visualTransformation = PasswordVisualTransformation())
+                                        Button(onClick = {
+                                            setup.signIn(ownerCode)
+                                            ownerCode = ""
+                                        }, enabled = !setup.busy && ownerCode.isNotBlank()) { Text("Approve rehearsal") }
+                                    } else {
+                                        Button(onClick = {
+                                            if (attempt.approval != null) setup.refresh() else openSignIn(attempt.signInUrl)
+                                        }, enabled = !setup.busy) {
+                                            Text(if (attempt.approval != null) "Refresh saved text" else "Open owner sign-in")
+                                        }
                                     }
                                     TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
                                 }
                                 else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(origin, { origin = it }, Modifier.fillMaxWidth(),
+                                    OutlinedTextField(origin, { origin = it }, Modifier.fillMaxWidth().testTag("rehearsal-origin"),
                                         label = { Text("Rehearsal HTTPS origin") }, singleLine = true)
-                                    Button(onClick = { setup.start(origin, openSignIn) }, enabled = !setup.busy && origin.isNotBlank()) {
-                                        Text("Sign in as owner")
+                                    if (BuildConfig.ENABLE_HANDSET_REHEARSAL) {
+                                        OutlinedTextField(certificatePin, { certificatePin = it }, Modifier.fillMaxWidth().testTag("rehearsal-certificate"),
+                                            label = { Text("Host certificate fingerprint") }, singleLine = true)
+                                    }
+                                    Button(onClick = { setup.start(origin, certificatePin, openSignIn) },
+                                        enabled = !setup.busy && origin.isNotBlank() &&
+                                            (!BuildConfig.ENABLE_HANDSET_REHEARSAL || certificatePin.isNotBlank()),
+                                    ) {
+                                        Text(if (BuildConfig.ENABLE_HANDSET_REHEARSAL) "Connect to rehearsal" else "Sign in as owner")
                                     }
                                 }
                             }
@@ -195,6 +223,7 @@ class FirstPhoneStagingActivity : ComponentActivity() {
 internal class FirstPhoneStaging(application: Application) : AndroidViewModel(application) {
     private val history = (application as ActivityLoggerApplication).voiceHistory
     private val store = application.getSharedPreferences("release-staging-rehearsal", Application.MODE_PRIVATE)
+    private val handsetTls = if (BuildConfig.ENABLE_HANDSET_REHEARSAL) HandsetRehearsalTls(application) else null
     var attempt by mutableStateOf<FirstPhoneAttempt?>(null)
         private set
     var stage by mutableStateOf<MigrationStageStatus?>(null)
@@ -238,22 +267,34 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         if (busy) refreshRequested = true else run(clearMessage = false) {}
     }
 
-    fun start(origin: String, browser: (String) -> Unit) = run {
+    fun start(origin: String, certificatePin: String, browser: (String) -> Unit) = run {
         val connection = checkNotNull(stagingConnection(origin, newStagingSecret())) { "Enter the local rehearsal HTTPS origin." }
+        val current = checkNotNull(history.migrationStage).status()
+        check(attempt == null && (current == null || current.stopping == MigrationStageStop.CANCELLED))
+        handsetTls?.remember(connection.origin, certificatePin)
         val installationId = store.getString("installation", null) ?: UUID.randomUUID().toString().also {
             check(store.edit().putString("installation", it).commit())
         }
-        val started = FirstPhoneStagingClient(connection).start(installationId)
+        val started = client(connection).start(installationId)
         persist(started)
         attempt = started
-        withContext(Dispatchers.Main) { browser(started.signInUrl) }
+        if (handsetTls == null) withContext(Dispatchers.Main) { browser(started.signInUrl) }
     }
+
+    fun signIn(ownerCode: String) = run {
+        val current = checkNotNull(attempt)
+        check(current.approval == null)
+        val connection = checkNotNull(stagingConnection(current.origin, current.attemptSecret))
+        attempt = client(connection).approve(current, ownerCode).also(::persist)
+    }
+
+    private fun client(connection: FixtureConnection) = FirstPhoneStagingClient(connection, handsetTls?.pinFor(connection.origin))
 
     fun cancel() = run {
         val current = checkNotNull(attempt)
         // If a committed confirmation is ambiguous, keep its credential until
         // setup can reconcile it, rather than losing the only path to resume.
-        val client = FirstPhoneStagingClient(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
+        val client = client(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
         client.cancel(current)
         clearAttempt()
         preview = null
@@ -265,7 +306,7 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         val current = checkNotNull(attempt).let { it.copy(credential = it.credential ?: newStagingSecret()) }
         persist(current)
         attempt = current
-        val client = FirstPhoneStagingClient(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
+        val client = client(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
         val connection = client.redeem(current)
         try {
             history.startMigrationUpload(checkpointId, connection, current.requestId)
@@ -389,7 +430,9 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                message = failure.message ?: "Private staging paused. Your saves remain on this device."
+                message = if (handsetTls != null && failure is SSLHandshakeException) {
+                    "Could not verify the rehearsal host certificate. Check the fingerprint and the host."
+                } else failure.message ?: "Private staging paused. Your saves remain on this device."
             } finally {
                 try {
                     do {

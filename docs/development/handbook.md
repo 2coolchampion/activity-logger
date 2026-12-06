@@ -91,6 +91,8 @@ On the phone, sign in to [GitHub Releases](https://github.com/2coolchampion/acti
 
 ## Use phone tests to close the loop
 
+The [disposable handset rehearsal](handset-rehearsal.md) installs alongside Activity Logger and uses its own journal and a local Worker for the Issue #15 sync review.
+
 Use the checks below to choose acceptance scenarios for an emulator or disposable test device. During owner review, give the owner a short way to experience the change and a question about how it works for them. Ask for device-specific verification when the behavior needs their phone and explain why. Record acceptance results and owner feedback in the PR.
 
 | Change | Phone check |

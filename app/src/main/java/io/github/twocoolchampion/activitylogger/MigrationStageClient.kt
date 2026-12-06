@@ -1,8 +1,6 @@
 package io.github.twocoolchampion.activitylogger
 
 import java.io.IOException
-import java.net.URL
-import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
 
 internal class MigrationStageRejected(val reason: String) : IOException(
@@ -18,6 +16,7 @@ internal class MigrationStageClient(
     private val connection: FixtureConnection,
     private val session: String,
     private val releaseRehearsal: Boolean = false,
+    private val certificatePin: String? = null,
 ) {
     fun checkConnection() {
         check(request("").getString("protocol") == "staged-text-v1") { "Select the private migration fixture." }
@@ -99,7 +98,7 @@ internal class MigrationStageClient(
 
     private fun request(path: String, body: String? = null): JSONObject {
         val base = if (releaseRehearsal) "/v1/journal-staging/sessions" else "/v1/staging-fixture"
-        val http = URL("${connection.origin}$base$path").openConnection() as HttpsURLConnection
+        val http = openStagingHttps(connection, "$base$path", certificatePin)
         try {
             http.instanceFollowRedirects = false
             http.connectTimeout = 5_000

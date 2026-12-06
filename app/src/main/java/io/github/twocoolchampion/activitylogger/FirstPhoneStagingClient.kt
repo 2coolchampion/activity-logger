@@ -2,10 +2,8 @@ package io.github.twocoolchampion.activitylogger
 
 import java.io.IOException
 import java.net.URI
-import java.net.URL
 import java.security.SecureRandom
 import java.util.UUID
-import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
 
 private const val stagingPath = "/v1/journal-staging"
@@ -42,7 +40,7 @@ internal class StagingRequestRejected(val status: Int, code: String?) : IOExcept
     else "The private staging service returned HTTP $status.",
 )
 
-internal class FirstPhoneStagingClient(private val connection: FixtureConnection) {
+internal class FirstPhoneStagingClient(private val connection: FixtureConnection, private val certificatePin: String? = null) {
     fun cancel(attempt: FirstPhoneAttempt) {
         val result = request("/requests/${attempt.requestId}/cancel", installation(attempt.installationId))
         check(result.getBoolean("canceled")) { "The setup cancellation could not be verified." }
@@ -51,7 +49,7 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
     fun redeem(attempt: FirstPhoneAttempt): FixtureConnection {
         val credential = checkNotNull(attempt.credential)
         val authorized = checkNotNull(stagingConnection(attempt.origin, credential))
-        val client = FirstPhoneStagingClient(authorized)
+        val client = FirstPhoneStagingClient(authorized, certificatePin)
         val sessionPath = "/sessions/${attempt.requestId}"
         val existing = try {
             client.request(sessionPath)
@@ -83,24 +81,41 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
         return attempt
     }
 
+    fun approve(attempt: FirstPhoneAttempt, enteredCode: String): FirstPhoneAttempt {
+        check(BuildConfig.ENABLE_HANDSET_REHEARSAL)
+        val code = enteredCode.trim()
+        require(stagingSecretPattern.matches(code)) { "Enter the 64-character owner code shown by the rehearsal host." }
+        val approved = request("/browser/${attempt.requestId}", formCode = code)
+        check(approved.getString("requestId") == attempt.requestId)
+        val approval = approved.getString("approval")
+        check(stagingSecretPattern.matches(approval))
+        return attempt.copy(approval = approval)
+    }
+
     private fun verifySession(attempt: FirstPhoneAttempt, result: JSONObject) {
         check(result.getString("journalId") == attempt.journalId && result.getString("sessionId") == attempt.requestId) {
             "The staging service selected a different journal or session."
         }
     }
 
-    private fun request(path: String, body: JSONObject? = null): JSONObject {
-        val http = URL("${connection.origin}$stagingPath$path").openConnection() as HttpsURLConnection
+    private fun request(path: String, body: JSONObject? = null, formCode: String? = null): JSONObject {
+        val http = openStagingHttps(connection, "$stagingPath$path", certificatePin)
         try {
             http.instanceFollowRedirects = false
             http.connectTimeout = 5_000
             http.readTimeout = 5_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
-            if (body != null) {
-                val bytes = body.toString().toByteArray(Charsets.UTF_8)
+            if (body != null || formCode != null) {
+                val bytes = (if (formCode == null) body.toString() else "code=$formCode").toByteArray(Charsets.UTF_8)
                 http.requestMethod = "POST"
                 http.doOutput = true
-                http.setRequestProperty("Content-Type", "application/json")
+                if (formCode == null) {
+                    http.setRequestProperty("Content-Type", "application/json")
+                } else {
+                    http.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    http.setRequestProperty("Accept", "application/json")
+                    http.setRequestProperty("Origin", connection.origin)
+                }
                 http.setFixedLengthStreamingMode(bytes.size)
                 http.outputStream.use { it.write(bytes) }
             }
@@ -113,6 +128,7 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
                         if (count > 0) JSONObject(String(text, 0, count)).getString("error") else null
                     }
                 }.getOrNull() else null
+                if (formCode != null && status == 401) throw IOException("The rehearsal owner code or session was rejected.")
                 throw StagingRequestRejected(status, code)
             }
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }

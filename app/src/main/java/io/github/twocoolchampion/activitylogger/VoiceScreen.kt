@@ -61,6 +61,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -233,7 +234,7 @@ internal fun VoiceScreen(
         gesturesEnabled = journalVisible && !selecting,
         drawerContent = {
             ModalDrawerSheet {
-                Text("Activity Logger", Modifier.padding(20.dp), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.app_name), Modifier.padding(20.dp), style = MaterialTheme.typography.titleLarge)
                 if (onBackup != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onBackup() }
                 }) { Text("Backup and restore") }

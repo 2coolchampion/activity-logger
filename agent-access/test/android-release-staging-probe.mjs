@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import { enrollmentHttpsRelay } from './enrollment-https-relay.mjs';
 import { createRehearsal } from './release-rehearsal-worker.mjs';
 
-const app = 'io.github.twocoolchampion.activitylogger';
+const handset = process.env.ACTIVITY_LOGGER_HANDSET_REHEARSAL === 'true';
+const namespace = 'io.github.twocoolchampion.activitylogger';
+const app = handset ? namespace + '.rehearsal' : namespace;
+const variant = handset ? 'handsetRehearsal' : 'debug';
 const serial = process.env.ANDROID_SERIAL;
 const run = promisify(execFile);
 const path = '/v1/journal-staging';
@@ -14,8 +17,8 @@ const hash = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
 test('the regular Android journal stages, activates, syncs, and returns to local use', { timeout: 720_000 }, async (t) => {
   assert.match(serial ?? '', /^emulator-\d+$/, 'Select a disposable Android emulator with ANDROID_SERIAL');
-  await adb('install', '-r', '../app/build/outputs/apk/debug/app-debug.apk');
-  await adb('install', '-r', '../app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
+  await adb('install', '-r', `../app/build/outputs/apk/${variant}/app-${variant}.apk`);
+  await adb('install', '-r', `../app/build/outputs/apk/androidTest/${variant}/app-${variant}-androidTest.apk`);
   assert.match((await shell('pm', 'clear', app)).stdout, /Success/);
   const worker = await createRehearsal(t, 'wrangler.release-rehearsal.jsonc');
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
@@ -30,11 +33,13 @@ test('the regular Android journal stages, activates, syncs, and returns to local
   await adb('reverse', reversePort, reversePort);
   t.after(() => adb('reverse', '--remove', reversePort));
   const pids = new Set();
-  const phaseArgs = ['-e', 'fixture_origin', relay.origin, '-e', 'fixture_cert', relay.cert.toString('base64')];
+  const phaseArgs = ['-e', 'fixture_origin', relay.origin, ...(handset
+    ? ['-e', 'fixture_fingerprint', hash(new X509Certificate(relay.cert).raw), '-e', 'fixture_owner_code', worker.ownerCode]
+    : ['-e', 'fixture_cert', relay.cert.toString('base64')])];
   async function phase(name, needsSignIn = false) {
     await shell('am', 'force-stop', app);
     const operation = shell('am', 'instrument', '-w', '-r', '-e', 'release_staging_phase', name, ...phaseArgs,
-      `${app}.test/${app}.RestoreProbeInstrumentation`);
+      `${app}.test/${namespace}.RestoreProbeInstrumentation`);
     const status = operation.then(({ stdout }) => {
       assert.match(stdout, /INSTRUMENTATION_STATUS_CODE: 0\b/, stdout);
       assert.doesNotMatch(stdout, /INSTRUMENTATION_STATUS_CODE: -\d/, stdout);
@@ -43,7 +48,7 @@ test('the regular Android journal stages, activates, syncs, and returns to local
       pids.add(pid);
       t.diagnostic(`${name} passed (Android PID ${pid})`);
     });
-    await Promise.all([status, needsSignIn ? readBrowserUrl(operation.child.stdout).then(signIn) : undefined]);
+    await Promise.all([status, needsSignIn && !handset ? readBrowserUrl(operation.child.stdout).then(signIn) : undefined]);
   }
   async function signIn(url) {
     const started = relay.requests.find(({ started }) => started?.signInUrl === url)?.started;
@@ -72,6 +77,12 @@ test('the regular Android journal stages, activates, syncs, and returns to local
   const rows = () => sql('SELECT session_id, batch_number, request_body FROM staged_text_batches ORDER BY batch_number');
 
   await phase('release-cancel', true);
+  if (handset) {
+    assert.equal(relay.requests.filter(({ path: route }) => route === path + '/start').length, 1,
+      'A mismatched pin must fail before sending an HTTP request');
+    assert.equal(relay.requests.filter(({ path: route, method, status }) =>
+      route.startsWith(path + '/browser/') && method === 'POST' && status === 200).length, 1);
+  }
   assert.equal(relay.requests.filter(({ path }) => path.endsWith('/cancel')).length, 1);
   assert.equal(relay.requests.filter(({ path }) => path.endsWith('/redeem')).length, 0);
   assert.deepEqual(rows(), []);
