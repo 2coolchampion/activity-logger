@@ -32,17 +32,17 @@ Communication to and from subagents should be sparse. Communicate primarily thro
 
 3. Create the integration branch. If the issue tracker closes work through PRs, or the user asks for one, open a draft PR after the first merge in step 5 (a branch with no commits ahead of main can't open one), marked as closing the spec and tickets.
 
-4. Use a fresh **implementer subagent** for each ticket, each in its own worktree on its own branch. Each implementer subagent:
+4. Assign ready tickets to **implementer subagents** in worktrees based on the integration branch. Batch 2–4 tightly coupled tickets that touch the same hot files into **one implementer subagent** (avoid colliding parallel worktrees editing the same files). Each implementer subagent:
    - confirms its worktree is based on the integration branch before starting, and resets onto it if not;
-   - calls the Skill tool with `tdd` to build the ticket;
-   - merges the integration branch tip into its own branch before reporting done
+   - calls the Skill tool with `tdd` (AFK mode) to build the ticket(s);
+   - integrates cleanly with the integration branch tip and runs local checks before reporting done.
 
-5. Once an **implementer subagent** completes, merge its work to the integration branch with a **merger subagent**.
+5. Once an **implementer subagent** completes, merge its branch into the integration branch directly (or use a fast/low-effort subagent if non-trivial conflicts arise; do not spin up a high-reasoning merger subagent per tiny ticket).
 
-6. If this changes the **frontier** of available tickets, kick off more **implementer subagents** to work on the new tickets. This allows for maximum concurrency.
+6. If this changes the **frontier** of available tickets, kick off the next batch of **implementer subagents** for independent work.
 
-7. Once all tickets are complete, call the Skill tool with `code-review` on the integration branch. Fix all issues raised by the code review in a single fresh **implementer subagent**.
+7. Once all tickets are complete on the integration branch, run one focused Spec/Risk `code-review` on the combined integration branch (for high-risk changes). Fix any verified findings before marking ready.
 
-8. If a draft PR exists, mark it ready for review. Otherwise, resolve each ticket the way the issue tracker closes work, and report the integration branch.
+8. Mark the draft PR ready so exact-head CI runs once on the combined branch. Once CI passes, squash-merge the PR (unless labeled `rollout-gate` or `needs-owner-review`).
 
 9. Clean up all **implementer subagent** worktrees.

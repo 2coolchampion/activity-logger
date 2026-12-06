@@ -9,12 +9,12 @@ metadata:
 ---
 
 
-Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
+Review of the diff between `HEAD` and a fixed point the user supplies along up to two axes:
 
-- **Standards**: does the code conform to this repo's documented coding standards?
-- **Spec**: does the code faithfully implement the originating issue / spec?
+- **Spec / Risk (default):** does the code faithfully implement the originating issue / spec and protect critical invariants (storage, sync, auth, rollback)?
+- **Standards (optional):** does the code conform to this repo's documented coding standards?
 
-Both axes run as **parallel sub-agents** so they don't pollute each other's context, then this skill aggregates their findings. Start every sub-agent with a fresh context window.
+Run **Spec / Risk** in a fresh-context sub-agent by default. **Skip the Standards sub-agent** when the repository has no `CODING_STANDARDS.md` or `CONTRIBUTING.md` (rely on deterministic CI linters/typecheckers instead of subjective smell scans), unless the user explicitly asks for a full two-axis review. Skip LLM code review altogether for docs-only, CI-only, or trivial patches.
 
 The issue tracker should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
 
@@ -61,9 +61,10 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 - **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
 - **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
 
-### 4. Spawn both sub-agents in parallel
+### 4. Spawn sub-agent(s)
 
-Issue both sub-agent calls together, in the foreground, and aggregate the reports they return.
+- If `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists (or the user explicitly asked for a full two-axis review), spawn both **Standards** and **Spec** sub-agents in parallel in the foreground and aggregate their reports.
+- Otherwise, spawn **only the Spec sub-agent** and note `Standards: skipped (no CODING_STANDARDS.md; enforced by CI tooling)` in the report.
 
 **Standards sub-agent prompt** should include:
 
