@@ -45,14 +45,22 @@ export async function createRehearsal(t, config) {
     const { stdout } = await exec(process.execPath, [wrangler, ...command, ...args], { encoding: 'buffer' });
     return stdout;
   }
-  wrangle('d1', 'migrations', 'apply', 'NOTES');
-  wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/sample-notes.sql');
+  await wrangleAsync('d1', 'migrations', 'apply', 'NOTES');
+  await wrangleAsync('d1', 'execute', 'NOTES', '--file', 'fixtures/sample-notes.sql');
   async function start(vars = {}) {
     await stop();
     child = spawn(process.execPath, [wrangler, 'dev', ...args, '--ip', '127.0.0.1', '--port', String(port),
       '--env-file', credentials, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true',
       ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]),
-    ], { stdio: ['ignore', 'pipe', 'pipe'] });
+    ], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        // The only secret bindings in this local Worker come from the disposable file above.
+        CLOUDFLARE_INCLUDE_PROCESS_ENV: 'false',
+        CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: 'true',
+      },
+    });
     child.stdout.resume();
     child.stderr.resume();
     for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {

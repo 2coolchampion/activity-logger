@@ -1,6 +1,7 @@
 package io.github.twocoolchampion.activitylogger
 
 import android.content.Context
+import java.net.Proxy
 import java.net.URL
 import java.security.MessageDigest
 import java.security.cert.CertificateException
@@ -27,7 +28,8 @@ internal class HandsetRehearsalTls(context: Context) {
 
 internal fun openStagingHttps(connection: FixtureConnection, path: String, certificatePin: String? = null): HttpsURLConnection {
     val url = URL("${connection.origin}$path")
-    val http = url.openConnection() as HttpsURLConnection
+    val http = (if (BuildConfig.ENABLE_HANDSET_REHEARSAL) url.openConnection(Proxy.NO_PROXY)
+        else url.openConnection()) as HttpsURLConnection
     if (BuildConfig.ENABLE_HANDSET_REHEARSAL) {
         check(url.host == "127.0.0.1" && url.port in 1..65535)
         val pin = checkNotNull(certificatePin)
