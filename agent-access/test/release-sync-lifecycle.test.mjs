@@ -3,15 +3,16 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { createRehearsal } from './release-rehearsal-worker.mjs';
 
-const journal = 'release-rehearsal-staged';
+const journal = 'release-rehearsal-lifecycle';
 const path = '/v1/journal-staging';
 const key = () => randomBytes(32).toString('hex');
 const hash = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
 
 async function rehearsal(t) {
   const worker = await createRehearsal(t, 'wrangler.release-rehearsal.jsonc');
-  worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
-  worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', 'fixtures/release-rehearsal.sql');
+  await worker.wrangleAsync('d1', 'migrations', 'apply', 'RELEASE_SYNC');
+  await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
+    `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${journal}', 0)`);
   await worker.start({ RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: journal });
 
   function request(route, bearer, body) {
@@ -95,7 +96,9 @@ test('release sync confirms cancellation, ongoing changes and return to local',
       const retired = 'retired-local-id';
       await reply(await route('batches', batch(1, 1, id, JSON.stringify(payload(id, 'Staged text')))), { acknowledged: 1 });
       await reply(await route('batches', batch(2, 2, retired, null)), { acknowledged: 2 });
-      const checkpoint = await route('checkpoint?through=2').then((response) => response.json());
+      const checkpointResponse = await route('checkpoint?through=2');
+      assert.equal(checkpointResponse.status, 200);
+      const checkpoint = await checkpointResponse.json();
       const updated = payload(id, 'Saved after activation 🌱');
       const body = JSON.stringify(updated);
       const first = batch(3, 3, id, body.slice(0, 60), false);
@@ -103,8 +106,8 @@ test('release sync confirms cancellation, ongoing changes and return to local',
       assert.equal((await route('live-batches', first)).status, 409);
 
       const activated = await route('activation', checkpoint);
-      assert.equal(activated.status, 200);
       const activation = await activated.json();
+      assert.equal(activated.status, 200, JSON.stringify(activation));
       assert.equal(activation.state, 'active');
       assert.equal((await route('cancel', {})).status, 409);
       assert.equal((await route('live-batches', first, key())).status, 401);
