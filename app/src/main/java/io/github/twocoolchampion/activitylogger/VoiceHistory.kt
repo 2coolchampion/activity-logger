@@ -57,6 +57,7 @@ internal class VoiceHistory(
     enableEnrolledFixture: Boolean = false,
     enableReplacement: Boolean = false,
     releaseStagingRehearsal: Boolean = false,
+    enableCloudSync: Boolean = false,
 ) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
@@ -64,9 +65,11 @@ internal class VoiceHistory(
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
     private val enrolledFixture = EnrolledFixtureStore().takeIf { enableEnrolledFixture }
-    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal) MigrationStageStore(releaseStagingRehearsal) {
-        open()
-        database.writableDatabase
+    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal || enableCloudSync) {
+        MigrationStageStore(releaseStagingRehearsal || enableCloudSync) {
+            open()
+            database.writableDatabase
+        }
     } else null
     val replacementCache = if (enableReplacement) ReplacementCache {
         open()

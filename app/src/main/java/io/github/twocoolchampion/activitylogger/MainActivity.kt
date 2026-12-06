@@ -244,6 +244,11 @@ open class MainActivity : ComponentActivity() {
                     status is RecordingStatus.Recording || status is RecordingStatus.Paused || status == RecordingStatus.Saving)
                 var detailId by rememberSaveable { mutableStateOf<String?>(null) }
                 val feedVersion = history.feedVersion.collectAsStateWithLifecycle().value
+                if (ordinaryJournal && CloudSync.autoSyncEnabled) {
+                    LaunchedEffect(feedVersion) {
+                        withContext(Dispatchers.IO) { CloudSync.enqueueIfNeeded(applicationContext, history) }
+                    }
+                }
                 val loadedDetail by produceState<VoiceLog?>(null, detailId, feedVersion) {
                     val id = detailId
                     value = if (id == null) null else withContext(Dispatchers.IO) {
@@ -376,7 +381,7 @@ open class MainActivity : ComponentActivity() {
                             !recordFromWidget && !noteFromWidget) ({
                             startActivity(Intent(this@MainActivity, ReplacementEnrollmentActivity::class.java))
                         }) else null,
-                        onFirstPhoneStaging = if (ordinaryJournal && BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL &&
+                        onFirstPhoneStaging = if (ordinaryJournal && BuildConfig.ENABLE_CLOUD_SYNC &&
                             !recordFromWidget && !noteFromWidget) ({
                             startActivity(Intent(this@MainActivity, FirstPhoneStagingActivity::class.java))
                         }) else null,
@@ -419,7 +424,10 @@ open class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (migrationFixture == null && replacementFixture == null) {
-            runHistoryAction("Couldn’t load your history. Existing logs were kept.") { history.open() }
+            runHistoryAction("Couldn’t load your history. Existing logs were kept.") {
+                history.open()
+                CloudSync.enqueueIfNeeded(applicationContext, history)
+            }
         }
     }
 

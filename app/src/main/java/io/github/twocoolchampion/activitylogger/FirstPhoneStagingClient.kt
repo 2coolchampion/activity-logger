@@ -93,8 +93,8 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
         val http = URL("${connection.origin}$stagingPath$path").openConnection() as HttpsURLConnection
         try {
             http.instanceFollowRedirects = false
-            http.connectTimeout = 5_000
-            http.readTimeout = 5_000
+            http.connectTimeout = 10_000
+            http.readTimeout = 15_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
             if (body != null) {
                 val bytes = body.toString().toByteArray(Charsets.UTF_8)
@@ -124,9 +124,14 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
     private fun installation(id: String) = JSONObject().put("installationId", id)
 }
 
-internal fun stagingConnection(origin: String, key: String): FixtureConnection? {
+internal fun stagingConnection(
+    origin: String,
+    key: String,
+    allowRehearsalLoopback: Boolean = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL,
+): FixtureConnection? {
     val connection = FixtureConnection.parse(origin, key) ?: return null
-    // The disposable rehearsal may only send journal content through local HTTPS.
+    if (connection.origin == PRODUCTION_ORIGIN) return connection
+    if (!allowRehearsalLoopback) return null
     val uri = URI(connection.origin)
     return connection.takeIf { uri.host == "127.0.0.1" && uri.port in 1..65535 }
 }

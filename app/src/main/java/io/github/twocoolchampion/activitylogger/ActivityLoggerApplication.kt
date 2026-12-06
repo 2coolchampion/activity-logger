@@ -5,7 +5,14 @@ import java.io.File
 
 class ActivityLoggerApplication : Application() {
     internal val waveforms by lazy { VoiceWaveforms(File(cacheDir, "voice-waveforms-v1")) }
-    internal val voiceHistory by lazy { VoiceHistory(this, waveforms, releaseStagingRehearsal = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) }
+    internal val voiceHistory by lazy {
+        VoiceHistory(
+            this,
+            waveforms,
+            releaseStagingRehearsal = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL,
+            enableCloudSync = BuildConfig.ENABLE_CLOUD_SYNC,
+        )
+    }
     internal val noteEditorSession = NoteEditorSession()
     internal val noteAutosave by lazy { NoteAutosave(voiceHistory) }
     internal val noteSharing = NoteSharing()

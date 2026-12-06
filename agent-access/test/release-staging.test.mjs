@@ -279,3 +279,37 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.deepEqual(await (await fetchRoute(emptySession + '/snapshot', emptyAttempt.credential)).json(),
       { notes: [], retired: [], cursor: emptyActive.cursor });
   });
+
+test('release staging accepts configured production HTTPS origin and rejects non-loopback HTTP',
+  { timeout: 120000 }, async (t) => {
+    const productionOrigin = 'https://activity-logger-agent-access.franvidicek.workers.dev';
+    const insecureOrigin = 'http://activity-logger-agent-access.franvidicek.workers.dev';
+    const prodJournal = 'primary-journal';
+    const worker = await createRehearsal(t, 'wrangler.release-rehearsal.jsonc', 'test/fixtures/release-origin-worker.ts');
+    await worker.wrangleAsync('d1', 'migrations', 'apply', 'RELEASE_SYNC');
+    await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
+      `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${prodJournal}', 0)`);
+    await worker.start({ RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: prodJournal });
+
+    const startAt = (requestOrigin, publicOrigin) => fetch(worker.origin + path + '/start', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${key()}`,
+        'Content-Type': 'application/json',
+        'X-Test-Origin': requestOrigin,
+        'X-Test-Public-Origin': publicOrigin,
+      },
+      body: JSON.stringify({ installationId: randomUUID() }),
+    });
+
+    // Non-loopback plaintext HTTP is rejected even when PUBLIC_ORIGIN matches.
+    assert.equal((await startAt(insecureOrigin, insecureOrigin)).status, 404);
+    // Mismatched PUBLIC_ORIGIN is rejected even over HTTPS.
+    assert.equal((await startAt(productionOrigin, 'https://other.workers.dev')).status, 404);
+    // Matching production HTTPS origin with RELEASE_SYNC_STAGING=true is accepted.
+    const started = await startAt(productionOrigin, productionOrigin);
+    assert.equal(started.status, 200);
+    const body = await started.json();
+    assert.equal(body.journalId, prodJournal);
+    assert.equal(body.signInUrl, `${productionOrigin}${path}/browser/${body.requestId}`);
+  });

@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 
-export async function createRehearsal(t, config) {
+export async function createRehearsal(t, config, entry) {
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-release-rehearsal-'));
   let child;
   async function stop() {
@@ -49,7 +49,7 @@ export async function createRehearsal(t, config) {
   wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/sample-notes.sql');
   async function start(vars = {}) {
     await stop();
-    child = spawn(process.execPath, [wrangler, 'dev', ...args, '--ip', '127.0.0.1', '--port', String(port),
+    child = spawn(process.execPath, [wrangler, 'dev', ...(entry ? [entry] : []), ...args, '--ip', '127.0.0.1', '--port', String(port),
       '--env-file', credentials, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true',
       ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]),
     ], { stdio: ['ignore', 'pipe', 'pipe'] });

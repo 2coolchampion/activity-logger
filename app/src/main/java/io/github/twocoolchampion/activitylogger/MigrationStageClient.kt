@@ -14,7 +14,7 @@ internal class MigrationStageRejected(val reason: String) : IOException(
 
 internal data class MigrationBatchReceipt(val deletedRevision: Long?, val conflictRevision: Long? = null)
 
-internal class MigrationStageClient(
+internal open class MigrationStageClient(
     private val connection: FixtureConnection,
     private val session: String,
     private val releaseRehearsal: Boolean = false,
@@ -23,17 +23,17 @@ internal class MigrationStageClient(
         check(request("").getString("protocol") == "staged-text-v1") { "Select the private migration fixture." }
     }
 
-    fun send(batch: MigrationStageBatch, live: Boolean = false): MigrationBatchReceipt {
+    open fun send(batch: MigrationStageBatch, live: Boolean = false): MigrationBatchReceipt {
         val path = if (live) "live-batches" else "batches"
         return readBatchReceipt(batch, request("/$session/$path", batch.body))
     }
 
-    fun cancel() {
+    open fun cancel() {
         val outcome = finish("cancel")
         check(outcome.getString("state") == "cancelled") { "The fixture has not confirmed cancellation." }
     }
 
-    fun rollback(): MigrationRollbackReceipt {
+    open fun rollback(): MigrationRollbackReceipt {
         val outcome = finish("rollback")
         check(outcome.getString("state") == "rolled_back") { "The fixture has not confirmed rollback." }
         return MigrationRollbackReceipt(outcome.getLong("through").also { check(it >= 0) },
@@ -45,7 +45,7 @@ internal class MigrationStageClient(
         return if (recorded.getString("state") == "open") request("/$session/$path", "{}") else recorded
     }
 
-    fun reconcile(batch: MigrationStageBatch): MigrationBatchReceipt? {
+    open fun reconcile(batch: MigrationStageBatch): MigrationBatchReceipt? {
         val body = JSONObject().put("number", batch.number).put("digest", sha256(batch.body.byteInputStream())).toString()
         val outcome = request("/$session/reconcile", body)
         if (outcome.has("committed") && !outcome.getBoolean("committed")) return null
@@ -66,7 +66,7 @@ internal class MigrationStageClient(
             proof.getString("manifest") == checkpoint.manifest) { "The private stage differs from the saved checkpoint." }
     }
 
-    fun reconcileActivation(checkpoint: MigrationStageCheckpoint, onCheckpointChanged: () -> Unit): String {
+    open fun reconcileActivation(checkpoint: MigrationStageCheckpoint, onCheckpointChanged: () -> Unit): String {
         try {
             return activationCursor(request("/$session/activation"), checkpoint) ?: activate(checkpoint)
         } catch (rejected: MigrationStageRejected) {
@@ -102,8 +102,8 @@ internal class MigrationStageClient(
         val http = URL("${connection.origin}$base$path").openConnection() as HttpsURLConnection
         try {
             http.instanceFollowRedirects = false
-            http.connectTimeout = 5_000
-            http.readTimeout = 5_000
+            http.connectTimeout = 10_000
+            http.readTimeout = 15_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
             http.setRequestProperty("X-Fixture-Sync-Version", BuildConfig.FIXTURE_SYNC_VERSION.toString())
             http.setRequestProperty("X-Migration-Conflict-Receipts", "1")
@@ -117,9 +117,11 @@ internal class MigrationStageClient(
             }
             val status = http.responseCode
             if (status == 401 || status == 409) {
-                val reason = http.errorStream?.bufferedReader(Charsets.UTF_8)?.use {
-                    JSONObject(it.readText()).getString("error")
-                } ?: "conflict"
+                val reason = runCatching {
+                    http.errorStream?.bufferedReader(Charsets.UTF_8)?.use {
+                        JSONObject(it.readText()).optString("error").takeIf(String::isNotEmpty)
+                    }
+                }.getOrNull() ?: "conflict"
                 if (status == 409 || reason == "device_removed") throw MigrationStageRejected(reason)
             }
             if (status != 200) throw IOException("The migration fixture returned HTTP $status.")
