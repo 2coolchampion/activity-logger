@@ -34,7 +34,28 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         probe.addMonitor(browser)
         val launcher = probe.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
-            if (phase == "release-resume") saveLaterInEditor()
+            if (phase == "release-resume") {
+                saveInEditor(laterText)
+                history.moveToTrash(deletedId, System.currentTimeMillis())
+                check(outbox.status()?.pending == true)
+            }
+            if (phase == "release-activation-restart") {
+                val pendingActivation = checkNotNull(outbox.status()?.activation)
+                check(pendingActivation.cursor == null)
+                saveInEditor(afterConfirmationText)
+                check(outbox.status()?.pending == true)
+            }
+            if (phase == "release-return-restart") {
+                check(outbox.status()?.stopping == MigrationStageStop.ROLLBACK_PENDING)
+                checkNotNull(outbox.pendingBatch())
+                saveInEditor(duringReturnText)
+            }
+            if (phase == "release-local-save") {
+                val localStatus = checkNotNull(outbox.status())
+                check(localStatus.stopping == MigrationStageStop.ROLLED_BACK)
+                saveInEditor(afterReturnText)
+                check(outbox.status() == localStatus)
+            }
             click("Open journal menu")
             click("Prepare private sync (rehearsal)")
             when (phase) {
@@ -58,6 +79,22 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     check(outbox.status() == null)
                     check(history.getNote("release-abandoned-review-note")?.text == "Saved during abandoned review")
                 }
+                "release-discard-lost" -> {
+                    signIn(3)
+                    click("Start private upload")
+                    node("Private upload verified")
+                    click("Discard private upload")
+                    click("Confirm discard")
+                    node("Cloud reply interrupted. Saved notes are still on this device.")
+                    buttonReady("Check cloud status")
+                    check(outbox.status()?.stopping == MigrationStageStop.CANCEL_PENDING)
+                }
+                "release-discard-restart" -> {
+                    node("Private upload discarded. Saved notes are still on this device.")
+                    node("Sign in as owner")
+                    check(outbox.status()?.stopping == MigrationStageStop.CANCELLED)
+                    check(history.getNote(noteId)?.text == savedText)
+                }
                 "release-before-commit" -> {
                     signIn(3)
                     check(history.saveNote(NoteEditor("release-stale-preview-note", "Saved while the review was open",
@@ -65,7 +102,7 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     click("Start private upload")
                     node("Refresh the preview before uploading changed text.")
                     node("Review 4 saved notes for release-rehearsal-staged")
-                    check(outbox.status() == null)
+                    check(outbox.status()?.stopping == MigrationStageStop.CANCELLED)
                     click("Start private upload")
                     node("Private upload pending")
                     node("Private upload paused. Saved notes are still on this device.")
@@ -93,6 +130,74 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     click("Open journal menu")
                     click("Backup and restore")
                     node("Backup and restore")
+                }
+                "release-activation-cancel" -> {
+                    click("Review activation")
+                    node("Activate verified journal?")
+                    click("Keep private")
+                    node("Private upload verified")
+                    check(outbox.status()?.activation == null)
+                    check(history.getNote(noteId)?.text == savedText)
+                }
+                "release-activation-lost" -> {
+                    val reviewed = checkNotNull(outbox.status()?.verified)
+                    click("Review activation")
+                    click("Activate journal")
+                    node("Activation response interrupted. Your saves remain on this device.")
+                    buttonReady("Check activation")
+                    check(outbox.status()?.activation == MigrationActivation(reviewed, cursor = null))
+                }
+                "release-activation-restart" -> {
+                    node("Journal activated")
+                    node("Later saves are waiting to sync.")
+                    val status = checkNotNull(outbox.status())
+                    val activation = checkNotNull(status.activation)
+                    check(activation.cursor != null && status.batches == activation.checkpoint.through && status.pending)
+                    check(history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == afterConfirmationText })
+                    check(history.getNote(noteId)?.text == savedText)
+                    check(history.getNote(deletedId)?.trashedAtMillis != null)
+                    verifyRestoredRecording(history.audioFile(recordingId))
+                    verifyDriveGenerations()
+                }
+                "release-live-lost" -> {
+                    val syncedThrough = checkNotNull(outbox.status()).batches
+                    click("Sync pending notes")
+                    node("Sync paused. Saved notes are still on this device.")
+                    buttonReady("Sync pending notes")
+                    check(outbox.status()?.batches == syncedThrough)
+                    check(outbox.pendingBatch()?.number == syncedThrough + 1)
+                }
+                "release-live-retry" -> {
+                    click("Sync pending notes")
+                    node("No saves waiting to sync.")
+                    check(outbox.status()?.pending == false && outbox.pendingBatch() == null)
+                }
+                "release-return-lost" -> {
+                    node("No saves waiting to sync.")
+                    saveFromWidget(beforeReturnText)
+                    node("Later saves are waiting to sync.")
+                    click("Sync pending notes")
+                    node("Sync paused. Saved notes are still on this device.")
+                    val pending = checkNotNull(outbox.pendingBatch())
+                    click("Return to local use")
+                    click("Confirm return to local use")
+                    node("Return to local use pending")
+                    node("Cloud reply interrupted. Saved notes are still on this device.")
+                    buttonReady("Check cloud status")
+                    check(outbox.status()?.stopping == MigrationStageStop.ROLLBACK_PENDING)
+                    check(outbox.pendingBatch() == pending)
+                }
+                "release-return-restart" -> {
+                    node("Local use restored")
+                    check(outbox.status()?.stopping == MigrationStageStop.ROLLED_BACK)
+                    check(outbox.pendingBatch() == null)
+                    check(history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == duringReturnText })
+                    verifyRestoredRecording(history.audioFile(recordingId))
+                    verifyDriveGenerations()
+                }
+                "release-local-save" -> {
+                    node("Local use restored")
+                    check(history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == afterReturnText })
                 }
                 else -> error("Unknown release staging phase $phase")
             }
@@ -134,15 +239,26 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         }
     }
 
-    private fun saveLaterInEditor() {
+    private fun saveInEditor(text: String) {
         click("Add text note")
+        saveOpenEditor(text)
+    }
+
+    private fun saveFromWidget(text: String) {
+        val widget = probe.startActivitySync(Intent(context, WidgetNoteActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            saveOpenEditor(text)
+        } finally {
+            probe.runOnMainSync { widget.finish() }
+        }
+    }
+
+    private fun saveOpenEditor(text: String) {
         val editor = node("regular note editor") { it.isEditable && it.contentDescription?.toString() == "Note content" }
-        setText(editor, laterText)
-        node("later local note text") { it.isEditable && it.text?.toString() == laterText }
+        setText(editor, text)
+        node("later local note text") { it.isEditable && it.text?.toString() == text }
         click("Back")
-        await("ordinary journal save") { history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == laterText } }
-        history.moveToTrash(deletedId, System.currentTimeMillis())
-        check(outbox.status()?.pending == true)
+        await("ordinary journal save") { history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == text } }
     }
 
     private fun signIn(count: Int) {
@@ -214,5 +330,9 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         const val recordingId = "release-local-recording"
         const val savedText = "Formatted text 🌱"
         const val laterText = "Saved later through the regular editor."
+        const val afterConfirmationText = "Saved after the activation response was lost."
+        const val beforeReturnText = "Saved before the interrupted return to local use."
+        const val duringReturnText = "Saved while return to local use was pending."
+        const val afterReturnText = "Saved after returning to local use."
     }
 }

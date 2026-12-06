@@ -12,16 +12,20 @@ const run = promisify(execFile);
 const path = '/v1/journal-staging';
 const hash = (text) => createHash('sha256').update(text, 'utf8').digest('hex');
 
-test('the regular Android journal prepares a private resumable release stage', { timeout: 420_000 }, async (t) => {
+test('the regular Android journal stages, activates, syncs, and returns to local use', { timeout: 720_000 }, async (t) => {
   assert.match(serial ?? '', /^emulator-\d+$/, 'Select a disposable Android emulator with ANDROID_SERIAL');
   await adb('install', '-r', '../app/build/outputs/apk/debug/app-debug.apk');
   await adb('install', '-r', '../app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk');
   assert.match((await shell('pm', 'clear', app)).stdout, /Success/);
   const worker = await createRehearsal(t, 'wrangler.release-rehearsal.jsonc');
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
-  worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', 'fixtures/release-rehearsal.sql');
-  await worker.start({ RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: 'release-rehearsal-staged' });
-  const relay = await enrollmentHttpsRelay(t, worker, undefined, { startPath: path + '/start', batchPath: /\/batches$/ });
+  worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
+    "INSERT INTO synced_fixture_journals (journal, active) VALUES ('release-rehearsal-staged', 0)");
+  await worker.start({ RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_READS: 'true', RELEASE_SYNC_JOURNAL: 'release-rehearsal-staged' });
+  const relay = await enrollmentHttpsRelay(t, worker, undefined, {
+    startPath: path + '/start', batchPath: /\/(?:live-)?batches$/, activationPath: /\/activation$/,
+    stopPath: /\/sessions\/[^/]+\/(?:cancel|rollback)$/,
+  });
   const reversePort = `tcp:${new URL(relay.origin).port}`;
   await adb('reverse', reversePort, reversePort);
   t.after(() => adb('reverse', '--remove', reversePort));
@@ -60,7 +64,8 @@ test('the regular Android journal prepares a private resumable release stage', {
       '-c', 'android.intent.category.BROWSABLE', '-d', href.href);
     assert.match(stdout, /Status: ok/, stdout);
   }
-  const batches = () => relay.requests.filter(({ batch }) => batch);
+  let stagingRequestsStart = 0;
+  const batches = () => relay.requests.slice(stagingRequestsStart).filter(({ batch }) => batch);
   const batchOutcomes = () => JSON.stringify(batches().map(({ status, interrupted, replied }) =>
     ({ status: status ?? null, interrupted: interrupted ?? null, replied: replied === true })));
   const sql = (statement) => JSON.parse(worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--json', '--command', statement))[0].results;
@@ -75,9 +80,22 @@ test('the regular Android journal prepares a private resumable release stage', {
   assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/cancel') && status === 200).length, 2);
   assert.deepEqual(batches(), []);
   assert.deepEqual(rows(), []);
+
+  relay.dropStopReply(true);
+  await phase('release-discard-lost', true);
+  const discard = relay.requests.findLast(({ stop }) => stop?.state === 'cancelled');
+  assert.ok(discard && discard.status === 200 && discard.interrupted === 'after-commit');
+  assert.ok(batches().some(({ replied, status }) => replied && status === 200), 'The discarded stage must have contained a committed batch');
+  assert.deepEqual(rows(), []);
+  relay.dropStopReply(false);
+  await phase('release-discard-restart');
+  assert.ok(relay.requests.some(({ method, path, status, replied }) =>
+    method === 'GET' && path === discard.path.replace(/cancel$/, 'finish') && status === 200 && replied));
+  stagingRequestsStart = relay.requests.length;
+
   relay.interruptBatches('before-commit');
   await phase('release-before-commit', true);
-  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 2);
+  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 3);
   assert.deepEqual(rows(), []);
   const first = batches()[0];
   assert.equal(first?.interrupted, 'before-commit', batchOutcomes());
@@ -96,7 +114,7 @@ test('the regular Android journal prepares a private resumable release stage', {
   assert.ok(staged.length >= 4);
   assert.equal(new Set(staged.map(({ session_id }) => session_id)).size, 1);
   assert.deepEqual(staged.map(({ batch_number }) => batch_number), staged.map((_, index) => index + 1));
-  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 2);
+  assert.equal(relay.requests.filter(({ path, status }) => path.endsWith('/redeem') && status === 200).length, 3);
   const latest = new Map();
   for (const { request_body: body } of staged) {
     const event = JSON.parse(body);
@@ -122,8 +140,107 @@ test('the regular Android journal prepares a private resumable release stage', {
   assert.deepEqual(checkpoint.checkpoint, {
     through: staged.length, sequence: staged.length, manifest: hash('staged-text-v1\n' + lines.join('')),
   });
-  t.diagnostic('Private checkpoint matched saved text and history across five disposable Android processes.');
+  t.diagnostic('The private checkpoint matched saved text and history after discard and upload recovery across process restarts.');
+
+  const sessionPath = path + '/sessions/' + staged[0].session_id;
+  const snapshot = () => relay.requestAsInstallation(sessionPath + '/snapshot');
+  const activationRequests = () => relay.requests.filter(({ path }) => path === sessionPath + '/activation');
+  await phase('release-activation-cancel');
+  assert.deepEqual(activationRequests(), []);
+  assert.equal((await snapshot()).status, 404);
+
+  relay.dropActivationReply(true);
+  await phase('release-activation-lost');
+  const interrupted = activationRequests().filter(({ method }) => method === 'POST');
+  assert.ok(interrupted.length > 0 && interrupted.every(({ interrupted, status }) => interrupted === 'after-commit' && status === 200));
+  const [committedActivation] = interrupted;
+  assert.deepEqual(committedActivation.confirmation, checkpoint.checkpoint);
+  assert.match(committedActivation.activation.cursor, /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/);
+  assert.deepEqual(committedActivation.activation, {
+    state: 'active', ...checkpoint.checkpoint, cursor: committedActivation.activation.cursor,
+  });
+
+  relay.dropActivationReply(false);
+  await phase('release-activation-restart');
+  assert.equal(activationRequests().filter(({ method }) => method === 'POST').length, interrupted.length);
+  const reopened = activationRequests().at(-1);
+  assert.equal(reopened.method, 'GET');
+  assert.equal(reopened.replied, true);
+  assert.deepEqual(reopened.activation, committedActivation.activation);
+  assert.deepEqual(rows(), staged);
+
+  const published = await snapshot();
+  assert.equal(published.status, 200);
+  const accepted = await published.json();
+  assert.equal(accepted.cursor, committedActivation.activation.cursor);
+  const acceptedNotes = [...latest].filter(([, part]) => part !== null).map(([id, part]) => ({
+    noteId: id, text: JSON.parse(part).text, revision: 1, migration: JSON.parse(part),
+  }));
+  assert.deepEqual(accepted.notes.sort(byNoteId), acceptedNotes.sort(byNoteId));
+  assert.deepEqual(accepted.retired, [{ noteId: 'release-delete-note', revision: 1, deleted: true }]);
+  t.diagnostic('The active snapshot preserved the verified history and retired ID after Android reconciled the lost reply.');
+
+  const liveRequests = () => batches().filter(({ path }) => path === sessionPath + '/live-batches');
+  relay.interruptBatches('after-commit');
+  await phase('release-live-lost');
+  const lostLive = liveRequests().findLast(({ status, interrupted }) => status === 200 && interrupted === 'after-commit');
+  assert.ok(lostLive, batchOutcomes());
+  const written = rows();
+  assert.equal(written.length, staged.length + 1);
+  assert.equal(written.at(-1).request_body, lostLive.batch);
+
+  relay.interruptBatches(undefined);
+  await phase('release-live-retry');
+  const retried = liveRequests().at(-1);
+  assert.ok(retried.replied && retried.status === 200);
+  assert.equal(retried.batch, lostLive.batch);
+  assert.deepEqual(rows(), written);
+  const changes = () => relay.requestAsInstallation(`${sessionPath}/changes?after=${accepted.cursor}`);
+  const updated = await changes();
+  assert.equal(updated.status, 200);
+  const livePage = await updated.json();
+  const liveNote = JSON.parse(JSON.parse(retried.batch).part);
+  assert.equal(liveNote.text, 'Saved after the activation response was lost.');
+  assert.deepEqual(livePage.changes, [{ noteId: liveNote.id, text: liveNote.text, revision: 1, migration: liveNote }]);
+  assert.notEqual(livePage.cursor, accepted.cursor);
+  assert.equal(livePage.more, false);
+
+  relay.interruptBatches('after-commit');
+  relay.dropStopReply(true);
+  await phase('release-return-lost');
+  const rollback = relay.requests.findLast(({ stop }) => stop?.state === 'rolled_back');
+  assert.ok(rollback && rollback.status === 200 && rollback.interrupted === 'after-commit');
+  const rollbackRows = rows();
+  assert.equal(rollbackRows.length, written.length + 1);
+  assert.equal(rollback.stop.through, rollbackRows.at(-1).batch_number);
+  assert.equal(JSON.parse(JSON.parse(rollbackRows.at(-1).request_body).part).text,
+    'Saved before the interrupted return to local use.');
+  assert.equal((await snapshot()).ok, false);
+  assert.equal((await changes()).ok, false);
+  const feed = () => sql("SELECT sequence, cursor, note_id, text FROM fixture_feed WHERE journal = 'release-rehearsal-staged' ORDER BY sequence");
+  const rolledBackFeed = feed();
+  assert.equal(rolledBackFeed.at(-1).cursor, rollback.stop.cursor);
+
+  relay.interruptBatches(undefined);
+  relay.dropStopReply(false);
+  const restarting = relay.requests.length;
+  await phase('release-return-restart');
+  const recovered = relay.requests.slice(restarting);
+  assert.ok(recovered.some(({ method, path, status, replied }) =>
+    method === 'GET' && path === sessionPath + '/finish' && status === 200 && replied));
+  assert.ok(recovered.some(({ method, path, status, replied }) =>
+    method === 'POST' && path === sessionPath + '/reconcile' && status === 200 && replied));
+  assert.ok(recovered.every(({ path }) => path !== sessionPath + '/rollback'));
+
+  const localOnly = relay.requests.length;
+  await phase('release-local-save');
+  assert.deepEqual(relay.requests.slice(localOnly), []);
+  assert.deepEqual(rows(), rollbackRows);
+  assert.deepEqual(feed(), rolledBackFeed);
+  t.diagnostic('Android retried the same live bytes, reconciled a durable rollback receipt, and kept later saves local.');
 });
+
+const byNoteId = (a, b) => a.noteId.localeCompare(b.noteId);
 
 function readBrowserUrl(stream) {
   return new Promise((resolve, reject) => {

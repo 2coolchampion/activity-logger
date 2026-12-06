@@ -120,7 +120,14 @@ export function summarize(payload: string | null, id: string, sequence: number, 
 
 export function parseBatch(body: string, replacement = false): Batch | null {
   const parsed = (replacement ? replacementBatchSchema : batchSchema).safeParse(parseJson(body));
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  // The strict batch schemas have only scalar members. Count their raw names
+  // so JSON.parse's last-value rule cannot disagree with SQLite's first-value rule.
+  let members = 0;
+  for (const [, separator] of body.matchAll(/"(?:[^"\\]|\\.)*"\s*(:)?/g)) {
+    if (separator) members++;
+  }
+  return members === Object.keys(parsed.data).length ? parsed.data : null;
 }
 
 export function parseJson(body: string) {

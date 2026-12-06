@@ -194,15 +194,13 @@ pending results, approval, continuation, note detail, and the journal boundary
 over the MCP protocol. It also checks selected-copy reads and owner cleanup
 through the existing routes.
 
-`wrangler.release-rehearsal.jsonc` explicitly enables synced reads for the
-synthetic journal. The default `wrangler.jsonc` keeps the legacy selected-copy
-service available. A missing flag, journal binding, configured journal manifest
-or required schema leaves that legacy service available and synced reads disabled. The
-release entry point leaves the fixture sync and staging routes closed, including
-when fixture variables are set. The rehearsal seeds already-accepted synthetic
-revisions. The current Android activation flow still uses the existing staging
-fixture. First-phone enrollment, staging and activation from the regular Android
-journal are separate release work.
+`wrangler.release-rehearsal.jsonc` explicitly enables synced reads for its
+synthetic journal. The default `wrangler.jsonc` enables the selected-copy service.
+Synced reads require their flag, binding, configured journal manifest and schema.
+The selected-copy fence has its own state in `NOTES`. The release entry point
+keeps the fixture routes closed. The routing test seeds already-accepted
+synthetic revisions. The [first-phone rehearsal](#private-first-phone-staging-rehearsal)
+uses the separate, explicitly enabled loopback staging and activation routes.
 
 ## Test approved synced-text reads
 
@@ -315,6 +313,12 @@ npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" \
 
 ### Private first-phone staging rehearsal
 
-The release Worker exposes `/v1/journal-staging` only for an explicitly enabled loopback rehearsal with `RELEASE_SYNC_STAGING=true`, the inactive authorized `RELEASE_SYNC_JOURNAL` and separate `RELEASE_SYNC` binding. The ordinary Worker keeps this route closed. Browser sign-in produces one short-lived approval bound to the originating installation, request and journal. The Android confirmation redeems it for a private staging credential, and fragment retries and checkpoint verification use that exact session. The stage does not publish notes or suspend existing selected-copy access.
+The release Worker exposes `/v1/journal-staging` only for an explicitly enabled loopback rehearsal with `RELEASE_SYNC_STAGING=true`, an authorized `RELEASE_SYNC_JOURNAL` and the separate `RELEASE_SYNC` binding. A new stage requires an inactive journal. The ordinary Worker keeps this route closed. Browser sign-in produces one short-lived approval bound to the originating installation, request and journal. The Android confirmation redeems it for a private staging credential, and fragment retries and checkpoint verification use that exact session. Staging keeps notes private and selected-copy access open.
 
-Use a disposable emulator and synthetic journal. The debug build selects the ordinary journal’s rehearsal entry with `-PreleaseStagingRehearsal=true`; the default debug, release and phone-test builds leave it off. Run `npm run check` and `node --test test/release-staging.test.mjs` in `agent-access/` to verify the Worker boundary. To exercise the connected path, build both debug APKs with `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PreleaseStagingRehearsal=true`. From `agent-access/` run `ANDROID_SERIAL=emulator-5554 node --test test/android-release-staging-probe.mjs` on a disposable emulator. The replay clears that emulator’s app journal, generates local credentials, and runs its own temporary release Worker and HTTPS relay.
+Verified activation explicitly confirms the exact private checkpoint for that installation and journal. The Worker seals the verified prefix, suspends selected-copy serving and publication in `NOTES`, and publishes the accepted snapshot, retired identities and feed cursor in one journal transaction. The original installation can read the stored activation status after a lost reply. A matching confirmation retry finishes a prepared activation. Promotion opens the installation-authorized snapshot and feed at the recorded cursor.
+
+Apply the `NOTES` migrations before running the updated Worker. The selected-copy fence stays effective independently of the sync routes and flags. The owner can still list and remove previously stored copies. `node --test test/release-staging.test.mjs` uses disposable stores to verify the cutover, interrupted promotion, scoped agent access and exact snapshot.
+
+After activation, **Sync pending notes** sends later saves from the same SQLite outbox. **Discard private upload** clears an unsealed stage and permits a fresh setup. **Return to local use** closes release reads and writes, reconciles the last pending fragment, and verifies the local journal before showing completion. Returning to local use retains the cloud history for separate owner cleanup.
+
+Run `npm run check` and `node --test test/release-staging.test.mjs test/release-sync-lifecycle.test.mjs` from `agent-access/` for the Worker proofs. For the connected rehearsal, build both debug APKs with `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PreleaseStagingRehearsal=true`. From `agent-access/`, run `ANDROID_SERIAL=emulator-5554 node --test test/android-release-staging-probe.mjs` on a disposable emulator. The replay clears that emulator’s app journal, generates local credentials, and runs its own temporary release Worker and HTTPS relay.

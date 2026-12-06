@@ -7,7 +7,7 @@ import { join } from 'node:path';
 const snapshotPath = '/v1/replacement/snapshot';
 
 export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
-  startPath = '/v1/replacement/start', batchPath, allowRequest = () => true,
+  startPath = '/v1/replacement/start', batchPath, activationPath, stopPath, allowRequest = () => true,
 } = {}) {
   const certPath = join(worker.dir, 'enrollment-relay.pem');
   const keyPath = join(worker.dir, 'enrollment-relay.key');
@@ -19,6 +19,9 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
   const failures = [];
   let origin;
   let interruptBatch;
+  let dropActivationReply = false;
+  let dropStopReply = false;
+  let installationAuthorization;
   const relay = createServer({ cert, key: await readFile(keyPath) }, async (incoming, outgoing) => {
     try {
       const url = new URL(incoming.url, origin);
@@ -61,7 +64,26 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
         attempt.started = started;
         result = JSON.stringify(started);
       }
+      if (attempt.batch && response.ok) installationAuthorization = headers.get('authorization');
       if (batchPath && response.ok && url.pathname.endsWith('/checkpoint')) attempt.checkpoint = JSON.parse(result);
+      if (activationPath?.test(url.pathname)) {
+        const confirming = incoming.method === 'POST';
+        if (confirming) attempt.confirmation = JSON.parse(body);
+        if (response.ok) attempt.activation = JSON.parse(result);
+        if (confirming && response.ok && dropActivationReply) {
+          attempt.interrupted = 'after-commit';
+          outgoing.socket.destroy();
+          return;
+        }
+      }
+      if (response.ok && incoming.method === 'POST' && stopPath?.test(url.pathname)) {
+        attempt.stop = JSON.parse(result);
+        if (dropStopReply) {
+          attempt.interrupted = 'after-commit';
+          outgoing.socket.destroy();
+          return;
+        }
+      }
       if (response.ok && snapshotReply && url.pathname === snapshotPath) {
         result = JSON.stringify(await snapshotReply(JSON.parse(result)));
       }
@@ -85,7 +107,19 @@ export async function enrollmentHttpsRelay(t, worker, snapshotReply, {
     await new Promise((resolve) => relay.close(resolve));
     assert.deepEqual(failures, [], 'The HTTPS relay must forward the fixture traffic');
   });
-  return { origin, cert, requests, interruptBatches(when) { interruptBatch = when; }, browserRequest: (url, options) => trustedRequest(cert, url, options) };
+  return {
+    origin, cert, requests,
+    interruptBatches(when) { interruptBatch = when; },
+    dropActivationReply(drop) { dropActivationReply = drop; },
+    dropStopReply(drop) { dropStopReply = drop; },
+    browserRequest: (url, options) => trustedRequest(cert, url, options),
+    requestAsInstallation(path) {
+      assert.ok(installationAuthorization, 'The fixture must observe an authorized Android batch first');
+      const url = new URL(path, worker.origin);
+      assert.equal(url.origin, worker.origin);
+      return fetch(url, { headers: { Authorization: installationAuthorization }, signal: AbortSignal.timeout(15_000) });
+    },
+  };
 }
 
 const hopHeaders = new Set([

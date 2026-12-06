@@ -173,7 +173,7 @@ async function write(request: Request, db: D1Database, client: string, queryFixt
   return json({ kind: 'conflict', note: note(row), incomingText: row.incoming_text });
 }
 
-export async function acceptedChangesPage(url: URL, db: D1Database, migration: boolean) {
+export async function acceptedChangesPage(url: URL, db: D1Database, migration: boolean, journalId = journal) {
   const after = url.searchParams.get('after');
   const limit = Number(url.searchParams.get('limit') ?? 25);
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) return error('invalid_limit', 400);
@@ -196,7 +196,7 @@ export async function acceptedChangesPage(url: URL, db: D1Database, migration: b
     FROM checkpoint LEFT JOIN page ON true
     ${migration ? 'LEFT JOIN operations o ON o.sequence = page.sequence AND o.journal = page.journal' : ''}
     ORDER BY page.sequence`)
-    .bind(journal, after, limit + 1).all<FeedRow & { after_sequence: number | null; known_cursor: number }>();
+    .bind(journalId, after, limit + 1).all<FeedRow & { after_sequence: number | null; known_cursor: number }>();
   const position = results[0];
   if (position.after_sequence === null) {
     return after === null || position.known_cursor ? error('resync_required', 410) : error('invalid_cursor', 400);
@@ -210,7 +210,7 @@ export async function acceptedChangesPage(url: URL, db: D1Database, migration: b
   });
 }
 
-export async function readAcceptedSnapshot(db: D1Database, migration: boolean) {
+export async function readAcceptedSnapshot(db: D1Database, migration: boolean, journalId = journal) {
   // D1 batches are transactions. Notes, retired identities and the checkpoint
   // describe the same journal state even if other clients write concurrently.
   const [active, retired, checkpoint] = await db.batch<FeedRow>([
@@ -221,10 +221,10 @@ export async function readAcceptedSnapshot(db: D1Database, migration: boolean) {
       FROM operations AS o WHERE journal = ?1 AND accepted = 1 AND NOT EXISTS (
         SELECT 1 FROM retired_notes WHERE journal = o.journal AND note_id = o.note_id
       )
-    ) SELECT * FROM versions WHERE position = 1 ORDER BY note_id`).bind(journal),
-    db.prepare('SELECT note_id, revision FROM retired_notes WHERE journal = ? ORDER BY note_id').bind(journal),
+    ) SELECT * FROM versions WHERE position = 1 ORDER BY note_id`).bind(journalId),
+    db.prepare('SELECT note_id, revision FROM retired_notes WHERE journal = ? ORDER BY note_id').bind(journalId),
     db.prepare(`SELECT coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?1 ORDER BY sequence DESC LIMIT 1),
-      (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journal),
+      (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journalId),
   ]);
   return {
     notes: await acceptedChanges(db, active.results),

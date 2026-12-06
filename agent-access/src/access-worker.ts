@@ -65,7 +65,6 @@ export function createAccessWorker<Env extends AccessEnv>(
       const sync = await resolveSync(env);
       const fixtureResponse = sync?.mode === 'fixture' && fixtureRoute?.(request, env, sync);
       if (fixtureResponse) return fixtureResponse;
-      const legacyCutover = sync?.mode === 'fixture';
       if (sync && (url.pathname === grantPath || url.pathname.startsWith(approvalPath))) {
         if (!ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) return new Response('Service unavailable.', { status: 503 });
         return url.pathname === grantPath
@@ -77,7 +76,7 @@ export function createAccessWorker<Env extends AccessEnv>(
         if (!code || !matchesOwnerCode(code, env.OWNER_ACCESS_CODE)) {
           return new Response('Enter the owner access code.', { status: 401, headers: { 'Cache-Control': 'no-store' } });
         }
-        return manageShares(request, url, env.NOTES, legacyCutover);
+        return manageShares(request, url, env.NOTES);
       }
       if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) {
         return new Response('The owner access code has not been configured.', { status: 503 });
@@ -108,7 +107,7 @@ export function createAccessWorker<Env extends AccessEnv>(
             if (!synced && !legacy) return insufficientScope(auth, [readScope]);
             const handler = createMcpHandler(() => synced
               ? createSyncedQueryServer(sync!, url.origin, owner, connection!, props.credentialExpiresAtMs ?? null)
-              : createNotesServer(bindings.NOTES, legacyCutover), {
+              : createNotesServer(bindings.NOTES), {
               maxRequestBodySize: 64 * 1024,
             });
             return handler.fetch(req);

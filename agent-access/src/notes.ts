@@ -25,10 +25,9 @@ type SharedNote = {
 
 const metadataColumns = 'id, created_at_ms, capture_zone, edited_at_ms, legacy_saved_at_ms';
 
-export function createNotesServer(db: D1Database, fixture: boolean) {
+export function createNotesServer(db: D1Database) {
   const server = new McpServer({ name: 'activity-logger', version: '0.1.0' });
   const annotations = { readOnlyHint: true, openWorldHint: false };
-  const visible = fixture ? `AND ${legacyCopiesOpen}` : '';
 
   server.registerTool('list_shared_notes', {
     description: 'List shared Activity Logger text notes in a date and time range. Returns IDs, timestamps, and previews.',
@@ -60,11 +59,11 @@ export function createNotesServer(db: D1Database, fixture: boolean) {
       FROM shared_notes
       WHERE ${column} >= ? AND ${column} < ?
         AND (${column} < ? OR (${column} = ? AND id < ?))
-        ${visible}
+        AND ${legacyCopiesOpen}
       ORDER BY ${column} DESC, id DESC
       LIMIT ?
     `).bind(start, end, pageAt, pageAt, pageId, limit + 1);
-    const results = await readLegacyCopies<SharedNote & { preview: string; sort_at: number }>(db, statement, fixture);
+    const results = await readLegacyCopies<SharedNote & { preview: string; sort_at: number }>(db, statement);
     if (results === null) return toolError(legacySharingSuspendedMessage);
     const page = results.slice(0, limit);
     const last = page.at(-1);
@@ -91,9 +90,9 @@ export function createNotesServer(db: D1Database, fixture: boolean) {
     const chunkSize = 4000;
     const statement = db.prepare(`
       SELECT ${metadataColumns}, substr(body, ?, ?) AS text, length(body) AS text_length
-      FROM shared_notes WHERE id = ? ${visible}
+      FROM shared_notes WHERE id = ? AND ${legacyCopiesOpen}
     `).bind(offset + 1, chunkSize, note_id);
-    const results = await readLegacyCopies<SharedNote & { text: string; text_length: number }>(db, statement, fixture);
+    const results = await readLegacyCopies<SharedNote & { text: string; text_length: number }>(db, statement);
     if (results === null) return toolError(legacySharingSuspendedMessage);
     const note = results[0];
     if (!note) return toolError('Shared note not found.');

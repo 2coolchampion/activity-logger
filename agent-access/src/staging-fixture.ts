@@ -3,10 +3,13 @@ import access from './query-fixture';
 import { fixtureJournal as journal } from './fixture-journal';
 import { acceptedChangesPage, readAcceptedSnapshot } from './fixture-sync';
 import { readMigrationParts } from './migration-payload';
+import { closeLegacyCopies } from './legacy-copy-cutover';
+import { acceptedWrites } from './migration-accepted-writes';
+import { activationState, promoteActivation, sameCheckpoint, sealActivation, selectActivation, type Activation } from './migration-activation';
 import { manageSyncedDevices } from './replacement-device-management';
 import { authenticateInstallation, enrollment, enrollmentError, enrollmentReply, readInstallation, replacementPath, type Installation } from './replacement-enrollment';
 import { checkpointSchema, digest, maxBodyBytes, parseBatch, parseJson, protocol, readStage, summarize,
-  type Batch, type Checkpoint, type StageNote } from './staging-protocol';
+  type Batch, type StageNote } from './staging-protocol';
 
 type Env = Parameters<typeof access.fetch>[1] & { STAGE: D1Database; MIGRATION_STAGE_KEY?: string };
 const prefix = '/v1/staging-fixture';
@@ -14,7 +17,6 @@ const keyPattern = /^[a-f0-9]{64}$/;
 const conflictReceiptsHeader = 'X-Migration-Conflict-Receipts';
 const encoder = new TextEncoder();
 const receiptSchema = z.strictObject({ number: z.int().positive(), digest: z.string().regex(keyPattern) });
-type Activation = Checkpoint & { session_id: string; cursor: string; active: number };
 type Finish = { state: 'cancelled' | 'rolled_back'; through: number; cursor: string | null };
 type BatchRow = {
   batch_number: number;
@@ -261,7 +263,7 @@ async function reconcile(db: D1Database, session: string, request: Request) {
 function storedBatch(db: D1Database, session: string, number: number) {
   return db.prepare(`SELECT b.batch_number, b.request_body, o.deleted_revision, o.accepted, o.result_revision
     FROM staged_text_batches b LEFT JOIN operations o ON o.journal = ?3
-      AND o.operation_id = b.session_id || ':' || json_extract(b.request_body, '$.sequence')
+      AND o.operation_id = b.session_id || ':' || CAST(json_extract(b.request_body, '$.sequence') AS INTEGER)
       AND json_extract(b.request_body, '$.final') = 1
     WHERE b.session_id = ?1 AND b.batch_number = ?2`).bind(session, number, journal);
 }
@@ -309,34 +311,14 @@ async function liveEvent(db: D1Database, session: string, batch: Batch, replacem
   return note ? { note } : null;
 }
 
-function selectActivation(db: D1Database) {
-  return db.prepare(`SELECT session_id, through_batch AS through, through_event AS sequence, manifest, cursor, active
-    FROM migration_fixture_activation WHERE journal = ?`).bind(journal);
-}
-
 function readActivation(db: D1Database) {
-  return selectActivation(db).first<Activation>();
+  return selectActivation(db, journal).first<Activation>();
 }
 
 async function currentActivationStatus(db: D1Database, session: string) {
-  const [finish, active] = await db.batch([readFinish(db, session), selectActivation(db)]);
+  const [finish, active] = await db.batch([readFinish(db, session), selectActivation(db, journal)]);
   return finish.results.length > 0 ? error('stage_closed', 409)
-    : activationStatus((active.results[0] as Activation | undefined) ?? null, session);
-}
-
-function activationStatus(activation: Activation | null, session: string) {
-  if (!activation || activation.session_id !== session) return reply({ state: 'staged' });
-  return reply({
-    state: activation.active ? 'active' : 'prepared',
-    through: activation.through,
-    sequence: activation.sequence,
-    manifest: activation.manifest,
-    cursor: activation.active ? activation.cursor : null,
-  });
-}
-
-function sameCheckpoint(a: Checkpoint, b: Checkpoint) {
-  return a.through === b.through && a.sequence === b.sequence && a.manifest === b.manifest;
+    : reply(activationState((active.results[0] as Activation | undefined) ?? null, session));
 }
 
 async function activate(env: Env, session: string, request: Request) {
@@ -351,26 +333,7 @@ async function activate(env: Env, session: string, request: Request) {
     const stage = await readStage(db, session, expected.through, true);
     if (!stage || !sameCheckpoint(expected, stage.checkpoint)) return error('checkpoint_changed', 409);
 
-    // Check the generation in the write transaction. Any staged insert, update or deletion since
-    // we started reading invalidates the proof. A successful insert seals that exact prefix.
-    const emptyJournal = `NOT EXISTS (SELECT 1 FROM operations WHERE journal = ?1)
-      AND NOT EXISTS (SELECT 1 FROM fixture_feed_floor WHERE journal = ?1)
-      AND NOT EXISTS (SELECT 1 FROM retired_notes WHERE journal = ?1)
-      AND NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)
-      AND NOT EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1)`;
-    const cursor = crypto.randomUUID();
-    await db.batch([
-      db.prepare(`INSERT INTO migration_fixture_activation (journal, session_id, through_batch, through_event, manifest, cursor)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?6
-        WHERE coalesce((SELECT generation FROM staged_text_versions WHERE session_id = ?2), 0) = ?7 AND ${emptyJournal}
-        ON CONFLICT (journal) DO NOTHING`)
-        .bind(journal, session, expected.through, expected.sequence, expected.manifest, cursor, stage.generation),
-      ...stage.notes.map((note) => db.prepare(`INSERT INTO migration_activation_notes
-        (session_id, note_id, event_number, first_batch, last_batch, text, created_at_ms, edited_at_ms, capture_zone)
-        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-        WHERE EXISTS (SELECT 1 FROM migration_fixture_activation WHERE session_id = ?1 AND cursor = ?10)`)
-        .bind(session, note.id, note.sequence, note.first, note.last, note.text, note.created, note.edited, note.zone, cursor)),
-    ]);
+    await sealActivation(db, journal, session, stage);
     intent = await readActivation(db);
     if (!intent) return error('checkpoint_changed', 409);
   }
@@ -379,70 +342,9 @@ async function activate(env: Env, session: string, request: Request) {
 
   // NOTES and the stage DB have independent transactions. The sealed intent survives interruption
   // before or after this monotonic fence. Retrying completes the same activation, never another one.
-  const [, closed] = await env.NOTES.batch<{ suspended: number }>([
-    env.NOTES.prepare('UPDATE synced_fixture_legacy_state SET suspended = 1 WHERE id = 1 AND suspended = 0'),
-    env.NOTES.prepare('SELECT suspended FROM synced_fixture_legacy_state WHERE id = 1'),
-  ]);
-  if (closed.results[0]?.suspended !== 1) return error('legacy_fence_unavailable', 503);
-
-  // A second request may have completed promotion, or the owner may have rolled it back,
-  // while this request was waiting for the separate NOTES database.
-  const prepared = `a.journal = ?1 AND a.session_id = ?2 AND a.active = 0 AND NOT EXISTS (
-    SELECT 1 FROM migration_fixture_finishes WHERE session_id = a.session_id
-  )`;
-  await db.batch([
-    db.prepare(acceptedWrites(`SELECT n.* FROM migration_activation_notes n
-      JOIN migration_fixture_activation a ON a.session_id = n.session_id
-      WHERE ${prepared}`)).bind(journal, session),
-    db.prepare(`DELETE FROM migration_activation_notes WHERE session_id IN (
-      SELECT a.session_id FROM migration_fixture_activation a WHERE ${prepared}
-    )`).bind(journal, session),
-    db.prepare(`INSERT INTO fixture_feed_floor (journal, sequence, cursor)
-      SELECT a.journal, coalesce((SELECT max(sequence) FROM operations WHERE journal = a.journal), 0), a.cursor
-      FROM migration_fixture_activation a WHERE ${prepared}`).bind(journal, session),
-    db.prepare(`DELETE FROM fixture_feed WHERE journal = ?1 AND EXISTS (
-      SELECT 1 FROM migration_fixture_activation a WHERE ${prepared}
-    )`).bind(journal, session),
-    db.prepare(`INSERT INTO synced_fixture_journals (journal, active)
-      SELECT a.journal, 1 FROM migration_fixture_activation a WHERE ${prepared}
-      ON CONFLICT (journal) DO UPDATE SET active = 1`).bind(journal, session),
-    db.prepare(`UPDATE migration_fixture_activation AS a SET active = 1 WHERE ${prepared}`).bind(journal, session),
-  ]);
+  if (!await closeLegacyCopies(env.NOTES)) return error('legacy_fence_unavailable', 503);
+  await promoteActivation(db, journal, session);
   return currentActivationStatus(db, session);
-}
-
-function acceptedWrites(events: string, source: 'activation' | 'old-phone' | 'replacement' = 'activation') {
-  // The old staging client does not read a newer revision or send a base. Its
-  // last accepted revision is the only one it could have edited. Record the
-  // conflict so retries can resolve the batch without publishing stale text.
-  const expected = source === 'old-phone' ? `(SELECT max(o.result_revision) FROM operations o
-    WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.client = 'migration' AND o.accepted = 1)`
-    : source === 'replacement' ? 'i.requested_base' : 'NULL';
-  return `WITH incoming AS (${events}),
-    versions AS (
-      SELECT i.*, (SELECT max(o.result_revision) FROM operations o
-        WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.accepted = 1) AS previous,
-        (SELECT r.revision FROM retired_notes r WHERE r.journal = ?1 AND r.note_id = i.note_id) AS retired,
-        ${expected} AS expected
-      FROM incoming i
-    ), outcome AS (
-      SELECT *, retired IS NULL AND previous IS expected AS accept FROM versions
-    )
-    INSERT INTO operations (journal, note_id, operation_id, client, base_revision, incoming_text,
-      accepted, result_revision, result_text, cursor, operation_kind, created_at_ms, edited_at_ms,
-      capture_zone, migration_first_batch, migration_last_batch, deleted_revision)
-    SELECT ?1, note_id, session_id || ':' || event_number, ${source === 'replacement' ? 'session_id' : "'migration'"}, expected,
-      coalesce(text, ''), accept,
-      CASE WHEN accept THEN coalesce(previous, 0) + 1 ELSE coalesce(retired, previous) END,
-      CASE WHEN accept THEN coalesce(text, '') END,
-      CASE WHEN accept THEN
-        printf('%s-%s-4%s-8%s-%s', lower(hex(randomblob(4))), lower(hex(randomblob(2))),
-          substr(lower(hex(randomblob(2))), 1, 3), substr(lower(hex(randomblob(2))), 1, 3), lower(hex(randomblob(6)))) END,
-      CASE WHEN text IS NULL THEN 'delete' ELSE 'save' END, created_at_ms, edited_at_ms, capture_zone,
-      CASE WHEN text IS NOT NULL THEN first_batch END,
-      CASE WHEN text IS NOT NULL THEN last_batch END, retired
-    FROM outcome WHERE true ORDER BY event_number
-    ON CONFLICT (journal, operation_id) DO NOTHING`;
 }
 
 function reply(value: unknown, status = 200) {

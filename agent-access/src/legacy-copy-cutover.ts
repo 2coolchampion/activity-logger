@@ -6,8 +6,15 @@ export function legacyState(db: D1Database) {
   return db.prepare(`SELECT NOT ${legacyCopiesOpen} AS suspended`);
 }
 
-export async function readLegacyCopies<Row>(db: D1Database, statement: D1PreparedStatement, fixture: boolean) {
-  if (!fixture) return (await statement.all<Row>()).results;
+export async function closeLegacyCopies(db: D1Database) {
+  const [, closed] = await db.batch<{ suspended: number }>([
+    db.prepare('UPDATE synced_fixture_legacy_state SET suspended = 1 WHERE id = 1 AND suspended = 0'),
+    db.prepare('SELECT suspended FROM synced_fixture_legacy_state WHERE id = 1'),
+  ]);
+  return closed.results[0]?.suspended === 1;
+}
+
+export async function readLegacyCopies<Row>(db: D1Database, statement: D1PreparedStatement) {
   // Read visibility and content from one NOTES transaction. Cutover never
   // depends on a stale flag sampled before entering this database.
   const [state, records] = await db.batch<Row | { suspended: number }>([legacyState(db), statement]);
