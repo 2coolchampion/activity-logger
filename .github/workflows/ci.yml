@@ -102,7 +102,11 @@ jobs:
           adb shell cmd connectivity airplane-mode disable
           adb shell svc wifi enable
           adb shell svc data enable
+          handset_android_user_home="$(mktemp -d "$RUNNER_TEMP/handset-android.XXXXXX")"
+          ANDROID_USER_HOME="$handset_android_user_home" ./gradlew --no-daemon \
+            :app:assembleHandsetRehearsal :app:assembleHandsetRehearsalAndroidTest -PhandsetRehearsalTest=true
           cd agent-access
+          ACTIVITY_LOGGER_HANDSET_REHEARSAL=true node --test test/android-release-staging-probe.mjs
           node --test test/android-fixture-probe.mjs
           # This probe clears the disposable app journal, as does enrollment.
           node --test test/android-release-staging-probe.mjs
@@ -110,12 +114,6 @@ jobs:
           node --test test/android-drive-recovery-probe.mjs
           node --test test/android-device-removal-probe.mjs
           node --test test/android-enrollment-probe.mjs
-          cd ..
-          handset_android_user_home="$(mktemp -d "$RUNNER_TEMP/handset-android.XXXXXX")"
-          ANDROID_USER_HOME="$handset_android_user_home" ./gradlew --no-daemon \
-            :app:assembleHandsetRehearsal :app:assembleHandsetRehearsalAndroidTest -PhandsetRehearsalTest=true
-          cd agent-access
-          ACTIVITY_LOGGER_HANDSET_REHEARSAL=true node --test test/android-release-staging-probe.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: handset-rehearsal-apk
