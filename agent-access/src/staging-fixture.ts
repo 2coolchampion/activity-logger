@@ -263,7 +263,7 @@ async function reconcile(db: D1Database, session: string, request: Request) {
 function storedBatch(db: D1Database, session: string, number: number) {
   return db.prepare(`SELECT b.batch_number, b.request_body, o.deleted_revision, o.accepted, o.result_revision
     FROM staged_text_batches b LEFT JOIN operations o ON o.journal = ?3
-      AND o.operation_id = b.session_id || ':' || json_extract(b.request_body, '$.sequence')
+      AND o.operation_id = b.session_id || ':' || CAST(json_extract(b.request_body, '$.sequence') AS INTEGER)
       AND json_extract(b.request_body, '$.final') = 1
     WHERE b.session_id = ?1 AND b.batch_number = ?2`).bind(session, number, journal);
 }

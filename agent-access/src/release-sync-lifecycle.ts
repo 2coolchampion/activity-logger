@@ -7,7 +7,13 @@ import { digest, maxBodyBytes, parseBatch, parseJson, summarize, type Batch } fr
 type SessionAuth = { journal: string; session: string; credentialHash: string; owner: string };
 type Bindings = readonly [journal: string, session: string, credentialHash: string, owner: string];
 type Finish = { state: 'open' | 'cancelled' | 'rolled_back'; through: number | null; cursor: string | null };
-type BatchRow = { request_body: string; accepted: number | null; result_revision: number | null; deleted_revision: number | null };
+type BatchRow = {
+  request_body: string;
+  final: number;
+  accepted: number | null;
+  result_revision: number | null;
+  deleted_revision: number | null;
+};
 
 const receiptSchema = z.strictObject({ number: z.int().positive(), digest: z.string().regex(ownerCodePattern) });
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -189,9 +195,10 @@ async function reconcile(request: Request, db: D1Database, bindings: Bindings) {
 }
 
 function storedBatch(db: D1Database, bindings: readonly [...Bindings, number], gate: string) {
-  return db.prepare(`SELECT b.request_body, o.accepted, o.result_revision, o.deleted_revision
+  return db.prepare(`SELECT b.request_body, json_extract(b.request_body, '$.final') AS final,
+      o.accepted, o.result_revision, o.deleted_revision
     FROM staged_text_batches b LEFT JOIN operations o ON o.journal = ?1
-      AND o.operation_id = b.session_id || ':' || json_extract(b.request_body, '$.sequence')
+      AND o.operation_id = b.session_id || ':' || CAST(json_extract(b.request_body, '$.sequence') AS INTEGER)
       AND json_extract(b.request_body, '$.final') = 1
     WHERE b.session_id = ?2 AND b.batch_number = ?5 AND (${gate})`).bind(...bindings);
 }
@@ -199,6 +206,7 @@ function storedBatch(db: D1Database, bindings: readonly [...Bindings, number], g
 function acknowledge(row: BatchRow | undefined, number: number, body: string) {
   if (!row) return error('unexpected_batch', 409);
   if (row.request_body !== body) return error('different_retry', 409);
+  if (row.final === 1 && row.accepted === null) return error('unexpected_batch', 409);
   if (row.deleted_revision !== null) return reply({ acknowledged: number, deletedRevision: row.deleted_revision });
   if (row.accepted === 0) return reply({ acknowledged: number, conflictRevision: row.result_revision });
   return reply({ acknowledged: number });

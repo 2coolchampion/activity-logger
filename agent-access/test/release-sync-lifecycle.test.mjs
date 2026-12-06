@@ -19,7 +19,7 @@ async function rehearsal(t) {
     return fetch(worker.origin + path + route, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: typeof body === 'string' ? body : JSON.stringify(body),
     });
   }
 
@@ -45,7 +45,7 @@ async function rehearsal(t) {
     };
   }
 
-  return { enroll };
+  return { enroll, worker };
 }
 
 function payload(noteId, text) {
@@ -68,10 +68,14 @@ async function reply(response, expected) {
 
 test('release sync confirms cancellation, ongoing changes and return to local',
   { timeout: 120000 }, async (t) => {
-    const { enroll } = await rehearsal(t);
+    const { enroll, worker } = await rehearsal(t);
     await t.test('cancelling private staging permits a fresh rehearsal', async () => {
       const old = await enroll();
       const staged = batch(1, 1, 'release-note', JSON.stringify(payload('release-note', 'Private text')));
+      const ambiguous = String.raw`{"seque\u006ece":2,${JSON.stringify(staged).slice(1)}`;
+      const refused = await old.route('batches', ambiguous);
+      assert.equal(refused.status, 400);
+      assert.deepEqual(await refused.json(), { error: 'invalid_batch' });
       await reply(await old.route('batches', staged), { acknowledged: 1 });
       assert.equal((await old.route('cancel', {}, key())).status, 401);
       await reply(await old.route('finish'), { state: 'open' });
@@ -91,7 +95,7 @@ test('release sync confirms cancellation, ongoing changes and return to local',
     });
 
     await t.test('ongoing sync preserves exact receipts and fences writes on return to local', async () => {
-      const { route } = await enroll();
+      const { route, sessionId } = await enroll();
       const id = 'release-note';
       const retired = 'retired-local-id';
       await reply(await route('batches', batch(1, 1, id, JSON.stringify(payload(id, 'Staged text')))), { acknowledged: 1 });
@@ -117,7 +121,13 @@ test('release sync confirms cancellation, ongoing changes and return to local',
       await reply(await route('live-batches', second), { acknowledged: 4 });
       assert.equal((await route('live-batches', { ...second, part: second.part + ' ' })).status, 409);
       const stale = batch(5, 4, retired, JSON.stringify(payload(retired, 'Stale content')));
-      await reply(await route('live-batches', stale), { acknowledged: 5, deletedRevision: 1 });
+      const staleBody = JSON.stringify(stale, null, 2).replace('"sequence": 4', '"sequence": 4e0');
+      const ambiguous = '{"sequence":3,' + staleBody.slice(1);
+      const refused = await route('live-batches', ambiguous);
+      assert.equal(refused.status, 400);
+      assert.deepEqual(await refused.json(), { error: 'invalid_batch' });
+      await reply(await route('live-batches', staleBody), { acknowledged: 5, deletedRevision: 1 });
+      await reply(await route('live-batches', staleBody), { acknowledged: 5, deletedRevision: 1 });
 
       const snapshot = await route('snapshot').then((response) => response.json());
       assert.deepEqual(snapshot.notes.map(({ noteId, text, migration }) => ({ noteId, text, migration })), [
@@ -143,11 +153,17 @@ test('release sync confirms cancellation, ongoing changes and return to local',
       assert.equal((await route('snapshot')).ok, false);
       assert.equal((await route(changesRoute)).ok, false);
       assert.equal((await route('live-batches', second)).status, 409);
-      const reconcile = (item) => route('reconcile', { number: item.number, digest: hash(JSON.stringify(item)) });
+      const reconcile = (item, body = JSON.stringify(item)) =>
+        route('reconcile', { number: item.number, digest: hash(body) });
       await reply(await reconcile(second), { acknowledged: 4 });
-      await reply(await reconcile(stale), { acknowledged: 5, deletedRevision: 1 });
+      await reply(await reconcile(stale, staleBody), { acknowledged: 5, deletedRevision: 1 });
       await reply(await reconcile(competing), write.ok ? { acknowledged: 6 } : { committed: false });
       assert.equal((await reconcile({ ...second, part: second.part + ' ' })).status, 409);
       assert.equal((await route('reconcile', { number: 4, digest: hash(JSON.stringify(second)) }, key())).status, 401);
+      await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
+        `DELETE FROM operations WHERE journal = '${journal}' AND operation_id = '${sessionId}:4'`);
+      const missingOutcome = await reconcile(stale, staleBody);
+      assert.equal(missingOutcome.status, 409);
+      assert.deepEqual(await missingOutcome.json(), { error: 'unexpected_batch' });
     });
   });

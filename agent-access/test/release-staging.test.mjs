@@ -154,11 +154,13 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.equal((await publish()).status, 204);
     assert.equal((await legacy.call('get_shared_note', { note_id: selected.id })).structuredContent.note.text, selected.body);
 
-    const encoded = (data) => "'" + JSON.stringify(data).replaceAll("'", "''") + "'";
+    const encoded = (body) => "'" + body.replaceAll("'", "''") + "'";
+    const batchBody = JSON.stringify(batch);
     const first = `WHERE session_id = '${attempt.requestId}' AND batch_number = 1`;
     for (const tampered of [
-      null, { ...batch, part: JSON.stringify({ ...JSON.parse(payload), text: 'Modified release note' }) },
-      { ...batch, noteId: 'substitute', part: JSON.stringify({ ...JSON.parse(payload), id: 'substitute' }) },
+      null, JSON.stringify({ ...batch, part: JSON.stringify({ ...JSON.parse(payload), text: 'Modified release note' }) }),
+      JSON.stringify({ ...batch, noteId: 'substitute', part: JSON.stringify({ ...JSON.parse(payload), id: 'substitute' }) }),
+      '{"part":"Ambiguous part",' + batchBody.slice(1),
     ]) {
       await sql('RELEASE_SYNC', tampered ? `UPDATE staged_text_batches SET request_body = ${encoded(tampered)} ${first}`
         : `DELETE FROM staged_text_batches ${first}`);
@@ -167,7 +169,7 @@ test('release staging stays private until explicit installation-bound confirmati
       assert.deepEqual(await rejected.json(), { error: 'checkpoint_changed' });
       assert.deepEqual(await (await activation()).json(), { state: 'staged' });
       assert.equal((await snapshot()).status, 404);
-      await sql('RELEASE_SYNC', `INSERT INTO staged_text_batches VALUES ('${attempt.requestId}', 1, ${encoded(batch)})
+      await sql('RELEASE_SYNC', `INSERT INTO staged_text_batches VALUES ('${attempt.requestId}', 1, ${encoded(batchBody)})
         ON CONFLICT (session_id, batch_number) DO UPDATE SET request_body = excluded.request_body`);
     }
 
