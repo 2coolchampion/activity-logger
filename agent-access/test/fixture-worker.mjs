@@ -54,7 +54,8 @@ export async function startFixtureWorker(t, { supportedVersions = '1,2' } = {}) 
     child.stdout.resume();
     child.stderr.resume();
     const version = versions.split(',').at(-1);
-    for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
       if (await request('b', '', { version }).then((response) => response.status === 200, () => false)) return;
       await delay(100);
     }

@@ -55,8 +55,9 @@ export async function createRehearsal(t, config) {
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.resume();
     child.stderr.resume();
-    for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt++) {
-      if (await fetch(origin + '/health').then((response) => response.ok, () => false)) return;
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+      if (await fetch(origin + '/health', { signal: AbortSignal.timeout(5_000) }).then((response) => response.ok, () => false)) return;
       await delay(100);
     }
     throw new Error('The local release rehearsal Worker did not start');

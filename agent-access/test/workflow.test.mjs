@@ -229,8 +229,11 @@ async function startWorker(t) {
   for (const stream of [child.stdout, child.stderr]) stream.on('data', (data) => {
     output = (output + data).slice(-6000);
   });
-  for (let attempt = 0; attempt < 100 && child.exitCode === null; attempt += 1) {
-    if (await fetch(`${origin}/health`).then((response) => response.ok, () => false)) return { origin, ownerCode };
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
+    if (await fetch(`${origin}/health`, { signal: AbortSignal.timeout(5_000) }).then((response) => response.ok, () => false)) {
+      return { origin, ownerCode };
+    }
     await delay(100);
   }
   throw new Error(`Local Worker did not start. ${output}`);

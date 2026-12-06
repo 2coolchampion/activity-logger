@@ -65,6 +65,8 @@ jobs:
           packages: platforms;android-36 build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
       - run: ./gradlew :app:assemblePhoneTest :app:lintPhoneTest :app:testPhoneTestUnitTest
+        env:
+          ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR: "true"
       - uses: actions/upload-artifact@v4
         with:
           name: phone-preview-candidate

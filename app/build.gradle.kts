@@ -8,6 +8,7 @@ plugins {
 
 val fixtureSyncUpgradeFrom = providers.gradleProperty("fixtureSyncUpgradeFrom").isPresent
 val releaseStagingRehearsal = providers.gradleProperty("releaseStagingRehearsal").orNull == "true"
+val useMavenCentralMirror = providers.environmentVariable("ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR").orNull == "true"
 
 android {
     namespace = "io.github.twocoolchampion.activitylogger"
@@ -61,7 +62,12 @@ android {
             val testHome = gradle.gradleUserHomeDir.resolve("robolectric")
             it.doFirst { testHome.mkdirs() }
             it.systemProperty("user.home", testHome.absolutePath)
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            val robolectricRepoUrl = if (useMavenCentralMirror) {
+                "https://maven-central.storage-download.googleapis.com/maven2"
+            } else {
+                "https://repo.maven.apache.org/maven2"
+            }
+            it.systemProperty("robolectric.dependency.repo.url", robolectricRepoUrl)
         }
     }
 
