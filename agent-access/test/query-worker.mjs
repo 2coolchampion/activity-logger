@@ -68,9 +68,12 @@ export async function startQueryWorker(t, { previousSeed, clock = false } = {}) 
   // Wrangler output can contain browser and credential details. Keep it out of the test report.
   worker.stdout.resume();
   worker.stderr.resume();
-  for (let attempt = 0; attempt < 100 && worker.exitCode === null; attempt++) {
-    const ready = await fetch(`${origin}/v1/fixture`, { headers: { Authorization: `Bearer ${fixtureKey}` } })
-      .then((response) => response.ok, () => false);
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline && worker.exitCode === null && worker.signalCode === null) {
+    const ready = await fetch(`${origin}/v1/fixture`, {
+      headers: { Authorization: `Bearer ${fixtureKey}` },
+      signal: AbortSignal.timeout(5_000),
+    }).then((response) => response.ok, () => false);
     if (ready) {
       return { origin, ownerCode, fixtureKey, wrangle };
     }

@@ -63,9 +63,12 @@ export async function startStagingWorker(t, { activation = false, previousStage,
   { stdio: ['ignore', 'pipe', 'pipe'] });
   worker.stdout.resume();
   worker.stderr.resume();
-  for (let attempt = 0; attempt < 100 && worker.exitCode === null; attempt++) {
-    const ready = await fetch(`${origin}/v1/staging-fixture`, { headers: { Authorization: `Bearer ${stageKey}` } })
-      .then((response) => response.ok, () => false);
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline && worker.exitCode === null && worker.signalCode === null) {
+    const ready = await fetch(`${origin}/v1/staging-fixture`, {
+      headers: { Authorization: `Bearer ${stageKey}` },
+      signal: AbortSignal.timeout(5_000),
+    }).then((response) => response.ok, () => false);
     if (ready) return { dir, origin, ownerCode, fixtureKey, otherKey, stageKey, wrangle };
     await delay(100);
   }
