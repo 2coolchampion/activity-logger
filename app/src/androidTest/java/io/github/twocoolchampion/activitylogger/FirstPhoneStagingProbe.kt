@@ -45,7 +45,6 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                 saveInEditor(afterConfirmationText)
                 check(outbox.status()?.pending == true)
             }
-            if (phase == "release-return-lost") saveInEditor(beforeReturnText)
             if (phase == "release-return-restart") {
                 check(outbox.status()?.stopping == MigrationStageStop.ROLLBACK_PENDING)
                 checkNotNull(outbox.pendingBatch())
@@ -174,6 +173,9 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                     check(outbox.status()?.pending == false && outbox.pendingBatch() == null)
                 }
                 "release-return-lost" -> {
+                    node("No saves waiting to sync.")
+                    saveFromWidget(beforeReturnText)
+                    node("Later saves are waiting to sync.")
                     click("Sync pending notes")
                     node("Sync paused. Saved notes are still on this device.")
                     val pending = checkNotNull(outbox.pendingBatch())
@@ -239,6 +241,19 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
 
     private fun saveInEditor(text: String) {
         click("Add text note")
+        saveOpenEditor(text)
+    }
+
+    private fun saveFromWidget(text: String) {
+        val widget = probe.startActivitySync(Intent(context, WidgetNoteActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            saveOpenEditor(text)
+        } finally {
+            probe.runOnMainSync { widget.finish() }
+        }
+    }
+
+    private fun saveOpenEditor(text: String) {
         val editor = node("regular note editor") { it.isEditable && it.contentDescription?.toString() == "Note content" }
         setText(editor, text)
         node("later local note text") { it.isEditable && it.text?.toString() == text }

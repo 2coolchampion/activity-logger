@@ -185,6 +185,11 @@ class FirstPhoneStagingActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) setup.open(intent.data)
     }
+
+    override fun onResume() {
+        super.onResume()
+        if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) setup.refreshOnResume()
+    }
 }
 
 internal class FirstPhoneStaging(application: Application) : AndroidViewModel(application) {
@@ -202,6 +207,7 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         private set
 
     private var deferredCallback: Uri? = null
+    private var refreshRequested = false
 
     fun open(callback: Uri?) {
         if (busy) {
@@ -227,6 +233,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
     }
 
     fun refresh() = run { refreshState() }
+
+    fun refreshOnResume() {
+        if (busy) refreshRequested = true else run(clearMessage = false) {}
+    }
 
     fun start(origin: String, browser: (String) -> Unit) = run {
         val connection = checkNotNull(stagingConnection(origin, newStagingSecret())) { "Enter the local rehearsal HTTPS origin." }
@@ -369,10 +379,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         attempt = null
     }
 
-    private fun run(action: suspend () -> Unit) {
+    private fun run(clearMessage: Boolean = true, action: suspend () -> Unit) {
         if (busy) return
         busy = true
-        message = null
+        if (clearMessage) message = null
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { action() }
@@ -382,7 +392,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
                 message = failure.message ?: "Private staging paused. Your saves remain on this device."
             } finally {
                 try {
-                    withContext(Dispatchers.IO) { refreshState() }
+                    do {
+                        refreshRequested = false
+                        withContext(Dispatchers.IO) { refreshState() }
+                    } while (refreshRequested)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
