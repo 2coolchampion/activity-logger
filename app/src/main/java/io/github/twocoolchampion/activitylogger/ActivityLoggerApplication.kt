@@ -11,6 +11,7 @@ class ActivityLoggerApplication : Application() {
             waveforms,
             releaseStagingRehearsal = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL,
             enableCloudSync = BuildConfig.ENABLE_CLOUD_SYNC,
+            onMigrationOutboxChanged = { history -> CloudSync.enqueueIfNeeded(this, history) },
         )
     }
     internal val noteEditorSession = NoteEditorSession()

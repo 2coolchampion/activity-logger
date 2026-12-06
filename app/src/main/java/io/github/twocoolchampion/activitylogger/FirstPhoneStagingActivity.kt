@@ -397,8 +397,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             if (batch != null) {
                 try {
                     client.send(batch)
-                } catch (failure: IOException) {
-                    if (failure is MigrationStageRejected) throw failure
+                } catch (failure: MigrationStageRejected) {
+                    if (outbox.recordDeviceRemovalIfRejected(failure)) return
+                    throw failure
+                } catch (_: IOException) {
                     message = "Private upload paused. Saved notes are still on this device."
                     return
                 }

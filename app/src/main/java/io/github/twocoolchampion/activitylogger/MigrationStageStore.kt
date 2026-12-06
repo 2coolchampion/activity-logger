@@ -95,6 +95,11 @@ internal class MigrationStageStore(
         WHERE NOT EXISTS (SELECT 1 FROM migration_stage_stop WHERE state IN ('ROLLED_BACK', 'DEVICE_REMOVED'))""", null)
         .use { it.moveToFirst() }
 
+    fun hasRecordedDeletion(db: SQLiteDatabase, id: String): Boolean = db.rawQuery(
+        "SELECT 1 FROM migration_stage_events WHERE note_id = ? AND deleted = 1 LIMIT 1",
+        arrayOf(id),
+    ).use { it.moveToFirst() }
+
     fun record(db: SQLiteDatabase, id: String, note: MigrationNote?) {
         check(db.inTransaction())
         append(db, id, note)

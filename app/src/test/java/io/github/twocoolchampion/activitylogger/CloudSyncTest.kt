@@ -3,6 +3,7 @@ package io.github.twocoolchampion.activitylogger
 import android.content.ContextWrapper
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -163,14 +164,210 @@ class CloudSyncTest {
         reopened.close()
     }
 
+    @Test
+    fun `restoring a trashed note after cloud deletion assigns a fresh ID and syncs without recovery`() {
+        val history = freshCloudJournal("trash-restore-rekey")
+        val stage = checkNotNull(history.migrationStage)
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+
+        val initial = NoteEditor("original-id", "First draft", 1_000L, "Europe/Zagreb", draft = false)
+        assertTrue(history.saveNote(initial, done = true, atMillis = 2_000L))
+        assertTrue(history.saveNote(
+            initial.copy(text = "First draft updated", formatJson = """[["b",0,5]]"""),
+            done = true, atMillis = 5_000L,
+        ))
+        val originalChanges = history.noteChanges("original-id")
+        assertEquals(2, originalChanges.size)
+
+        history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
+        stage.acknowledge(checkNotNull(stage.nextBatch()))
+        val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
+        assertTrue(stage.recordVerification(checkpoint))
+        stage.confirmActivation(checkpoint)
+        stage.recordActivation(checkpoint, "22222222-2222-4222-8222-222222222222")
+
+        // Simulate D1 retired_notes semantics: deleting a note permanently retires its ID.
+        val retiredIds = mutableSetOf<String>()
+        val acceptedTexts = mutableMapOf<String, String>()
+        val client = FakeCloudSyncClient(
+            connection = connection,
+            onSend = { batch, live ->
+                assertTrue(live)
+                val body = JSONObject(batch.body)
+                val noteId = body.getString("noteId")
+                if (body.isNull("part")) {
+                    retiredIds.add(noteId)
+                    acceptedTexts.remove(noteId)
+                    MigrationBatchReceipt(null, null)
+                } else if (noteId in retiredIds) {
+                    MigrationBatchReceipt(deletedRevision = 1L, conflictRevision = null)
+                } else {
+                    acceptedTexts[noteId] = JSONObject(body.getString("part")).getString("text")
+                    MigrationBatchReceipt(null, null)
+                }
+            },
+        )
+
+        val trashedAt = 10_000L
+        history.moveToTrash("original-id", trashedAt)
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { client })
+        assertTrue("original-id" in retiredIds)
+
+        // Expired restore (> 24h) is ignored.
+        assertTrue(history.restore(setOf("original-id"), trashedAt + VoiceHistory.TRASH_WINDOW_MILLIS).isEmpty())
+        assertNotNull(history.getNote("original-id")?.trashedAtMillis)
+
+        // Undo / Restore within 24h re-keys to a fresh non-retired ID with full metadata and history intact.
+        val restoredIds = history.restore(setOf("original-id"), trashedAt + 5_000L)
+        assertEquals(1, restoredIds.size)
+        val restoredId = restoredIds.single()
+        assertTrue(restoredId != "original-id")
+        assertNull(history.getNote("original-id"))
+        val restored = checkNotNull(history.getNote(restoredId))
+        assertNull(restored.trashedAtMillis)
+        assertEquals("First draft updated", restored.text)
+        assertEquals(1_000L, restored.startedAtMillis)
+        assertEquals(5_000L, restored.updatedAtMillis)
+        assertEquals("Europe/Zagreb", restored.zoneId)
+        assertEquals("""[["b",0,5]]""", restored.formatJson)
+        assertEquals(originalChanges, history.noteChanges(restoredId))
+
+        // Syncing the restored note and a later edit succeeds cleanly without landing in recovery.
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { client })
+        assertEquals("First draft updated", acceptedTexts[restoredId])
+        assertFalse(checkNotNull(stage.status()).hasRecoveredEdits)
+        assertTrue(stage.recoveredEdits().isEmpty())
+
+        assertTrue(history.saveNote(
+            NoteEditor.from(restored).copy(text = "Edited after restore"),
+            done = true, atMillis = 20_000L,
+        ))
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { client })
+        assertEquals("Edited after restore", acceptedTexts[restoredId])
+        assertFalse(checkNotNull(stage.status()).hasRecoveredEdits)
+
+        // Rollback local-vs-history verification remains consistent after Trash -> Restore -> Edit.
+        val through = checkNotNull(stage.status()).batches
+        stage.requestStop(MigrationStageStop.ROLLBACK_PENDING)
+        val rollbackClient = FakeCloudSyncClient(
+            connection = connection,
+            onRollback = { MigrationRollbackReceipt(through, "44444444-4444-4444-8444-444444444444") },
+        )
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { rollbackClient })
+        assertEquals(MigrationStageStop.ROLLED_BACK, stage.status()?.stopping)
+        history.close()
+    }
+
+    @Test
+    fun `onMigrationOutboxChanged fires on save, trash, restore, and Drive restore without an Activity`() {
+        var notifications = 0
+        val history = journalAt(folder.newFolder("outbox-callback")) { notifications++ }
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+
+        // No callback before cloud sync staging starts.
+        assertTrue(history.saveNote(NoteEditor("pre-sync", "Local only", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
+        assertEquals(0, notifications)
+
+        history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
+
+        // Draft writes do not commit to the outbox.
+        assertTrue(history.saveNote(NoteEditor("draft-note", "Typing…", 3_000L, "UTC", draft = true), done = false, atMillis = 3_500L))
+        assertEquals(0, notifications)
+
+        // Saving a finished note commits to the outbox and fires the callback.
+        assertTrue(history.saveNote(NoteEditor("saved-note", "Committed after stop", 4_000L, "UTC", draft = true), done = true, atMillis = 4_500L))
+        assertEquals(1, notifications)
+
+        // Trash and restore commit to the outbox and fire the callback.
+        history.moveToTrash("saved-note", 5_000L)
+        assertEquals(2, notifications)
+        history.restore("saved-note", 6_000L)
+        assertEquals(3, notifications)
+        history.close()
+
+        // Drive restore into an empty staged journal also fires the callback.
+        var restoreNotifications = 0
+        val emptyHistory = journalAt(folder.newFolder("restore-callback")) { restoreNotifications++ }
+        emptyHistory.startMigrationUpload(emptyHistory.textMigrationCheckpoint().preview().checkpointId, connection, "22222222-2222-4222-8222-222222222222")
+        emptyHistory.restoreFrom { stageDir ->
+            val change = NoteChange.baseline("From Drive", 2_000L)
+            val contentFile = File(stageDir, "restored-note.txt").apply { writeText("From Drive") }
+            val historyFile = File(stageDir, "restored-note.edits.jsonl").apply {
+                writeText(change.backupJson().toString() + "\n")
+            }
+            StagedJournal(listOf(StagedLog(
+                BackupLog("restored-note", 1_000L, "UTC", text = "From Drive", updatedAtMillis = 2_000L,
+                    changes = listOf(change)),
+                note = StagedNote(contentFile, formattingFile = null, historyFile = historyFile),
+            )))
+        }
+        assertEquals(1, restoreNotifications)
+        emptyHistory.close()
+    }
+
+    @Test
+    fun `permanent 4xx responses fail without retry while transient statuses retry`() {
+        for ((status, reason) in listOf(
+            400 to "invalid_batch",
+            401 to "unauthorized",
+            403 to "forbidden",
+            404 to "not_found",
+            409 to "stage_closed",
+            413 to "batch_size",
+        )) {
+            val failure = migrationStageFailure(status, reason)
+            assertTrue("Expected MigrationStageRejected for HTTP $status", failure is MigrationStageRejected)
+            assertFalse("User-facing error must not say fixture: ${failure.message}",
+                failure.message.orEmpty().contains("fixture", ignoreCase = true))
+        }
+        for (status in listOf(408, 429, 500, 502, 503)) {
+            val failure = migrationStageFailure(status, null)
+            assertFalse("Expected retryable IOException for HTTP $status", failure is MigrationStageRejected)
+        }
+
+        val history = freshCloudJournal("http-4xx-handling")
+        val stage = checkNotNull(history.migrationStage)
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+        assertTrue(history.saveNote(NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
+        history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
+        stage.acknowledge(checkNotNull(stage.nextBatch()))
+        val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
+        assertTrue(stage.recordVerification(checkpoint))
+        stage.confirmActivation(checkpoint)
+        stage.recordActivation(checkpoint, "22222222-2222-4222-8222-222222222222")
+        assertTrue(history.saveNote(NoteEditor("note-2", "Pending note", 3_000L, "UTC", draft = false), done = true, atMillis = 4_000L))
+
+        val unauthorizedClient = FakeCloudSyncClient(connection = connection, onSend = { _, _ ->
+            throw migrationStageFailure(401, "unauthorized")
+        })
+        assertEquals(CloudSyncOutcome.FAILED, CloudSync.syncNow(history) { unauthorizedClient })
+        assertNull(stage.status()?.stopping)
+
+        val notFoundClient = FakeCloudSyncClient(connection = connection, onSend = { _, _ ->
+            throw migrationStageFailure(404, "not_found")
+        })
+        assertEquals(CloudSyncOutcome.FAILED, CloudSync.syncNow(history) { notFoundClient })
+
+        val rateLimitedClient = FakeCloudSyncClient(connection = connection, onSend = { _, _ ->
+            throw migrationStageFailure(429, null)
+        })
+        assertEquals(CloudSyncOutcome.RETRY, CloudSync.syncNow(history) { rateLimitedClient })
+
+        val unavailableClient = FakeCloudSyncClient(connection = connection, onSend = { _, _ ->
+            throw migrationStageFailure(503, null)
+        })
+        assertEquals(CloudSyncOutcome.RETRY, CloudSync.syncNow(history) { unavailableClient })
+        history.close()
+    }
+
     private fun freshCloudJournal(name: String): VoiceHistory = journalAt(folder.newFolder(name))
 
-    private fun journalAt(root: File): VoiceHistory {
+    private fun journalAt(root: File, onOutboxChanged: ((VoiceHistory) -> Unit)? = null): VoiceHistory {
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
             override fun getFilesDir() = root
             override fun getDatabasePath(name: String) = File(root, name)
         }
-        return VoiceHistory(context, enableCloudSync = true)
+        return VoiceHistory(context, enableCloudSync = true, onMigrationOutboxChanged = onOutboxChanged)
     }
 
     private class FakeCloudSyncClient(

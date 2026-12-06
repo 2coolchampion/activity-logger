@@ -165,5 +165,17 @@ test('release sync confirms cancellation, ongoing changes and return to local',
       const missingOutcome = await reconcile(stale, staleBody);
       assert.equal(missingOutcome.status, 409);
       assert.deepEqual(await missingOutcome.json(), { error: 'unexpected_batch' });
+
+      // A removed original phone receives 401 device_removed on live-batches and finish/reconcile routes.
+      await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
+        `UPDATE migration_fixture_activation SET original_phone_removed_at_ms = 1000 WHERE session_id = '${sessionId}'`);
+      for (const response of [
+        await route('live-batches', second),
+        await route('finish'),
+        await reconcile(second),
+      ]) {
+        assert.equal(response.status, 401);
+        assert.deepEqual(await response.json(), { error: 'device_removed' });
+      }
     });
   });
