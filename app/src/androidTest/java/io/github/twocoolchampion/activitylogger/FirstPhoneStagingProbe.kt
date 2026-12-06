@@ -45,7 +45,7 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
                 val pendingActivation = checkNotNull(outbox.status()?.activation)
                 check(pendingActivation.cursor == null)
                 saveInEditor(afterConfirmationText)
-                check(outbox.status()?.pending == true)
+                await("saved note queued while activation was pending") { outbox.status()?.pending == true }
             }
             if (phase == "release-return-restart") {
                 check(outbox.status()?.stopping == MigrationStageStop.ROLLBACK_PENDING)
@@ -262,7 +262,11 @@ internal class FirstPhoneStagingProbe(private val probe: Instrumentation, privat
         setText(editor, text)
         node("later local note text") { it.isEditable && it.text?.toString() == text }
         click("Back")
-        await("ordinary journal save") { history.journalSnapshot().filterIsInstance<TextLog>().any { it.text == text } }
+        // An autosaved draft can contain the final text before the Back action
+        // finishes the note and writes the sync outbox in the same transaction.
+        await("committed ordinary journal save") {
+            history.journalSnapshot().filterIsInstance<TextLog>().any { !it.draft && it.text == text }
+        }
     }
 
     private val connectLabel get() = if (BuildConfig.ENABLE_HANDSET_REHEARSAL) "Connect to rehearsal" else "Sign in as owner"
