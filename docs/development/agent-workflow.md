@@ -37,14 +37,14 @@ For shared work, keep decisions, dependencies, and verification evidence in GitH
 
 ## Model and thinking-effort tiering
 
-Match model cost and reasoning effort to task difficulty so frontier quotas are spent where bugs actually live:
+Match model cost and reasoning effort to task difficulty so frontier quotas are spent where bugs actually live. Within the Google AI Pro/Ultra pool, **prefer Gemini 4 Neon across all effort tiers (`Low` → `Medium` → `High`/`xHigh`)** instead of stepping down to Gemini 4 Hydrogen, as Neon dominates Hydrogen on both score and effective quota cost across the effort curve:
 
-| Tier | Best used for | Examples |
-| --- | --- | --- |
-| **High-reasoning / Frontier** | Product grilling, architecture, tricky sync/state invariants, root-cause debugging, high-risk Spec/Risk review | `wayfinder`/`grilling`, offline conflict & deletion invariants, D1/SQLite scale cliffs, reviewing risky sync/auth/storage diffs |
-| **Medium / Standard** | Well-specified feature/milestone implementation | Implementing a batched 2–4 ticket feature branch from a clear spec, writing unit/Worker tests |
-| **Fast / Low-effort** | Mechanical coordination, ops, and formatting | Orchestrator wake-up checks, merge-conflict resolution, CI log triage & `gh run rerun`, GitHub status/label updates, PR descriptions, changelog entries |
-| **Deterministic tools (zero tokens)** | Style, formatting, typechecks, and lint | `ktlint`, `lintDebug`, `tsc --noEmit`, unit/Worker tests — never spend LLM review subagents checking what tooling can enforce |
+| Tier | Recommended models | Best used for | Examples |
+| --- | --- | --- | --- |
+| **High-reasoning / Frontier** | `Gemini 4 Neon High / xHigh`, `Claude Opus 5.5`, `GPT-6.2-SOL High` | Product grilling, architecture, tricky sync/state invariants, root-cause debugging, high-risk Spec/Risk review | `wayfinder`/`grilling`, offline conflict & deletion invariants, D1/SQLite scale cliffs, reviewing risky sync/auth/storage diffs |
+| **Medium / Standard** | `Gemini 4 Neon Medium`, `Claude Sonnet 5.5`, `GPT-6.2-SOL Medium` | Well-specified feature/milestone implementation | Implementing a batched 2–4 ticket feature branch from a clear spec, writing unit/Worker tests |
+| **Fast / Low-effort** | `Gemini 4 Neon Low`, `Codex Low/Mini` | Mechanical coordination, ops, and formatting | Orchestrator wake-up checks, merge-conflict resolution, CI log triage & `gh run rerun`, GitHub status/label updates, PR descriptions, changelog entries |
+| **Deterministic tools (zero tokens)** | CI & local tooling | Style, formatting, typechecks, and lint | `ktlint`, `lintDebug`, `tsc --noEmit`, unit/Worker tests — never spend LLM review subagents checking what tooling can enforce |
 
 ## Prepare and merge the PR
 
