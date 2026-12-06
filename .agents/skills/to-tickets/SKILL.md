@@ -34,9 +34,10 @@ Break the work into **tracer bullet** tickets.
 
 <vertical-slice-rules>
 
-- Each slice cuts a narrow but COMPLETE path through every layer (schema, API, UI, tests): vertical, NOT a horizontal slice of one layer
+- Each slice cuts a cohesive path through every layer it touches (schema, API, UI, tests): vertical, NOT a horizontal slice of one layer
+- Group 2–4 tightly coupled behaviors that edit the same hot files into one cohesive milestone ticket/PR instead of micro-slicing into colliding parallel PRs
 - A completed slice is demoable or verifiable on its own
-- Each slice is sized to fit in a single fresh context window
+- Each slice is sized to fit comfortably in one session/context window
 - Any prefactoring should be done first
 
 </vertical-slice-rules>
@@ -59,7 +60,7 @@ Ask the user:
 - Are the blocking edges correct: does each ticket only depend on tickets that genuinely gate it?
 - Should any tickets be merged or split further?
 
-Iterate until the user approves the breakdown.
+Iterate until the user approves the breakdown. *(In autonomous/AFK sessions where the owner has already approved execution or delegated planning, publish the tickets directly and summarize the breakdown in GitHub rather than stalling for confirmation.)*
 
 ### 5. Publish the tickets to the configured tracker
 

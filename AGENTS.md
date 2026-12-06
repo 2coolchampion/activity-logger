@@ -6,19 +6,21 @@ Until cloud sync ships, the phone owns the journal and shares copies of text not
 
 ## Branch, check, and review
 
-- Start from GitHub `main` on a short-lived `feat/`, `fix/`, or `docs/` branch and open a PR against `main`. Link the relevant issue and use `Closes #<number>` for an implementation ticket the PR completes.
-- Use the PR checks and record test results before asking for review. For changes the owner wants to try on the phone, publish a signed `phoneTest` APK for the exact PR head with a higher `versionCode`. Put the prerelease link and phone checks in the PR before merge. Keep the signing environment restricted to the workflow from `main`.
-- Read the [development workflow](docs/development/agent-workflow.md) for delegation, review readiness, and session handoffs. Keep decisions, blockers, and verification evidence in GitHub so a fresh Codex Cloud session can continue. See the [cloud sync Wayfinder](https://github.com/2coolchampion/activity-logger/issues/2) for the current design effort.
+- Start from GitHub `main` on a short-lived `feat/`, `fix/`, or `docs/` branch and open a PR against `main`. Batch tightly coupled tickets that touch the same files into one cohesive PR when they fit cleanly in one session; link each relevant issue and use `Closes #<number>` for every ticket the PR completes.
+- Keep PRs in **draft** while iterating locally so heavy CI does not churn on intermediate pushes. Mark the PR ready once local checks pass. Once exact-head CI passes (and any targeted Spec/Risk review for high-risk changes is addressed), the orchestrator or working agent is authorized to **squash-merge** the PR itself unless the work is explicitly labeled `rollout-gate` or `needs-owner-review`.
+- Publish a signed `phoneTest` APK (exact PR head, higher `versionCode`, prerelease link) **only for user-facing milestone builds** the owner plans to install on their phone—not for intermediate slices, refactors, docs, or CI fixes. Keep the signing environment restricted to the workflow from `main`.
+- **One real stack + feature flags:** Build features directly in the real app and Worker behind a runtime flag or disposable test journal toggle (protected by Drive backups and automated tests). Do not build stacked duplicate fixture/rehearsal layers or throwaway rehearsal APKs unless the owner explicitly requests one.
+- Read the [development workflow](docs/development/agent-workflow.md) for delegation, batching, model tiering, review scope, and session handoffs. Keep decisions, blockers, and verification evidence in GitHub so any cloud agent session (Antigravity Remote, Codex Cloud, Gemini Web) can continue. See the [cloud sync Wayfinder](https://github.com/2coolchampion/activity-logger/issues/2) for the current roadmap.
 
 ## Database and backup changes
 
-Update the in-app [database changelog](app/src/main/assets/database-changelog.md) in the same change as any change to the database schema, persisted field meanings, migration, or backup format. Add a dated entry with database and backup format versions, changed fields and units, migration and restore behavior, and any limits on comparing old records with new ones. The app displays it under **Note history → Database changelog**.
+Update the in-app [database changelog](app/src/main/assets/database-changelog.md) in the same change as any change to the **real persisted app database schema, persisted field meanings, migration, or backup format**. Do not add changelog entries for internal test fixtures, probes, or rehearsal-only tables. When a real schema/backup change occurs, add a dated entry with database and backup format versions, changed fields and units, migration and restore behavior, and any limits on comparing old records with new ones. The app displays it under **Note history → Database changelog**.
 
 Test upgrades and restores on fixtures or copies. Preserve existing journals and prior backup generations, and verify that the app can still read them.
 
 ## Handoff
 
-When the owner expects a phone build, verify the published GitHub prerelease has the signed APK and points to the exact tested commit. When another agent needs to continue, push the source and put the commands, decisions, and remaining checks in the repository, pull request, or release notes. The handbook specifies how to verify each handoff.
+When a milestone build is ready for the owner's phone, verify the published GitHub prerelease has the signed APK and points to the exact tested commit. When another agent needs to continue, push the source and put the commands, decisions, and remaining checks in GitHub (issue comments, PR, or release notes). The handbook specifies how to verify each handoff.
 
 For specialized workflows, use the [skills index](.agents/skills/INDEX.md) and read the matching skill when it applies.
 

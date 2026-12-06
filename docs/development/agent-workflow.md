@@ -1,41 +1,61 @@
 # Development workflow
 
-Use this guide to plan, build, and review changes in Codex Cloud. GitHub carries the record between sessions. See the [development handbook](handbook.md) for builds, signing, publishing, and phone review.
+Use this guide to plan, build, and merge changes across autonomous cloud agents (Antigravity Remote, Codex Cloud, Gemini Web). GitHub carries the durable record between sessions and harnesses. See the [development handbook](handbook.md) for builds, signing, publishing, and milestone phone previews.
 
 ## Roles
 
-- The **workflow lead** reads GitHub to orient the owner, recommends the next action, proposes delegation for the owner's approval, and verifies the handoff. Get approval before taking over a ticket or dispatching a working agent. Include any proposed independent review in the delegation request.
-- The **working agent** owns the approved ticket through handoff. The implementation agent owns setup, coding, debugging, acceptance tests, CI, and delivery of the preview when requested. The planning agent records the owner's decisions and prepares any ready implementation tickets.
-- The **owner** makes product decisions, gives feedback on the working experience, and decides when to merge or roll out.
+- The **workflow lead (orchestrator)** reads GitHub, claims and delegates `ready-for-agent` work autonomously (no pre-approval needed for queued implementation tickets), batches tightly coupled tickets that touch overlapping files, arranges targeted review on high-risk milestones, and **squash-merges passing PRs itself** unless a ticket/PR is explicitly labeled `rollout-gate` or `needs-owner-review`. Avoid doing long-running implementation work inside the orchestrator's own context window.
+- The **working agent** owns an assigned ticket—or a cohesive batch of 2–4 tightly coupled tickets—through implementation, tests, CI, and PR readiness. The planning agent records the owner's decisions and prepares crisp `ready-for-agent` tickets.
+- The **owner** resolves genuinely open product decisions (typically via `grilling` or `wayfinder`), installs completed milestone builds to report feedback or bugs, and signs off on `rollout-gate` issues. For routine implementation/UX choices with clear industry best practices, agents should pick a sensible default, document it in GitHub, and keep moving.
 
-Check task-specific access early, such as a private fixture or the ability to publish a signed APK. Record a required prerequisite as a GitHub blocker on the work it prevents and continue independent work. Ask the owner only for a product decision or an action that requires their access. State what is waiting, what can continue, and the one action needed.
+Check task-specific access early, such as build credentials or Cloudflare deploy access. Record a required prerequisite as a GitHub blocker on the work it prevents and continue independent work. Ask the owner only for an unresolved product decision or an action that strictly requires their credentials/device.
 
 ## Choose a workflow
 
 | Situation | Approach | Evidence that the session is done |
 | --- | --- | --- |
-| A clear change that fits one session | Implement it in one branch. Start with a failing test when behavior needs a new check, make the smallest change that passes, and review it against the request. | A tested commit and a phone prerelease link when the owner expects a phone build. |
-| An unclear feature that fits one decision session | Use `grill-with-docs` to settle the behavior with the owner. Capture durable decisions in the repository. Use a disposable prototype when a question needs a runnable answer. | Agreed scope and examples of expected behavior, with the prototype finding linked where relevant. |
-| A build that spans sessions | Agree on the behavior, write a spec with `to-spec`, then use `to-tickets` to split it into small end-to-end slices with dependencies. Start a fresh session for each ready slice. | Each slice works through a real entry point, has a verification step, and leaves evidence the next agent can use. |
-| A large effort with major decisions still open | Use a `wayfinder` decision map. Work one answerable decision at a time. Once the dependencies and behavior are clear, move to the spec and implementation slices. | Linked decisions and the evidence behind them. The map can then feed an implementation spec. |
+| A clear change or small bug fix | Implement directly on one branch, run local tests + CI, and squash-merge once green. | Passing exact-head CI and merged PR. |
+| An unclear single-feature design | Use `grilling` (or `grill-with-docs` if a durable repo note is needed) to settle behavior with the owner, then move straight to implementation. | Agreed scope and examples recorded in GitHub. |
+| A cohesive multi-ticket feature | Agree on behavior, write a concise spec with `to-spec` (only when needed), and batch 2–4 tightly coupled slices that touch the same files into **one integration PR** (see `implement-spec`) instead of spawning colliding parallel micro-PRs. | Tested milestone PR merged to `main`, plus a signed `phoneTest` APK only when a user-facing milestone is ready to install. |
+| A large, ambiguous multi-week effort | Use a `wayfinder` decision map to resolve major open architectural/product questions before coding. Keep Wayfinder strictly for genuinely big foggy initiatives—never for small or routine tasks. | Linked decisions and clear milestone boundaries feeding implementation tickets. |
 
-A small bug with a known reproduction can follow the first route. For a tricky failure, `diagnosing-bugs` starts by making the reported failure repeatable. Use `code-review` to check a change against both the agreed behavior and repository practices. After a release or a difficult investigation, a `retro` can turn a recurring problem into a durable check or a better repository instruction. [Matt Pocock's workflow router](https://github.com/mattpocock/skills/blob/main/docs/engineering/ask-matt.md)
+For tricky failures, use `diagnosing-bugs` to make the failure repeatable first. After a milestone or recurring friction, a `retro` turns repeated problems into deterministic checks or cleaner instructions. [Matt Pocock's workflow router](https://github.com/mattpocock/skills/blob/main/docs/engineering/ask-matt.md)
 
-## Write slices the next agent can finish
+## Architecture and scoping guardrails
 
-A slice should prove a narrow behavior across the layers it touches. For example, syncing one note from a disconnected phone and reading it from the cloud is a useful outcome on its own. Include the outcome, the starting commit or spec, dependencies, the relevant scope boundary, expected behavior, and the command or steps that prove it. Record any owner decisions and which phone checks remain.
+- **One real stack + feature flags:** Implement features directly in the real Android app and Worker behind a runtime flag or disposable test journal mode, protected by Google Drive backups and automated tests. Do **not** build parallel multi-layer rehearsal stacks (synthetic fixture stack → release rehearsal stack → separate handset rehearsal APK) unless the owner explicitly requests one.
+- **Ship v1 before secondary flows:** Deliver the core single-device user flow to the owner's phone before building secondary edge flows (such as multi-device replacement onboarding) unless they are hard prerequisites for data safety.
+- **Avoid parallel merge cascades:** Do not launch multiple simultaneous PRs that edit the same hot files (`MainActivity.kt`, `VoiceHistory.kt`, `agent-access/src/index.ts`, `.github/workflows/ci.yml`, `database-changelog.md`). Either batch those slices into one PR/integration branch or serialize them cleanly.
 
-Keep discovery, the spec, and ticket drafting in one planning session when that still fits. Give implementation its own fresh session and a complete ticket. At a phase boundary, continue if the next phase depends on the conversation and still fits. Start fresh when the spec and ticket carry the needed decisions. Use a portable handoff when switching sessions, environments, or people. If the planning window is getting crowded, record the decisions before compacting at a phase boundary. [Phase-boundary guide](../../.agents/skills/ask-matt/PHASE-BOUNDARIES.md)
+## Batch slices sensibly
 
-For shared work, keep the spec, dependencies, and verification evidence in GitHub. Use the repository's [skill setup](../../.agents/skills/setup-matt-pocock-skills/SKILL.md) when a formal issue tracker and label vocabulary are needed. Checked-in planning notes work while the scope is still being decided. Keep secrets in the owner's private storage. A next agent should need the repository links, an authorized environment, and any relevant build credentials.
+Group 2–4 tightly coupled behaviors that touch the same modules into one cohesive PR whenever they fit comfortably in one session/context window. Reserve separate PRs for genuinely independent or high-risk boundaries (e.g., an isolated CI hotfix or a standalone OAuth security boundary).
 
-## Prepare the PR for owner review
+Keep discovery, spec, and ticket drafting in one planning session when they fit. Continue across phase boundaries if the next phase depends closely on the current context; start fresh when the GitHub issue already carries every decision cleanly. [Phase-boundary guide](../../.agents/skills/ask-matt/PHASE-BOUNDARIES.md)
 
-1. Keep the PR in draft while completing the acceptance tests and resolving check failures. Link the tests that prove the ticket's behavior at the final PR head. For meaningful behavior or risk changes, arrange one fresh-context Codex review of what the diff delivers and what failures the tests would catch. Verify findings before fixing them and recheck the affected paths after fixes.
-2. Lead the PR description with what changes for the owner, what passed, what merging affects, and the owner's next decision. Keep commands and detailed logs in the linked evidence. A screenshot or short recording of the verified app flow can help with visible behavior. Use synthetic data for captures.
-3. If phone review is requested, publish and verify the signed APK for the exact PR head using the [handbook](handbook.md#publish-a-phone-test-on-github). Give the owner a product question and a short way to try the feature. Explain any acceptance check that genuinely needs their device. Mark the PR ready and send one handoff once the evidence and requested preview are available.
+For shared work, keep decisions, dependencies, and verification evidence in GitHub so any harness can pick up cleanly. Keep secrets in the owner's private storage.
 
-Keep the [issue status](../agents/issue-tracker.md#issue-statuses) current. End the session by saying whether it is complete or blocked, linking the evidence, and naming the next action and who owns it. If a fresh session can start, link its ticket. In the next retro, check whether the owner could identify their action from GitHub and give product feedback without repeating the agent's tests. [PR writing skill](../../.agents/skills/pr/SKILL.md) · [tstack readiness workflow](https://github.com/t3dotgg/tstack/blob/main/skills/full-stop/SKILL.md)
+## Model and thinking-effort tiering
+
+Match model cost and reasoning effort to task difficulty so frontier quotas are spent where bugs actually live:
+
+| Tier | Best used for | Examples |
+| --- | --- | --- |
+| **High-reasoning / Frontier** | Product grilling, architecture, tricky sync/state invariants, root-cause debugging, high-risk Spec/Risk review | `wayfinder`/`grilling`, offline conflict & deletion invariants, D1/SQLite scale cliffs, reviewing risky sync/auth/storage diffs |
+| **Medium / Standard** | Well-specified feature/milestone implementation | Implementing a batched 2–4 ticket feature branch from a clear spec, writing unit/Worker tests |
+| **Fast / Low-effort** | Mechanical coordination, ops, and formatting | Orchestrator wake-up checks, merge-conflict resolution, CI log triage & `gh run rerun`, GitHub status/label updates, PR descriptions, changelog entries |
+| **Deterministic tools (zero tokens)** | Style, formatting, typechecks, and lint | `ktlint`, `lintDebug`, `tsc --noEmit`, unit/Worker tests — never spend LLM review subagents checking what tooling can enforce |
+
+## Prepare and merge the PR
+
+<a id="prepare-the-pr-for-owner-review"></a>
+
+1. **Draft while iterating, ready when clean:** Keep the PR in draft while running local tests and iterating so heavy emulator CI does not churn on intermediate pushes. Mark the PR ready once local checks pass to trigger full exact-head CI.
+2. **Targeted review only:** Skip independent LLM code review for docs, CI fixes, and small isolated patches. For high-risk milestone PRs (sync protocol, persisted storage/migrations, OAuth/permissions), run **one focused fresh-context Spec/Risk review** (skip the Standards-axis LLM smell subagent unless a repo `CODING_STANDARDS.md` exists). Verify findings before fixing them and recheck affected paths.
+3. **Autonomous squash-merge:** Once exact-head CI passes (and any targeted Spec/Risk review findings are resolved), squash-merge the PR directly unless the issue or PR carries `rollout-gate` or `needs-owner-review`.
+4. **Milestone phone builds only:** Publish and verify a signed `phoneTest` APK using the [handbook](handbook.md#publish-a-phone-test-on-github) **only when a complete user-facing milestone is ready for the owner to install**—not on intermediate implementation slices. Give the owner a concise summary of what changed, what passed, and how to try it on their phone.
+
+Keep the [issue status](../agents/issue-tracker.md#issue-statuses) current. End every session by stating what merged, what remains open or blocked, and the next actionable ticket. [PR writing skill](../../.agents/skills/pr/SKILL.md) · [tstack readiness workflow](https://github.com/t3dotgg/tstack/blob/main/skills/full-stop/SKILL.md)
 
 For a visual explanation or a decision that is hard to picture, use the [visual-explanation skill](../../.agents/skills/visual-explanation/SKILL.md).
 
