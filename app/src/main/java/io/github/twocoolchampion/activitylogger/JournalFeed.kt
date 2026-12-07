@@ -35,8 +35,17 @@ internal data class FeedRow(
     val lastSaved: Boolean,
     val preview: String,
     val voice: VoiceLog?,
+    val createdByLabel: String? = null,
+    val createdByClient: String? = null,
 ) {
     val position get() = FeedPosition(time, id)
+}
+
+internal fun noteAuthorBadge(createdByLabel: String?, createdByClient: String?): String? {
+    val author = createdByLabel?.takeIf { it.isNotBlank() }
+        ?: createdByClient?.takeIf { it.isNotBlank() }
+        ?: return null
+    return "Created by $author"
 }
 
 internal val feedDateFormat = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM, FormatStyle.SHORT)
@@ -101,11 +110,11 @@ internal class JournalFeed(private val database: () -> SQLiteDatabase) {
             val noteText = if (terms.isEmpty()) "substr(text, 1, $PREVIEW_CHARS)" else "text"
             val sql = """
                 SELECT id, started_at, zone_id, trashed_at, started_at AS feed_time, duration, state,
-                    '' AS body, 0 AS legacy
+                    '' AS body, 0 AS legacy, NULL AS created_by_label, NULL AS created_by_client
                 FROM voice_logs WHERE ${condition("started_at")} AND $PLAYABLE
                 UNION ALL
                 SELECT id, started_at, zone_id, trashed_at, updated_at AS feed_time, NULL, NULL,
-                    $noteText AS body, legacy_updated_at AS legacy
+                    $noteText AS body, legacy_updated_at AS legacy, created_by_label, created_by_client
                 FROM text_logs WHERE ${condition("updated_at")}
                 ORDER BY feed_time DESC, id DESC LIMIT $PAGE_SIZE
             """.trimIndent()
@@ -133,15 +142,19 @@ internal class JournalFeed(private val database: () -> SQLiteDatabase) {
         val voice = if (rows.isNull(5)) null else VoiceLog(
             id, started, rows.getLong(5), zone, rows.getString(6) == "interrupted", trashed,
         )
-        return FeedRow(id, started, zone, trashed, rows.getLong(4), rows.getInt(8) != 0,
-            body.take(PREVIEW_CHARS), voice)
+        return FeedRow(
+            id, started, zone, trashed, rows.getLong(4), rows.getInt(8) != 0,
+            body.take(PREVIEW_CHARS), voice,
+            createdByLabel = if (rows.isNull(9)) null else rows.getString(9),
+            createdByClient = if (rows.isNull(10)) null else rows.getString(10),
+        )
     }
 
     private fun matches(entry: FeedRow, body: String, terms: List<String>): Boolean {
         val zone = ZoneId.of(entry.zone)
         val started = Instant.ofEpochMilli(entry.startedAt).atZone(zone)
         val edited = Instant.ofEpochMilli(entry.time).atZone(if (entry.voice == null) ZoneId.systemDefault() else zone)
-        val metadata = listOf(
+        val metadata = listOfNotNull(
             feedDateFormat.format(started), started.toLocalDate().toString(),
             feedDateFormat.format(edited), edited.toLocalDate().toString(),
             when {
@@ -149,6 +162,7 @@ internal class JournalFeed(private val database: () -> SQLiteDatabase) {
                 entry.voice.interrupted -> "voice interrupted recording"
                 else -> "voice recording"
             },
+            noteAuthorBadge(entry.createdByLabel, entry.createdByClient),
         )
         return terms.all { term -> body.contains(term, ignoreCase = true) || metadata.any { it.contains(term, ignoreCase = true) } }
     }

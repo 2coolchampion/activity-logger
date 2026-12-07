@@ -310,7 +310,7 @@ open class MainActivity : ComponentActivity() {
         super.onStart()
         runHistoryAction("Couldn’t load your history. Existing logs were kept.") {
             history.open()
-            CloudSync.enqueueIfNeeded(applicationContext, history)
+            CloudSync.enqueueIfNeeded(applicationContext, history, pullUpdates = true)
         }
     }
 

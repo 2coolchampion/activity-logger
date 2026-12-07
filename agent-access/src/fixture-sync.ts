@@ -32,6 +32,13 @@ interface FeedRow extends MigrationPayloadRef {
   revision: number;
   text: string | null;
   cursor: string;
+  created_at_ms?: number | null;
+  capture_zone?: string | null;
+  created_by_connection?: string | null;
+  created_by_client?: string | null;
+  created_by_label?: string | null;
+  accepted_at_ms?: number | null;
+  source_created_at_ms?: number | null;
 }
 
 const operationIdentity = { journalId: z.literal(journal), operationId: uuid, noteId: uuid };
@@ -192,7 +199,9 @@ export async function acceptedChangesPage(url: URL, db: D1Database, migration: b
     )
     SELECT checkpoint.after_sequence, EXISTS (
       SELECT 1 FROM operations WHERE journal = ?1 AND cursor = ?2 AND accepted = 1
-    ) AS known_cursor, page.*${migration ? ', o.operation_id, o.migration_first_batch, o.migration_last_batch' : ''}
+    ) AS known_cursor, page.*${migration
+      ? ', o.operation_id, o.migration_first_batch, o.migration_last_batch, o.created_at_ms, o.capture_zone, o.created_by_connection, o.created_by_client, o.created_by_label, o.accepted_at_ms, o.source_created_at_ms'
+      : ''}
     FROM checkpoint LEFT JOIN page ON true
     ${migration ? 'LEFT JOIN operations o ON o.sequence = page.sequence AND o.journal = page.journal' : ''}
     ORDER BY page.sequence`)
@@ -216,7 +225,9 @@ export async function readAcceptedSnapshot(db: D1Database, migration: boolean, j
   const [active, retired, checkpoint] = await db.batch<FeedRow>([
     db.prepare(`WITH versions AS (
       SELECT note_id, result_revision AS revision, result_text AS text,
-        ${migration ? 'operation_id, migration_first_batch, migration_last_batch,' : ''}
+        ${migration
+          ? 'operation_id, migration_first_batch, migration_last_batch, created_at_ms, capture_zone, created_by_connection, created_by_client, created_by_label, accepted_at_ms, source_created_at_ms,'
+          : ''}
         row_number() OVER (PARTITION BY note_id ORDER BY result_revision DESC) AS position
       FROM operations AS o WHERE journal = ?1 AND accepted = 1 AND NOT EXISTS (
         SELECT 1 FROM retired_notes WHERE journal = o.journal AND note_id = o.note_id
@@ -249,7 +260,22 @@ async function acceptedChanges(db: D1Database, rows: FeedRow[]) {
   return rows.map((row, index) => {
     if (row.text === null) return tombstone(row.note_id, row.revision);
     const migration = migrations.get(index);
-    return { noteId: row.note_id, revision: row.revision, text: row.text, ...(migration ? { migration } : {}) };
+    const provenance = row.created_by_connection ? {
+      connectionId: row.created_by_connection,
+      clientName: row.created_by_client ?? null,
+      label: row.created_by_label ?? null,
+      createdAtMs: row.created_at_ms ?? null,
+      sourceCreatedAtMs: row.source_created_at_ms ?? null,
+      acceptedAtMs: row.accepted_at_ms ?? null,
+      captureZone: row.capture_zone ?? null,
+    } : undefined;
+    return {
+      noteId: row.note_id,
+      revision: row.revision,
+      text: row.text,
+      ...(migration ? { migration } : {}),
+      ...(provenance ? { provenance } : {}),
+    };
   });
 }
 

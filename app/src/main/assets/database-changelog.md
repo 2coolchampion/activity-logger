@@ -1,3 +1,11 @@
+## 2026-12-07 · Database v4 · Agent note creation provenance and pull sync · Drive backups v1 and v2
+
+Database v4 adds nullable creation-provenance and cloud-revision columns to `text_logs`: `created_by_label` (owner-assigned connection or device label when known), `created_by_client` (verified authenticated client or harness name), `created_by_connection` (verified OAuth connection ID), `accepted_at_ms` (server acceptance time in Unix milliseconds, kept distinct from local note creation time `started_at`), and `synced_revision` (integer count of accepted cloud writes for that note). Existing v3 journals upgrade in place via `ALTER TABLE text_logs ADD COLUMN`, leaving all phone-created notes with `NULL` provenance values and preserving every note, recording, and edit history row.
+
+When cloud sync is active, Android pulls accepted remote changes from `/v1/journal-staging/sessions/<session>/changes?after=<cursor>`, inserts new agent-created notes with an initial `note_changes` entry without echoing them back into `migration_stage_events`, and advances the stored opaque feed cursor in the same SQLite transaction. Drive backup and restore continue to support formats v1 and v2; restoring older v1 or v2 backups into a v4 database leaves provenance fields empty.
+
+Worker migration 0011 adds the matching nullable provenance columns (`created_by_connection`, `created_by_client`, `created_by_label`, `accepted_at_ms`, `source_created_at_ms`) to `operations` in `RELEASE_SYNC` D1 without altering existing rows.
+
 ## 2026-12-05 · Database v3 · Release sync and return to local use · Drive backups v1 and v2
 
 In the normal-journal rehearsal the existing SQLite outbox keeps the exact pending live fragment until the Worker acknowledges it. Rejected saves retain their text for recovery. A cancellation or return-to-local request survives restart. Android reconciles the recorded receipt, verifies its local journal, and switches off cloud writes in the same SQLite transaction. Batch and event numbers count progress, and cloud revisions count accepted writes for a note. The accepted cursor is opaque. Saved notes, recordings, and Drive backups continue to use their existing storage and timestamp units.

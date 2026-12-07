@@ -13,6 +13,7 @@ internal class MigrationStageRejected(val reason: String, val status: Int = 409)
         "unauthorized" -> "Cloud sync authorization was rejected. Notes stay on this device."
         "not_found" -> "Cloud sync is unavailable on this server. Notes stay on this device."
         "batch_size" -> "A note is too large to upload to cloud sync. Notes stay on this device."
+        "resync_required" -> "Cloud sync history was compacted and requires a fresh sync. Notes stay on this device."
         "invalid_batch", "invalid_checkpoint", "invalid_receipt" -> "Cloud sync rejected this request. Notes stay on this device."
         else -> when (status) {
             401, 403 -> "Cloud sync authorization was rejected. Notes stay on this device."
@@ -31,6 +32,31 @@ internal fun migrationStageFailure(status: Int, reason: String?): IOException = 
 
 internal data class MigrationBatchReceipt(val deletedRevision: Long?, val conflictRevision: Long? = null)
 
+internal data class SyncedNoteProvenance(
+    val connectionId: String,
+    val clientName: String?,
+    val label: String?,
+    val createdAtMillis: Long?,
+    val sourceCreatedAtMillis: Long?,
+    val acceptedAtMillis: Long?,
+    val captureZone: String?,
+)
+
+internal data class SyncedChange(
+    val noteId: String,
+    val revision: Long,
+    val text: String?,
+    val deleted: Boolean,
+    val hasMigrationPayload: Boolean,
+    val provenance: SyncedNoteProvenance?,
+)
+
+internal data class SyncedChangesPage(
+    val changes: List<SyncedChange>,
+    val cursor: String?,
+    val more: Boolean,
+)
+
 internal open class MigrationStageClient(
     private val connection: CloudSyncConnection,
     private val session: String,
@@ -42,6 +68,41 @@ internal open class MigrationStageClient(
     open fun send(batch: MigrationStageBatch, live: Boolean = false): MigrationBatchReceipt {
         val path = if (live) "live-batches" else "batches"
         return readBatchReceipt(batch, request("/$session/$path", batch.body))
+    }
+
+    open fun changes(after: String?): SyncedChangesPage {
+        val query = if (after == null) "" else "?after=$after"
+        val response = request("/$session/changes$query")
+        val cursor = if (response.isNull("cursor")) null else {
+            response.getString("cursor").also { check(java.util.UUID.fromString(it).toString() == it) }
+        }
+        val more = response.optBoolean("more", false)
+        val array = response.getJSONArray("changes")
+        val items = List(array.length()) { index ->
+            val item = array.getJSONObject(index)
+            val deleted = item.optBoolean("deleted", false)
+            val text = if (deleted || item.isNull("text")) null else item.getString("text")
+            val provenance = item.optJSONObject("provenance")?.let { p ->
+                SyncedNoteProvenance(
+                    connectionId = p.getString("connectionId"),
+                    clientName = if (p.isNull("clientName")) null else p.optString("clientName").takeIf(String::isNotEmpty),
+                    label = if (p.isNull("label")) null else p.optString("label").takeIf(String::isNotEmpty),
+                    createdAtMillis = if (p.isNull("createdAtMs")) null else p.getLong("createdAtMs"),
+                    sourceCreatedAtMillis = if (p.isNull("sourceCreatedAtMs")) null else p.getLong("sourceCreatedAtMs"),
+                    acceptedAtMillis = if (p.isNull("acceptedAtMs")) null else p.getLong("acceptedAtMs"),
+                    captureZone = if (p.isNull("captureZone")) null else p.optString("captureZone").takeIf(String::isNotEmpty),
+                )
+            }
+            SyncedChange(
+                noteId = item.getString("noteId"),
+                revision = item.getLong("revision"),
+                text = text,
+                deleted = deleted,
+                hasMigrationPayload = !item.isNull("migration"),
+                provenance = provenance,
+            )
+        }
+        return SyncedChangesPage(items, cursor, more)
     }
 
     open fun cancel() {
