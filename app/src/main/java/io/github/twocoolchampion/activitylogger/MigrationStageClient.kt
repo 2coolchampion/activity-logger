@@ -5,16 +5,33 @@ import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
 
-internal class MigrationStageRejected(val reason: String) : IOException(
-    if (reason == "checkpoint_changed") "The private stage differs from the verified checkpoint."
-    else if (reason == "finish_conflict") "The fixture has a different recorded migration state."
-    else if (reason == "device_removed") "Cloud access was removed. Notes stay on this device."
-    else "The fixture could not accept this checkpoint.",
+internal class MigrationStageRejected(val reason: String, val status: Int = 409) : IOException(
+    when (reason) {
+        "checkpoint_changed" -> "The private stage differs from the verified checkpoint."
+        "finish_conflict" -> "Cloud sync has a different recorded sync state."
+        "device_removed" -> "Cloud access was removed. Notes stay on this device."
+        "unauthorized" -> "Cloud sync authorization was rejected. Notes stay on this device."
+        "not_found" -> "Cloud sync is unavailable on this server. Notes stay on this device."
+        "batch_size" -> "A note is too large to upload to cloud sync. Notes stay on this device."
+        "invalid_batch", "invalid_checkpoint", "invalid_receipt" -> "Cloud sync rejected this request. Notes stay on this device."
+        else -> when (status) {
+            401, 403 -> "Cloud sync authorization was rejected. Notes stay on this device."
+            404 -> "Cloud sync is unavailable on this server. Notes stay on this device."
+            413 -> "A note is too large to upload to cloud sync. Notes stay on this device."
+            400 -> "Cloud sync rejected this request. Notes stay on this device."
+            else -> "Cloud sync could not accept this checkpoint."
+        }
+    },
 )
+
+internal fun migrationStageFailure(status: Int, reason: String?): IOException = when {
+    status in 400..499 && status != 408 && status != 429 -> MigrationStageRejected(reason ?: "http_$status", status)
+    else -> IOException("Cloud sync returned HTTP $status.")
+}
 
 internal data class MigrationBatchReceipt(val deletedRevision: Long?, val conflictRevision: Long? = null)
 
-internal class MigrationStageClient(
+internal open class MigrationStageClient(
     private val connection: FixtureConnection,
     private val session: String,
     private val releaseRehearsal: Boolean = false,
@@ -23,19 +40,19 @@ internal class MigrationStageClient(
         check(request("").getString("protocol") == "staged-text-v1") { "Select the private migration fixture." }
     }
 
-    fun send(batch: MigrationStageBatch, live: Boolean = false): MigrationBatchReceipt {
+    open fun send(batch: MigrationStageBatch, live: Boolean = false): MigrationBatchReceipt {
         val path = if (live) "live-batches" else "batches"
         return readBatchReceipt(batch, request("/$session/$path", batch.body))
     }
 
-    fun cancel() {
+    open fun cancel() {
         val outcome = finish("cancel")
-        check(outcome.getString("state") == "cancelled") { "The fixture has not confirmed cancellation." }
+        check(outcome.getString("state") == "cancelled") { "Cloud sync has not confirmed cancellation." }
     }
 
-    fun rollback(): MigrationRollbackReceipt {
+    open fun rollback(): MigrationRollbackReceipt {
         val outcome = finish("rollback")
-        check(outcome.getString("state") == "rolled_back") { "The fixture has not confirmed rollback." }
+        check(outcome.getString("state") == "rolled_back") { "Cloud sync has not confirmed rollback." }
         return MigrationRollbackReceipt(outcome.getLong("through").also { check(it >= 0) },
             outcome.getString("cursor").also { check(java.util.UUID.fromString(it).toString() == it) })
     }
@@ -45,7 +62,7 @@ internal class MigrationStageClient(
         return if (recorded.getString("state") == "open") request("/$session/$path", "{}") else recorded
     }
 
-    fun reconcile(batch: MigrationStageBatch): MigrationBatchReceipt? {
+    open fun reconcile(batch: MigrationStageBatch): MigrationBatchReceipt? {
         val body = JSONObject().put("number", batch.number).put("digest", sha256(batch.body.byteInputStream())).toString()
         val outcome = request("/$session/reconcile", body)
         if (outcome.has("committed") && !outcome.getBoolean("committed")) return null
@@ -53,7 +70,7 @@ internal class MigrationStageClient(
     }
 
     private fun readBatchReceipt(batch: MigrationStageBatch, outcome: JSONObject): MigrationBatchReceipt {
-        check(outcome.getLong("acknowledged") == batch.number) { "The fixture did not confirm the requested batch." }
+        check(outcome.getLong("acknowledged") == batch.number) { "Cloud sync did not confirm the requested batch." }
         val deleted = if (outcome.has("deletedRevision")) outcome.getLong("deletedRevision") else null
         val conflict = if (outcome.has("conflictRevision")) outcome.getLong("conflictRevision") else null
         check(deleted == null || conflict == null)
@@ -66,7 +83,7 @@ internal class MigrationStageClient(
             proof.getString("manifest") == checkpoint.manifest) { "The private stage differs from the saved checkpoint." }
     }
 
-    fun reconcileActivation(checkpoint: MigrationStageCheckpoint, onCheckpointChanged: () -> Unit): String {
+    open fun reconcileActivation(checkpoint: MigrationStageCheckpoint, onCheckpointChanged: () -> Unit): String {
         try {
             return activationCursor(request("/$session/activation"), checkpoint) ?: activate(checkpoint)
         } catch (rejected: MigrationStageRejected) {
@@ -81,7 +98,7 @@ internal class MigrationStageClient(
         val body = JSONObject().put("through", checkpoint.through).put("sequence", checkpoint.sequence)
             .put("manifest", checkpoint.manifest).toString()
         return checkNotNull(activationCursor(request("/$session/activation", body), checkpoint)) {
-            "The fixture has not confirmed activation."
+            "Cloud sync has not confirmed activation."
         }
     }
 
@@ -89,11 +106,11 @@ internal class MigrationStageClient(
         val state = result.getString("state")
         if (state == "staged") return null
         check(result.getLong("through") == checkpoint.through && result.getLong("sequence") == checkpoint.sequence &&
-            result.getString("manifest") == checkpoint.manifest) { "The fixture reported a different activation checkpoint." }
+            result.getString("manifest") == checkpoint.manifest) { "Cloud sync reported a different activation checkpoint." }
         return when (state) {
             "prepared" -> null
             "active" -> result.getString("cursor").also { check(java.util.UUID.fromString(it).toString() == it) }
-            else -> error("The fixture reported an unknown activation state.")
+            else -> error("Cloud sync reported an unknown activation state.")
         }
     }
 
@@ -102,8 +119,8 @@ internal class MigrationStageClient(
         val http = URL("${connection.origin}$base$path").openConnection() as HttpsURLConnection
         try {
             http.instanceFollowRedirects = false
-            http.connectTimeout = 5_000
-            http.readTimeout = 5_000
+            http.connectTimeout = 10_000
+            http.readTimeout = 15_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
             http.setRequestProperty("X-Fixture-Sync-Version", BuildConfig.FIXTURE_SYNC_VERSION.toString())
             http.setRequestProperty("X-Migration-Conflict-Receipts", "1")
@@ -116,13 +133,16 @@ internal class MigrationStageClient(
                 http.outputStream.use { it.write(bytes) }
             }
             val status = http.responseCode
-            if (status == 401 || status == 409) {
-                val reason = http.errorStream?.bufferedReader(Charsets.UTF_8)?.use {
-                    JSONObject(it.readText()).getString("error")
-                } ?: "conflict"
-                if (status == 409 || reason == "device_removed") throw MigrationStageRejected(reason)
+            if (status != 200) {
+                val reason = if (status in 400..499 && status != 408 && status != 429) {
+                    runCatching {
+                        http.errorStream?.bufferedReader(Charsets.UTF_8)?.use {
+                            JSONObject(it.readText()).optString("error").takeIf(String::isNotEmpty)
+                        }
+                    }.getOrNull()
+                } else null
+                throw migrationStageFailure(status, reason)
             }
-            if (status != 200) throw IOException("The migration fixture returned HTTP $status.")
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         } finally {
             http.disconnect()

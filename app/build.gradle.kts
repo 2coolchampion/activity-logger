@@ -18,15 +18,15 @@ android {
         applicationId = "io.github.twocoolchampion.activitylogger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 13
+        versionCode = 14
         versionName = "0.6.0"
         testInstrumentationRunner = "io.github.twocoolchampion.activitylogger.RestoreProbeInstrumentation"
+        buildConfigField("boolean", "ENABLE_CLOUD_SYNC", "true")
         buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "false")
         buildConfigField("int", "FIXTURE_SYNC_VERSION", "2")
         buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "false")
         buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "false")
         buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "false")
-        manifestPlaceholders["releaseStagingRehearsal"] = "false"
     }
 
     sourceSets.named("test") { resources.srcDir("src/main/assets/migration-fixture") }
@@ -35,7 +35,6 @@ android {
         getByName("debug") {
             buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "true")
             buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", releaseStagingRehearsal.toString())
-            manifestPlaceholders["releaseStagingRehearsal"] = releaseStagingRehearsal.toString()
             buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "true")
             buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
         }
@@ -43,11 +42,10 @@ android {
             initWith(getByName("debug"))
             isDebuggable = false
             buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "false")
-            manifestPlaceholders["releaseStagingRehearsal"] = "false"
             isMinifyEnabled = true
             isShrinkResources = true
             buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
     sourceSets.named("phoneTest") { manifest.srcFile("src/debug/AndroidManifest.xml") }

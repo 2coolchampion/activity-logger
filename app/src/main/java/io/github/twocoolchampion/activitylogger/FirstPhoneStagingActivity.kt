@@ -7,7 +7,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,28 +29,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 class FirstPhoneStagingActivity : ComponentActivity() {
-    private val setup by viewModels<FirstPhoneStaging>()
+    private val setup by lazy {
+        ViewModelProvider(this, viewModelFactory {
+            initializer { FirstPhoneStaging(application) }
+        })[FirstPhoneStaging::class.java]
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) {
+        if (!BuildConfig.ENABLE_CLOUD_SYNC) {
             finish()
             return
         }
         enableEdgeToEdge()
         setup.open(intent.data)
+        val rehearsal = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL
         setContent {
             var origin by rememberSaveable { mutableStateOf("") }
             var activationReview by remember { mutableStateOf<MigrationStageCheckpoint?>(null) }
@@ -66,8 +74,12 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                     LazyColumn(Modifier.fillMaxSize().padding(insets).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             JournalBackButton(onClick = ::finish)
-                            Text("Prepare private sync", style = MaterialTheme.typography.headlineSmall)
-                            Text("Release rehearsal · Your journal stays usable on this device. Recordings and Drive backups stay available.")
+                            Text(if (rehearsal) "Prepare private sync" else "Cloud sync", style = MaterialTheme.typography.headlineSmall)
+                            Text(if (rehearsal) {
+                                "Release rehearsal · Your journal stays usable on this device. Recordings and Drive backups stay available."
+                            } else {
+                                "Your journal stays usable on this device. Recordings and Google Drive backups stay available."
+                            })
                             setup.message?.let { Text(it) }
                             if (discarded) Text("Private upload discarded. Saved notes are still on this device.")
                             when {
@@ -129,10 +141,17 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                                     TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
                                 }
                                 else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedTextField(origin, { origin = it }, Modifier.fillMaxWidth(),
-                                        label = { Text("Rehearsal HTTPS origin") }, singleLine = true)
-                                    Button(onClick = { setup.start(origin, openSignIn) }, enabled = !setup.busy && origin.isNotBlank()) {
-                                        Text("Sign in as owner")
+                                    if (rehearsal) {
+                                        OutlinedTextField(origin, { origin = it }, Modifier.fillMaxWidth(),
+                                            label = { Text("Rehearsal HTTPS origin") }, singleLine = true)
+                                        Button(onClick = { setup.start(origin, openSignIn) }, enabled = !setup.busy && origin.isNotBlank()) {
+                                            Text("Sign in as owner")
+                                        }
+                                    } else {
+                                        Text("Sign in as owner to review your saved text notes before uploading them to a private stage.")
+                                        Button(onClick = { setup.start(PRODUCTION_ORIGIN, openSignIn) }, enabled = !setup.busy) {
+                                            Text("Sign in as owner")
+                                        }
                                     }
                                 }
                             }
@@ -165,7 +184,11 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                         title = { Text(if (rollback) "Return to local use?" else "Discard private upload?") },
                         text = { Text(if (rollback) {
                             "Close cloud access and check pending saves. Your local journal stays available and the cloud copy is kept for separate disposal."
-                        } else "Remove the private upload from the rehearsal. Your saved notes stay on this device.") },
+                        } else if (rehearsal) {
+                            "Remove the private upload from the rehearsal. Your saved notes stay on this device."
+                        } else {
+                            "Remove the private upload from the cloud. Your saved notes stay on this device."
+                        }) },
                         confirmButton = {
                             TextButton(onClick = {
                                 stopReview = null
@@ -183,18 +206,21 @@ class FirstPhoneStagingActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) setup.open(intent.data)
+        if (BuildConfig.ENABLE_CLOUD_SYNC) setup.open(intent.data)
     }
 
     override fun onResume() {
         super.onResume()
-        if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) setup.refreshOnResume()
+        if (BuildConfig.ENABLE_CLOUD_SYNC) setup.refreshOnResume()
     }
 }
 
 internal class FirstPhoneStaging(application: Application) : AndroidViewModel(application) {
     private val history = (application as ActivityLoggerApplication).voiceHistory
-    private val store = application.getSharedPreferences("release-staging-rehearsal", Application.MODE_PRIVATE)
+    private val store = application.getSharedPreferences(
+        if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) "release-staging-rehearsal" else "cloud-sync-setup",
+        Application.MODE_PRIVATE,
+    )
     var attempt by mutableStateOf<FirstPhoneAttempt?>(null)
         private set
     var stage by mutableStateOf<MigrationStageStatus?>(null)
@@ -239,7 +265,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
     }
 
     fun start(origin: String, browser: (String) -> Unit) = run {
-        val connection = checkNotNull(stagingConnection(origin, newStagingSecret())) { "Enter the local rehearsal HTTPS origin." }
+        val connection = checkNotNull(stagingConnection(origin, newStagingSecret())) {
+            if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) "Enter the local rehearsal HTTPS origin."
+            else "Cloud sync origin is invalid."
+        }
         val installationId = store.getString("installation", null) ?: UUID.randomUUID().toString().also {
             check(store.edit().putString("installation", it).commit())
         }
@@ -284,19 +313,27 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         checkNotNull(history.migrationStage).confirmActivation(checkpoint)
         refreshState()
         reconcileActivation()
+        CloudSync.enqueueIfNeeded(getApplication(), history)
     }
 
-    fun checkActivation() = run { reconcileActivation() }
+    fun checkActivation() = run {
+        reconcileActivation()
+        CloudSync.enqueueIfNeeded(getApplication(), history)
+    }
 
     fun syncPending() = run {
-        val outbox = checkNotNull(history.migrationStage)
-        val current = checkNotNull(outbox.status())
-        check(current.activation?.cursor != null && current.stopping == null)
-        try {
-            outbox.sendPendingBatches(outbox.client(), live = true)
-        } catch (failure: IOException) {
-            if (failure is MigrationStageRejected) throw failure
-            message = "Sync paused. Saved notes are still on this device."
+        val job = currentCoroutineContext().job
+        synchronized(CloudSync.lock) {
+            val outbox = checkNotNull(history.migrationStage)
+            val current = outbox.status() ?: return@synchronized
+            if (current.activation?.cursor == null || current.stopping != null) return@synchronized
+            try {
+                outbox.sendPendingBatchesBlocking(outbox.client(), live = true) { job.isActive }
+            } catch (failure: MigrationStageRejected) {
+                if (!outbox.recordDeviceRemovalIfRejected(failure)) throw failure
+            } catch (_: IOException) {
+                message = "Sync paused. Saved notes are still on this device."
+            }
         }
     }
 
@@ -304,17 +341,25 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         checkNotNull(history.migrationStage).requestStop(action)
         refreshState()
         reconcileStop()
+        CloudSync.enqueueIfNeeded(getApplication(), history)
     }
 
-    fun retryStop() = run { reconcileStop() }
+    fun retryStop() = run {
+        reconcileStop()
+        CloudSync.enqueueIfNeeded(getApplication(), history)
+    }
 
     private fun reconcileStop() {
-        val action = stage?.stopping?.takeIf { it.awaitsConfirmation } ?: return
-        try {
-            history.finishMigration(action)
-        } catch (failure: IOException) {
-            if (failure is MigrationStageRejected) throw failure
-            message = "Cloud reply interrupted. Saved notes are still on this device."
+        synchronized(CloudSync.lock) {
+            val outbox = checkNotNull(history.migrationStage)
+            val action = outbox.status()?.stopping?.takeIf { it.awaitsConfirmation } ?: return
+            try {
+                history.finishMigration(action)
+            } catch (failure: MigrationStageRejected) {
+                if (!outbox.recordDeviceRemovalIfRejected(failure)) throw failure
+            } catch (_: IOException) {
+                message = "Cloud reply interrupted. Saved notes are still on this device."
+            }
         }
     }
 
@@ -323,18 +368,22 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
     }
 
     private fun reconcileActivation() {
-        val outbox = checkNotNull(history.migrationStage)
-        val activation = outbox.status()?.activation ?: return
-        if (activation.cursor != null) return
-        val checkpoint = activation.checkpoint
-        val cursor = try {
-            outbox.client().reconcileActivation(checkpoint) { outbox.rejectActivation(checkpoint) }
-        } catch (failure: IOException) {
-            if (failure is MigrationStageRejected) throw failure
-            message = "Activation response interrupted. Your saves remain on this device."
-            return
+        synchronized(CloudSync.lock) {
+            val outbox = checkNotNull(history.migrationStage)
+            val activation = outbox.status()?.activation ?: return
+            if (activation.cursor != null) return
+            val checkpoint = activation.checkpoint
+            val cursor = try {
+                outbox.client().reconcileActivation(checkpoint) { outbox.rejectActivation(checkpoint) }
+            } catch (failure: MigrationStageRejected) {
+                if (outbox.recordDeviceRemovalIfRejected(failure)) return
+                throw failure
+            } catch (_: IOException) {
+                message = "Activation response interrupted. Your saves remain on this device."
+                return
+            }
+            outbox.recordActivation(checkpoint, cursor)
         }
-        outbox.recordActivation(checkpoint, cursor)
     }
 
     private suspend fun drain() {
@@ -348,8 +397,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             if (batch != null) {
                 try {
                     client.send(batch)
-                } catch (failure: IOException) {
-                    if (failure is MigrationStageRejected) throw failure
+                } catch (failure: MigrationStageRejected) {
+                    if (outbox.recordDeviceRemovalIfRejected(failure)) return
+                    throw failure
+                } catch (_: IOException) {
                     message = "Private upload paused. Saved notes are still on this device."
                     return
                 }
@@ -389,7 +440,11 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                message = failure.message ?: "Private staging paused. Your saves remain on this device."
+                message = failure.message ?: if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) {
+                    "Private staging paused. Your saves remain on this device."
+                } else {
+                    "Cloud sync paused. Your saves remain on this device."
+                }
             } finally {
                 try {
                     do {

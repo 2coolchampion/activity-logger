@@ -39,7 +39,8 @@ export default {
     if (!url.pathname.startsWith(`${releaseStagingPath}/`)) return access.fetch(request, env, ctx);
     const journal = env.RELEASE_SYNC_JOURNAL;
     const code = env.OWNER_ACCESS_CODE;
-    if (env.RELEASE_SYNC_STAGING !== 'true' || url.hostname !== '127.0.0.1' || url.origin !== env.PUBLIC_ORIGIN ||
+    if (env.RELEASE_SYNC_STAGING !== 'true' || (url.protocol !== 'https:' && url.hostname !== '127.0.0.1') ||
+      url.origin !== env.PUBLIC_ORIGIN ||
       !env.RELEASE_SYNC || !journal || !/^[A-Za-z0-9_-]{1,128}$/.test(journal) || !code || !ownerCodePattern.test(code)) {
       return new Response('Not found.', { status: 404 });
     }

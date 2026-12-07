@@ -57,6 +57,8 @@ internal class VoiceHistory(
     enableEnrolledFixture: Boolean = false,
     enableReplacement: Boolean = false,
     releaseStagingRehearsal: Boolean = false,
+    private val enableCloudSync: Boolean = false,
+    private val onMigrationOutboxChanged: ((VoiceHistory) -> Unit)? = null,
 ) {
     private val files = File(context.filesDir, "recordings")
     private val restoreStage = File(context.filesDir, "pending-journal-restore")
@@ -64,9 +66,11 @@ internal class VoiceHistory(
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
     private val enrolledFixture = EnrolledFixtureStore().takeIf { enableEnrolledFixture }
-    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal) MigrationStageStore(releaseStagingRehearsal) {
-        open()
-        database.writableDatabase
+    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal || enableCloudSync) {
+        MigrationStageStore(releaseStagingRehearsal || enableCloudSync) {
+            open()
+            database.writableDatabase
+        }
     } else null
     val replacementCache = if (enableReplacement) ReplacementCache {
         open()
@@ -154,44 +158,68 @@ internal class VoiceHistory(
         moveToTrash(setOf(id), now)
     }
 
-    @Synchronized
     fun moveToTrash(ids: Set<String>, now: Long): Set<String> = changeTrash(
-        ids, ContentValues().apply { put("trashed_at", now) }, "trashed_at IS NULL", emptyArray(),
+        ids, ContentValues().apply { put("trashed_at", now) }, "trashed_at IS NULL", emptyArray(), restoring = false,
     )
 
     fun restore(id: String, now: Long) {
         restore(setOf(id), now)
     }
 
-    @Synchronized
     fun restore(ids: Set<String>, now: Long): Set<String> = changeTrash(
-        ids, ContentValues().apply { putNull("trashed_at") }, "trashed_at > ?", arrayOf(trashCutoff(now).toString()),
+        ids, ContentValues().apply { putNull("trashed_at") }, "trashed_at > ?", arrayOf(trashCutoff(now).toString()), restoring = true,
     )
 
     private fun changeTrash(
-        ids: Set<String>, values: ContentValues, condition: String, args: Array<String>,
+        ids: Set<String>, values: ContentValues, condition: String, args: Array<String>, restoring: Boolean,
     ): Set<String> {
-        val db = database.writableDatabase
-        val affected = mutableSetOf<String>()
-        db.beginTransaction()
-        try {
-            for (id in ids) {
-                val selection = "id = ? AND $condition"
-                val bindings = arrayOf(id, *args)
-                val stage = localOutbox(db)
-                val savedNote = stage != null && queryNote("WHERE id = ?", arrayOf(id))?.draft == false
-                val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
-                val note = db.update("text_logs", values, selection, bindings)
-                if (note > 0 && savedNote) {
-                    stage?.record(db, id, migrationNote(id))
+        var outboxChanged = false
+        val affected = synchronized(this) {
+            open()
+            val db = database.writableDatabase
+            val updated = mutableSetOf<String>()
+            db.beginTransaction()
+            try {
+                for (id in ids) {
+                    val selection = "id = ? AND $condition"
+                    val bindings = arrayOf(id, *args)
+                    val stage = localOutbox(db)
+                    val existingNote = queryNote("WHERE $selection", bindings)
+                    val savedNote = stage != null && existingNote?.draft == false
+                    val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
+                    if (restoring && enableCloudSync && savedNote && existingNote != null &&
+                        stage != null && stage.hasRecordedDeletion(db, id)
+                    ) {
+                        // Cloud sync permanently retires deleted note IDs. Restore under a fresh ID so
+                        // the restored note and future edits sync cleanly instead of colliding with the tombstone.
+                        val changes = readNoteChanges(id) { it.toList() }
+                        val restoredId = UUID.randomUUID().toString()
+                        val restored = existingNote.copy(id = restoredId, trashedAtMillis = null)
+                        val removed = db.delete("text_logs", selection, bindings)
+                        if (removed > 0) {
+                            insertAcceptedText(db, MigrationNote(restored, changes), trashedAt = null)
+                            stage.record(db, restoredId, MigrationNote(restored, changes))
+                            outboxChanged = true
+                            updated.add(restoredId)
+                        }
+                        if (voice > 0) updated.add(id)
+                    } else {
+                        val note = db.update("text_logs", values, selection, bindings)
+                        if (note > 0 && savedNote) {
+                            stage?.record(db, id, migrationNote(id))
+                            outboxChanged = true
+                        }
+                        if (voice + note > 0) updated.add(id)
+                    }
                 }
-                if (voice + note > 0) affected.add(id)
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            refresh()
+            updated
         }
-        refresh()
+        if (outboxChanged) onMigrationOutboxChanged?.invoke(this)
         return affected
     }
 
@@ -363,7 +391,6 @@ internal class VoiceHistory(
             })
         }
 
-    @Synchronized
     fun saveNote(
         editor: NoteEditor,
         done: Boolean,
@@ -373,52 +400,60 @@ internal class VoiceHistory(
         require(editor.text.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "This note exceeds the size limit." }
         require(editor.formatJson.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "This note's formatting exceeds the size limit." }
         require(burstGapMillis > 0)
-        open()
-        val db = database.writableDatabase
-        // Update the document and append its edit in one transaction, even across database connections.
-        db.beginTransaction()
-        try {
-            val prior = queryNote("WHERE id = ?", arrayOf(editor.id))
-            if (prior?.trashedAtMillis != null) return false
-            if (prior == null && (editor.text.isBlank() || editor.text == editor.unsavedSeed)) return false
-            val draft = editor.draft && !done
-            val contentChanged = editor.text != prior?.text
-            if (prior != null && !contentChanged && prior.formatJson == editor.formatJson && draft == prior.draft) return true
-            val values = ContentValues().apply {
-                put("format_json", editor.formatJson)
-                put("draft", draft)
+        var outboxChanged = false
+        val saved = synchronized(this) {
+            open()
+            val db = database.writableDatabase
+            // Update the document and append its edit in one transaction, even across database connections.
+            db.beginTransaction()
+            try {
+                val prior = queryNote("WHERE id = ?", arrayOf(editor.id))
+                if (prior?.trashedAtMillis != null) return@synchronized false
+                if (prior == null && (editor.text.isBlank() || editor.text == editor.unsavedSeed)) return@synchronized false
+                val draft = editor.draft && !done
+                val contentChanged = editor.text != prior?.text
+                if (prior != null && !contentChanged && prior.formatJson == editor.formatJson && draft == prior.draft) return@synchronized true
+                val values = ContentValues().apply {
+                    put("format_json", editor.formatJson)
+                    put("draft", draft)
+                    if (contentChanged) {
+                        put("text", editor.text)
+                        put("updated_at", atMillis)
+                        put("legacy_updated_at", false)
+                    }
+                }
+                if (prior == null) {
+                    values.put("id", editor.id)
+                    values.put("started_at", editor.startedAtMillis)
+                    values.put("zone_id", editor.zoneId)
+                    db.insertOrThrow("text_logs", null, values)
+                } else {
+                    db.update("text_logs", values, "id = ?", arrayOf(editor.id))
+                }
                 if (contentChanged) {
-                    put("text", editor.text)
-                    put("updated_at", atMillis)
-                    put("legacy_updated_at", false)
+                    val delta = TextDelta.between(prior?.text.orEmpty(), editor.text, editor.editOffset, editor.editRemovedCount)
+                    appendChange(db, editor.id, atMillis, burstGapMillis, delta)
                 }
-            }
-            if (prior == null) {
-                values.put("id", editor.id)
-                values.put("started_at", editor.startedAtMillis)
-                values.put("zone_id", editor.zoneId)
-                db.insertOrThrow("text_logs", null, values)
-            } else {
-                db.update("text_logs", values, "id = ?", arrayOf(editor.id))
-            }
-            if (contentChanged) {
-                val delta = TextDelta.between(prior?.text.orEmpty(), editor.text, editor.editOffset, editor.editRemovedCount)
-                appendChange(db, editor.id, atMillis, burstGapMillis, delta)
-            }
-            if (!draft) {
-                val stage = localOutbox(db)
-                if (stage != null || replacementCache != null) {
-                    val note = migrationNote(editor.id)
-                    stage?.record(db, editor.id, note)
-                    replacementCache?.record(db, editor.id, note)
+                if (!draft) {
+                    val stage = localOutbox(db)
+                    if (stage != null || replacementCache != null) {
+                        val note = migrationNote(editor.id)
+                        if (stage != null) {
+                            stage.record(db, editor.id, note)
+                            outboxChanged = true
+                        }
+                        replacementCache?.record(db, editor.id, note)
+                    }
                 }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            refresh()
+            true
         }
-        refresh()
-        return true
+        if (outboxChanged) onMigrationOutboxChanged?.invoke(this)
+        return saved
     }
 
     private fun appendChange(db: SQLiteDatabase, id: String, time: Long, gap: Long, delta: TextDelta) {
@@ -701,43 +736,47 @@ internal class VoiceHistory(
         syncRestoreDirectory(context.filesDir)
     }
 
-    @Synchronized
     private fun activateRestore(journal: StagedJournal) {
-        val db = database.writableDatabase
-        try {
-            db.beginTransaction()
+        var outboxChanged = false
+        synchronized(this) {
+            val db = database.writableDatabase
             try {
-                restoreEligibility(db).requireEmpty()
-                if (journal.logs.isEmpty()) return
-                val stage = localOutbox(db)
-                for (entry in journal.logs) {
-                    insertRestoredLog(db, entry)
-                    if (stage != null && entry.note != null && !entry.metadata.draft) {
-                        val id = entry.metadata.id
-                        stage.record(db, id, checkNotNull(migrationNote(id)))
+                db.beginTransaction()
+                try {
+                    restoreEligibility(db).requireEmpty()
+                    if (journal.logs.isEmpty()) return@synchronized
+                    val stage = localOutbox(db)
+                    for (entry in journal.logs) {
+                        insertRestoredLog(db, entry)
+                        if (stage != null && entry.note != null && !entry.metadata.draft) {
+                            val id = entry.metadata.id
+                            stage.record(db, id, checkNotNull(migrationNote(id)))
+                            outboxChanged = true
+                        }
                     }
+                    markRestorePromotion()
+                    if (files.exists()) check(files.delete()) { "The recordings directory is in use." }
+                    check(stagedRecordings.renameTo(files)) { "Could not activate the restored recordings." }
+                    // Persist the rename in both directories before SQLite commits the recording rows.
+                    syncRestoreDirectory(restoreStage)
+                    syncRestoreDirectory(context.filesDir)
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
                 }
-                markRestorePromotion()
-                if (files.exists()) check(files.delete()) { "The recordings directory is in use." }
-                check(stagedRecordings.renameTo(files)) { "Could not activate the restored recordings." }
-                // Persist the rename in both directories before SQLite commits the recording rows.
-                syncRestoreDirectory(restoreStage)
-                syncRestoreDirectory(context.filesDir)
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+            } catch (failure: Throwable) {
+                // Roll back a promoted folder before releasing the monitor and letting capture resume.
+                try {
+                    recoverRestore(db)
+                } catch (cleanup: Throwable) {
+                    opened = false
+                    failure.addSuppressed(cleanup)
+                }
+                throw failure
             }
-        } catch (failure: Throwable) {
-            // Roll back a promoted folder before releasing the monitor and letting capture resume.
-            try {
-                recoverRestore(db)
-            } catch (cleanup: Throwable) {
-                opened = false
-                failure.addSuppressed(cleanup)
-            }
-            throw failure
+            refresh()
         }
-        refresh()
+        if (outboxChanged) onMigrationOutboxChanged?.invoke(this)
     }
 
     @Synchronized

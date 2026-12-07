@@ -260,7 +260,7 @@ internal fun VoiceScreen(
                 }) { Text("Join synced journal (fixture)") }
                 if (onFirstPhoneStaging != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onFirstPhoneStaging() }
-                }) { Text("Prepare private sync (rehearsal)") }
+                }) { Text(if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) "Prepare private sync (rehearsal)" else "Cloud sync") }
                 if (extras != null) Box(Modifier.padding(horizontal = 16.dp)) { extras() }
             }
         },
@@ -368,8 +368,8 @@ internal fun VoiceScreen(
                         } else {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                if (fixturePanel != null || onFixtureMigration != null || onReplacementEnrollment != null ||
-                                    onFirstPhoneStaging != null) {
+                                if (onBackup != null || fixturePanel != null || onFixtureMigration != null ||
+                                    onReplacementEnrollment != null || onFirstPhoneStaging != null) {
                                     IconButton(onClick = { scope.launch { drawer.open() } }, modifier = Modifier.size(36.dp)) {
                                         Icon(painterResource(R.drawable.ic_journal_menu), "Open journal menu")
                                     }

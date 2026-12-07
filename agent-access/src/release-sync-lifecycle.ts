@@ -6,7 +6,7 @@ import { digest, maxBodyBytes, parseBatch, parseJson, summarize, type Batch } fr
 
 type SessionAuth = { journal: string; session: string; credentialHash: string; owner: string };
 type Bindings = readonly [journal: string, session: string, credentialHash: string, owner: string];
-type Finish = { state: 'open' | 'cancelled' | 'rolled_back'; through: number | null; cursor: string | null };
+type Finish = { state: 'open' | 'cancelled' | 'rolled_back'; through: number | null; cursor: string | null; removed: number };
 type BatchRow = {
   request_body: string;
   final: number;
@@ -23,6 +23,8 @@ const sessionAuth = `EXISTS (SELECT 1 FROM release_stage_installations i
 const cancelledAuth = `EXISTS (SELECT 1 FROM release_stage_cancellations c
   WHERE c.journal = ?1 AND c.session_id = ?2 AND c.credential_hash = ?3 AND c.owner = ?4)`;
 const unfinished = `NOT EXISTS (SELECT 1 FROM migration_fixture_finishes WHERE session_id = ?2)`;
+const removed = `EXISTS (SELECT 1 FROM migration_fixture_activation
+  WHERE journal = ?1 AND session_id = ?2 AND original_phone_removed_at_ms IS NOT NULL)`;
 const activeStage = `${sessionAuth} AND ${unfinished} AND EXISTS (
   SELECT 1 FROM migration_fixture_activation a JOIN synced_fixture_journals j USING (journal)
   WHERE a.journal = ?1 AND a.session_id = ?2 AND a.active = 1 AND j.active = 1
@@ -47,15 +49,18 @@ export async function releaseSyncLifecycle(request: Request, db: D1Database, aut
 }
 
 function readFinish(db: D1Database, bindings: Bindings) {
-  return db.prepare(`SELECT coalesce(f.state, 'open') AS state, f.through_batch AS through, f.cursor
+  return db.prepare(`SELECT coalesce(f.state, 'open') AS state, f.through_batch AS through, f.cursor, ${removed} AS removed
     FROM (SELECT ?2 AS session_id) AS s LEFT JOIN migration_fixture_finishes f USING (session_id)
     WHERE ${sessionAuth} OR (${cancelledAuth} AND f.state = 'cancelled')`).bind(...bindings);
 }
 
 function finishStatus(outcome: Finish | null | undefined, expected?: 'cancelled' | 'rolled_back') {
   if (!outcome) return error('unauthorized', 401);
+  if (outcome.removed) return error('device_removed', 401);
   if (expected && outcome.state !== expected) return error('finish_conflict', 409);
-  return reply(outcome.state === 'rolled_back' ? outcome : { state: outcome.state });
+  return reply(outcome.state === 'rolled_back'
+    ? { state: outcome.state, through: outcome.through, cursor: outcome.cursor }
+    : { state: outcome.state });
 }
 
 async function cancel(db: D1Database, bindings: Bindings) {
@@ -106,12 +111,13 @@ async function writeLiveBatch(request: Request, db: D1Database, bindings: Bindin
   if (!batch) return error('invalid_batch', 400);
 
   const batchBindings = [...bindings, batch.number] as const;
-  const [gate, prior] = await db.batch<{ authorized: number; active: number } | BatchRow>([
-    db.prepare(`SELECT ${sessionAuth} AS authorized, (${liveBatch}) AS active`).bind(...batchBindings),
+  const [gate, prior] = await db.batch<{ authorized: number; removed: number; active: number } | BatchRow>([
+    db.prepare(`SELECT ${sessionAuth} AS authorized, ${removed} AS removed, (${liveBatch}) AS active`).bind(...batchBindings),
     storedBatch(db, batchBindings, liveBatch),
   ]);
-  const access = gate.results[0] as { authorized: number; active: number };
+  const access = gate.results[0] as { authorized: number; removed: number; active: number };
   if (!access.authorized) return error('unauthorized', 401);
+  if (access.removed) return error('device_removed', 401);
   if (!access.active) return error('stage_closed', 409);
   const stored = prior.results[0] as BatchRow | undefined;
   if (stored) return acknowledge(stored, batch.number, body);
@@ -179,14 +185,15 @@ async function reconcile(request: Request, db: D1Database, bindings: Bindings) {
   )`;
   const { number, digest: expected } = receipt.data;
   const batchBindings = [...bindings, number] as const;
-  const [finish, stored] = await db.batch<{ authorized: number; through: number | null } | BatchRow>([
-    db.prepare(`SELECT ${sessionAuth} AS authorized,
+  const [finish, stored] = await db.batch<{ authorized: number; removed: number; through: number | null } | BatchRow>([
+    db.prepare(`SELECT ${sessionAuth} AS authorized, ${removed} AS removed,
       (SELECT through_batch FROM migration_fixture_finishes WHERE session_id = ?2 AND ${rolledBack}) AS through`)
       .bind(...batchBindings),
     storedBatch(db, batchBindings, rolledBack),
   ]);
-  const outcome = finish.results[0] as { authorized: number; through: number | null };
+  const outcome = finish.results[0] as { authorized: number; removed: number; through: number | null };
   if (!outcome.authorized) return error('unauthorized', 401);
+  if (outcome.removed) return error('device_removed', 401);
   if (outcome.through === null) return error('finish_conflict', 409);
   if (number > outcome.through) return reply({ committed: false });
   const row = stored.results[0] as BatchRow | undefined;

@@ -376,7 +376,7 @@ open class MainActivity : ComponentActivity() {
                             !recordFromWidget && !noteFromWidget) ({
                             startActivity(Intent(this@MainActivity, ReplacementEnrollmentActivity::class.java))
                         }) else null,
-                        onFirstPhoneStaging = if (ordinaryJournal && BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL &&
+                        onFirstPhoneStaging = if (ordinaryJournal && BuildConfig.ENABLE_CLOUD_SYNC &&
                             !recordFromWidget && !noteFromWidget) ({
                             startActivity(Intent(this@MainActivity, FirstPhoneStagingActivity::class.java))
                         }) else null,
@@ -419,7 +419,10 @@ open class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         if (migrationFixture == null && replacementFixture == null) {
-            runHistoryAction("Couldn’t load your history. Existing logs were kept.") { history.open() }
+            runHistoryAction("Couldn’t load your history. Existing logs were kept.") {
+                history.open()
+                CloudSync.enqueueIfNeeded(applicationContext, history)
+            }
         }
     }
 

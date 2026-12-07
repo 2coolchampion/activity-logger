@@ -106,9 +106,19 @@ pending renewal, snapshot, and staging cleanup.
 
 ## Maintain the deployed Worker
 
-1. Sign in to the owner's Cloudflare account with `npx wrangler login`. Look up the existing Worker `activity-logger-agent-access`, D1 database `activity-logger-shared-notes`, and KV namespace `activity-logger-agent-access-oauth-kv`. Use `npx wrangler d1 list` and `npx wrangler kv namespace list` or the dashboard for the IDs.
-2. Copy `wrangler.jsonc` to the ignored `wrangler.deploy.json`. Set the Cloudflare `account_id`, the D1 `database_id` under `NOTES`, and the KV `id` under `OAUTH_KV`. Set `PUBLIC_ORIGIN` to `https://activity-logger-agent-access.franvidicek.workers.dev` without a trailing slash. This origin must match the sharing URL used by the [Android client](../app/src/main/java/io/github/twocoolchampion/activitylogger/NoteSharing.kt).
-3. For a schema change, run `npx wrangler d1 migrations apply NOTES --remote --config wrangler.deploy.json`. Deploy with `npx wrangler deploy --config wrangler.deploy.json`. The existing Worker keeps `OWNER_ACCESS_CODE` in its secrets. Verify `/health` and the workflow with a disposable note, then stop sharing that note.
+1. Sign in to the owner's Cloudflare account with `npx wrangler login`. Look up the existing Worker `activity-logger-agent-access`, D1 databases (`activity-logger-shared-notes` for `NOTES` and the dedicated D1 database for `RELEASE_SYNC`), and KV namespace `activity-logger-agent-access-oauth-kv`. Use `npx wrangler d1 list` and `npx wrangler kv namespace list` or the dashboard for the IDs.
+2. Copy `wrangler.deploy.example.jsonc` to the ignored `wrangler.deploy.json` (keeping the default `wrangler.jsonc` untouched for local selected-copy tests). Set the Cloudflare `account_id`, the D1 `database_id` under `NOTES`, the dedicated D1 `database_id` under `RELEASE_SYNC` (with `"migrations_dir": "fixture-migrations"`), and the KV `id` under `OAUTH_KV`. Set `PUBLIC_ORIGIN` to `https://activity-logger-agent-access.franvidicek.workers.dev` without a trailing slash (matching `PRODUCTION_ORIGIN` in [NoteSharing.kt](../app/src/main/java/io/github/twocoolchampion/activitylogger/NoteSharing.kt)), `RELEASE_SYNC_READS` to `"true"`, `RELEASE_SYNC_STAGING` to `"true"`, and `RELEASE_SYNC_JOURNAL` to the production journal identifier (for example `"primary-journal"`).
+3. Apply remote D1 migrations for both `NOTES` and `RELEASE_SYNC`, provision the initial inactive journal manifest row in `RELEASE_SYNC`, and deploy:
+
+```sh
+npx wrangler d1 migrations apply NOTES --remote --config wrangler.deploy.json
+npx wrangler d1 migrations apply RELEASE_SYNC --remote --config wrangler.deploy.json
+npx wrangler d1 execute RELEASE_SYNC --remote --config wrangler.deploy.json \
+  --command "INSERT OR IGNORE INTO synced_fixture_journals (journal, active) VALUES ('primary-journal', 0)"
+npx wrangler deploy --config wrangler.deploy.json
+```
+
+The existing Worker keeps `OWNER_ACCESS_CODE` in its secrets. Verify `/health` and the workflow before activating the phone's cloud sync from **Menu → Cloud sync**.
 
 For a separate environment, create its own D1 database and KV namespace and use that environment's HTTPS origin. Set `OWNER_ACCESS_CODE` as a Worker secret using a new 64-character lowercase hex code. Dynamic client registration is off by default. Set `ENABLE_DCR` to `true` only for an environment that needs it. Keep fixture imports in the disposable environment.
 
@@ -313,7 +323,7 @@ npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" \
 
 ### Private first-phone staging rehearsal
 
-The release Worker exposes `/v1/journal-staging` only for an explicitly enabled loopback rehearsal with `RELEASE_SYNC_STAGING=true`, an authorized `RELEASE_SYNC_JOURNAL` and the separate `RELEASE_SYNC` binding. A new stage requires an inactive journal. The ordinary Worker keeps this route closed. Browser sign-in produces one short-lived approval bound to the originating installation, request and journal. The Android confirmation redeems it for a private staging credential, and fragment retries and checkpoint verification use that exact session. Staging keeps notes private and selected-copy access open.
+The release Worker exposes `/v1/journal-staging` over HTTPS matching `PUBLIC_ORIGIN` (or loopback `127.0.0.1` for local rehearsal; non-loopback plaintext HTTP is rejected) when `RELEASE_SYNC_STAGING=true`, an authorized `RELEASE_SYNC_JOURNAL`, and the separate `RELEASE_SYNC` binding are configured. A new stage requires an inactive journal. The ordinary default `wrangler.jsonc` Worker keeps this route closed. Browser sign-in produces one short-lived approval bound to the originating installation, request and journal. The Android confirmation redeems it for a private staging credential, and fragment retries and checkpoint verification use that exact session. Staging keeps notes private and selected-copy access open.
 
 Verified activation explicitly confirms the exact private checkpoint for that installation and journal. The Worker seals the verified prefix, suspends selected-copy serving and publication in `NOTES`, and publishes the accepted snapshot, retired identities and feed cursor in one journal transaction. The original installation can read the stored activation status after a lost reply. A matching confirmation retry finishes a prepared activation. Promotion opens the installation-authorized snapshot and feed at the recorded cursor.
 

@@ -8,7 +8,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-private const val SHARING_URL = "https://activity-logger-agent-access.franvidicek.workers.dev/sharing/notes"
+internal const val PRODUCTION_ORIGIN = "https://activity-logger-agent-access.franvidicek.workers.dev"
+private const val SHARING_URL = "$PRODUCTION_ORIGIN/sharing/notes"
 internal const val MAX_SHARED_NOTES_PER_BATCH = 25
 private const val MAX_SHARE_BYTES = 4 * 1024 * 1024
 internal val ownerCodePattern = Regex("[a-f0-9]{64}")

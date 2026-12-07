@@ -13,9 +13,27 @@ internal suspend fun MigrationStageStore.sendPendingBatches(client: MigrationSta
     }
 }
 
-internal fun VoiceHistory.finishMigration(action: MigrationStageStop) {
+internal fun MigrationStageStore.sendPendingBatchesBlocking(
+    client: MigrationStageClient,
+    live: Boolean,
+    shouldContinue: () -> Boolean = { true },
+) {
+    while (shouldContinue()) {
+        val batch = nextBatch() ?: return
+        if (stopRequested()) return
+        val receipt = client.send(batch, live)
+        acknowledge(batch, receipt.deletedRevision, receipt.conflictRevision)
+    }
+}
+
+internal fun MigrationStageStore.recordDeviceRemovalIfRejected(failure: MigrationStageRejected): Boolean =
+    failure.reason == "device_removed" && recordDeviceRemoval()
+
+internal fun VoiceHistory.finishMigration(
+    action: MigrationStageStop,
+    client: MigrationStageClient = checkNotNull(migrationStage).client(),
+) {
     val stage = checkNotNull(migrationStage)
-    val client = stage.client()
     when (action) {
         MigrationStageStop.CANCEL_PENDING -> {
             client.cancel()
