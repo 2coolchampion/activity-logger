@@ -40,6 +40,8 @@ internal data class SyncedNoteProvenance(
     val sourceCreatedAtMillis: Long?,
     val acceptedAtMillis: Long?,
     val captureZone: String?,
+    val editedAtMillis: Long? = null,
+    val sourceEditedAtMillis: Long? = null,
 )
 
 internal data class SyncedChange(
@@ -91,6 +93,8 @@ internal open class MigrationStageClient(
                     sourceCreatedAtMillis = if (p.isNull("sourceCreatedAtMs")) null else p.getLong("sourceCreatedAtMs"),
                     acceptedAtMillis = if (p.isNull("acceptedAtMs")) null else p.getLong("acceptedAtMs"),
                     captureZone = if (p.isNull("captureZone")) null else p.optString("captureZone").takeIf(String::isNotEmpty),
+                    editedAtMillis = if (p.isNull("editedAtMs")) null else p.getLong("editedAtMs"),
+                    sourceEditedAtMillis = if (p.isNull("sourceEditedAtMs")) null else p.getLong("sourceEditedAtMs"),
                 )
             }
             SyncedChange(

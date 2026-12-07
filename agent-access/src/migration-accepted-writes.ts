@@ -2,9 +2,10 @@ export function acceptedWrites(events: string, source: 'activation' | 'old-phone
   // The old staging client does not read a newer revision or send a base. Its
   // last accepted revision is the only one it could have edited. Record the
   // conflict so retries can resolve the batch without publishing stale text.
-  const expected = source === 'old-phone' ? `(SELECT max(o.result_revision) FROM operations o
-    WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.accepted = 1
-      AND (o.client = 'migration' OR (o.operation_kind = 'create' AND o.client LIKE 'agent:%')))`
+  const expected = source === 'old-phone'
+    ? `CASE WHEN i.has_requested_base = 1 THEN i.requested_base ELSE (SELECT max(o.result_revision) FROM operations o
+        WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.accepted = 1
+          AND (o.client = 'migration' OR (o.operation_kind = 'create' AND o.client LIKE 'agent:%'))) END`
     : source === 'replacement' ? 'i.requested_base' : 'NULL';
   return `WITH incoming AS (${events}),
     versions AS (

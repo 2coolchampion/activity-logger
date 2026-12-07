@@ -190,6 +190,14 @@ private fun HistoryDialog(editor: NoteEditor, loadHistory: suspend (String) -> L
                 }
                 Text("Started ${date.format(Instant.ofEpochMilli(editor.startedAtMillis))}",
                     Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall)
+                noteAuthorBadge(editor.createdByLabel, editor.createdByClient)?.let { badge ->
+                    Text(
+                        badge,
+                        Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 when {
                     failed -> TextButton(onClick = { attempt++ }) { Text("Couldn’t load history. Retry") }
                     changes == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -203,13 +211,19 @@ private fun HistoryDialog(editor: NoteEditor, loadHistory: suspend (String) -> L
                             item(key = "group-${first.groupId}") {
                                 Column(Modifier.fillMaxWidth().clickable { expanded = if (open) null else first.groupId }
                                     .padding(vertical = 10.dp)) {
-                                    val title = when (first.kind) {
-                                        "baseline" -> "Earlier version · last saved"
-                                        "delete" -> "Deleted"
-                                        "replace" -> "Replaced"
+                                    val authorBadge = first.authorBadge()
+                                    val title = when {
+                                        authorBadge != null -> authorBadge
+                                        first.kind == "baseline" -> "Earlier version · last saved"
+                                        first.kind == "delete" -> "Deleted"
+                                        first.kind == "replace" -> "Replaced"
                                         else -> "Added"
                                     }
-                                    Text(title, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (authorBadge != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
                                     val start = date.format(Instant.ofEpochMilli(first.atMillis))
                                     val finish = time.format(Instant.ofEpochMilli(last.atMillis))
                                     Text(if (first.atMillis == last.atMillis) start else "$start – $finish",

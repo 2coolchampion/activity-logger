@@ -32,7 +32,9 @@ interface FeedRow extends MigrationPayloadRef {
   revision: number;
   text: string | null;
   cursor: string;
+  operation_kind?: string | null;
   created_at_ms?: number | null;
+  edited_at_ms?: number | null;
   capture_zone?: string | null;
   created_by_connection?: string | null;
   created_by_client?: string | null;
@@ -200,7 +202,7 @@ export async function acceptedChangesPage(url: URL, db: D1Database, migration: b
     SELECT checkpoint.after_sequence, EXISTS (
       SELECT 1 FROM operations WHERE journal = ?1 AND cursor = ?2 AND accepted = 1
     ) AS known_cursor, page.*${migration
-      ? ', o.operation_id, o.migration_first_batch, o.migration_last_batch, o.created_at_ms, o.capture_zone, o.created_by_connection, o.created_by_client, o.created_by_label, o.accepted_at_ms, o.source_created_at_ms'
+      ? ', o.operation_id, o.operation_kind, o.migration_first_batch, o.migration_last_batch, o.created_at_ms, o.edited_at_ms, o.capture_zone, o.created_by_connection, o.created_by_client, o.created_by_label, o.accepted_at_ms, o.source_created_at_ms'
       : ''}
     FROM checkpoint LEFT JOIN page ON true
     ${migration ? 'LEFT JOIN operations o ON o.sequence = page.sequence AND o.journal = page.journal' : ''}
@@ -226,7 +228,7 @@ export async function readAcceptedSnapshot(db: D1Database, migration: boolean, j
     db.prepare(`WITH versions AS (
       SELECT note_id, result_revision AS revision, result_text AS text,
         ${migration
-          ? 'operation_id, migration_first_batch, migration_last_batch, created_at_ms, capture_zone, created_by_connection, created_by_client, created_by_label, accepted_at_ms, source_created_at_ms,'
+          ? 'operation_id, operation_kind, migration_first_batch, migration_last_batch, created_at_ms, edited_at_ms, capture_zone, created_by_connection, created_by_client, created_by_label, accepted_at_ms, source_created_at_ms,'
           : ''}
         row_number() OVER (PARTITION BY note_id ORDER BY result_revision DESC) AS position
       FROM operations AS o WHERE journal = ?1 AND accepted = 1 AND NOT EXISTS (
@@ -260,15 +262,26 @@ async function acceptedChanges(db: D1Database, rows: FeedRow[]) {
   return rows.map((row, index) => {
     if (row.text === null) return tombstone(row.note_id, row.revision);
     const migration = migrations.get(index);
-    const provenance = row.created_by_connection ? {
-      connectionId: row.created_by_connection,
-      clientName: row.created_by_client ?? null,
-      label: row.created_by_label ?? null,
-      createdAtMs: row.created_at_ms ?? null,
-      sourceCreatedAtMs: row.source_created_at_ms ?? null,
-      acceptedAtMs: row.accepted_at_ms ?? null,
-      captureZone: row.capture_zone ?? null,
-    } : undefined;
+    const provenance = row.created_by_connection ? (
+      row.operation_kind === 'edit' ? {
+        connectionId: row.created_by_connection,
+        clientName: row.created_by_client ?? null,
+        label: row.created_by_label ?? null,
+        createdAtMs: row.created_at_ms ?? null,
+        editedAtMs: row.edited_at_ms ?? null,
+        sourceEditedAtMs: row.source_created_at_ms ?? null,
+        acceptedAtMs: row.accepted_at_ms ?? null,
+        captureZone: row.capture_zone ?? null,
+      } : {
+        connectionId: row.created_by_connection,
+        clientName: row.created_by_client ?? null,
+        label: row.created_by_label ?? null,
+        createdAtMs: row.created_at_ms ?? null,
+        sourceCreatedAtMs: row.source_created_at_ms ?? null,
+        acceptedAtMs: row.accepted_at_ms ?? null,
+        captureZone: row.capture_zone ?? null,
+      }
+    ) : undefined;
     return {
       noteId: row.note_id,
       revision: row.revision,

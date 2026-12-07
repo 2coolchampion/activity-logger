@@ -10,12 +10,24 @@ internal data class NoteChange(
     val removed: String,
     val inserted: String,
     val gapMillis: Long?,
+    val authorLabel: String? = null,
+    val authorClient: String? = null,
+    val authorConnection: String? = null,
 ) {
     companion object {
         fun baseline(text: String, savedAtMillis: Long) =
             NoteChange(1, 1, savedAtMillis, "baseline", 0, "", text, null)
     }
 }
+
+internal fun noteChangeAuthorBadge(authorLabel: String?, authorClient: String?): String? {
+    val author = authorLabel?.takeIf { it.isNotBlank() }
+        ?: authorClient?.takeIf { it.isNotBlank() }
+        ?: return null
+    return "Edited by $author"
+}
+
+internal fun NoteChange.authorBadge(): String? = noteChangeAuthorBadge(authorLabel, authorClient)
 
 internal data class TextDelta(val offset: Int, val removed: String, val inserted: String) {
     val kind: String get() = when {

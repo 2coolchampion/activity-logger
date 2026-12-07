@@ -50,8 +50,9 @@ internal class MigrationStageStore(
             pending TEXT, manifest TEXT
         )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_events (
-            sequence INTEGER PRIMARY KEY, note_id TEXT NOT NULL, deleted INTEGER NOT NULL
+            sequence INTEGER PRIMARY KEY, note_id TEXT NOT NULL, deleted INTEGER NOT NULL, base_revision INTEGER
         )""")
+        ensureColumn(db, "migration_stage_events", "base_revision", "INTEGER")
         db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_activation (
             slot INTEGER PRIMARY KEY CHECK (slot = 1), through_batch INTEGER NOT NULL,
             through_event INTEGER NOT NULL, manifest TEXT NOT NULL, cursor TEXT
@@ -63,6 +64,10 @@ internal class MigrationStageStore(
         db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_conflicts (
             sequence INTEGER PRIMARY KEY REFERENCES migration_stage_events(sequence),
             conflict_revision INTEGER NOT NULL
+        )""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_pulled_conflicts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT NOT NULL,
+            revision INTEGER NOT NULL, text TEXT NOT NULL
         )""")
         db.execSQL("""CREATE TABLE IF NOT EXISTS migration_stage_parts (
             sequence INTEGER NOT NULL REFERENCES migration_stage_events(sequence), offset INTEGER NOT NULL,
@@ -99,9 +104,26 @@ internal class MigrationStageStore(
         arrayOf(id),
     ).use { it.moveToFirst() }
 
-    fun record(db: SQLiteDatabase, id: String, note: MigrationNote?) {
+    fun hasPendingEvent(db: SQLiteDatabase, noteId: String): Boolean {
+        val state = session(db) ?: return false
+        return db.rawQuery(
+            "SELECT 1 FROM migration_stage_events WHERE sequence > ? AND note_id = ? LIMIT 1",
+            arrayOf(state.sequence.toString(), noteId),
+        ).use { it.moveToFirst() }
+    }
+
+    fun recordPulledConflict(db: SQLiteDatabase, noteId: String, revision: Long, localText: String) {
         check(db.inTransaction())
-        append(db, id, note)
+        db.insertOrThrow("migration_stage_pulled_conflicts", null, ContentValues().apply {
+            put("note_id", noteId)
+            put("revision", revision)
+            put("text", localText)
+        })
+    }
+
+    fun record(db: SQLiteDatabase, id: String, note: MigrationNote?, baseRevision: Long? = note?.log?.syncedRevision) {
+        check(db.inTransaction())
+        append(db, id, note, baseRevision)
         db.execSQL("UPDATE migration_stage_session SET manifest = NULL WHERE slot = 1")
     }
 
@@ -113,7 +135,8 @@ internal class MigrationStageStore(
             if (state != null) {
                 val recovered = db.rawQuery("""SELECT 1 FROM migration_stage_recovery
                     UNION ALL SELECT 1 FROM migration_stage_conflicts conflict WHERE EXISTS
-                    (SELECT 1 FROM migration_stage_parts WHERE sequence = conflict.sequence) LIMIT 1""", null)
+                    (SELECT 1 FROM migration_stage_parts WHERE sequence = conflict.sequence)
+                    UNION ALL SELECT 1 FROM migration_stage_pulled_conflicts LIMIT 1""", null)
                     .use { it.moveToFirst() }
                 MigrationStageStatus(state.batches, state.sequence != lastSequence(db), verified(state), activation(db), recovered, stopping)
             } else if (stopping == MigrationStageStop.CANCELLED) {
@@ -165,6 +188,7 @@ internal class MigrationStageStore(
         db.stageTransaction {
             check(stop(db) == MigrationStageStop.CANCEL_PENDING && activation(db) == null)
             db.delete("migration_stage_parts", null, null)
+            db.delete("migration_stage_pulled_conflicts", null, null)
             db.delete("migration_stage_events", null, null)
             db.delete("migration_stage_session", "slot = 1", null)
             setStop(db, MigrationStageStop.CANCELLED)
@@ -265,16 +289,21 @@ internal class MigrationStageStore(
             if (stop(db) != null) return@stageTransaction null
             pending(db)?.let { return@stageTransaction MigrationStageBatch(state.batches + 1, it) }
             val sequence = state.sequence + 1
-            db.rawQuery("""SELECT event.note_id, event.deleted, part.payload, part.finished
+            val isActivated = activation(db) != null
+            db.rawQuery("""SELECT event.note_id, event.deleted, part.payload, part.finished, event.base_revision
                 FROM migration_stage_events event LEFT JOIN migration_stage_parts part
                 ON part.sequence = event.sequence AND part.offset = ?
                 WHERE event.sequence = ?""", arrayOf(state.offset.toString(), sequence.toString())).use { row ->
                 if (!row.moveToFirst()) return@stageTransaction null
                 val deleted = row.getInt(1) != 0
                 val payload = if (deleted) null else checkNotNull(row.getString(2))
-                val body = JSONObject().put("number", state.batches + 1)
+                val bodyJson = JSONObject().put("number", state.batches + 1)
                     .put("sequence", sequence).put("noteId", row.getString(0)).put("offset", state.offset)
-                    .put("part", payload ?: JSONObject.NULL).put("final", deleted || row.getInt(3) != 0).toString()
+                    .put("part", payload ?: JSONObject.NULL).put("final", deleted || row.getInt(3) != 0)
+                if (isActivated && !row.isNull(4)) {
+                    bodyJson.put("baseRevision", row.getLong(4))
+                }
+                val body = bodyJson.toString()
                 db.execSQL("UPDATE migration_stage_session SET pending = ? WHERE slot = 1", arrayOf(body))
                 MigrationStageBatch(state.batches + 1, body)
             }
@@ -305,31 +334,57 @@ internal class MigrationStageStore(
                     put("conflict_revision", conflictRevision)
                 })
             }
+            if (final && deletedRevision == null && conflictRevision == null &&
+                accepted.has("baseRevision") && !accepted.isNull("baseRevision")
+            ) {
+                val baseRev = accepted.getLong("baseRevision")
+                val nextRev = baseRev + 1
+                val noteId = accepted.getString("noteId")
+                db.execSQL(
+                    "UPDATE migration_stage_events SET base_revision = ? WHERE sequence > ? AND note_id = ? AND base_revision = ?",
+                    arrayOf<Any>(nextRev, sequence, noteId, baseRev),
+                )
+                if (!accepted.isNull("part") && hasTable(db, "text_logs")) {
+                    db.execSQL(
+                        "UPDATE text_logs SET synced_revision = ? WHERE id = ? AND synced_revision = ?",
+                        arrayOf<Any>(nextRev, noteId, baseRev),
+                    )
+                }
+            }
             db.execSQL("""UPDATE migration_stage_session SET batches = ?, sequence = ?, offset = ?, pending = NULL
                 WHERE slot = 1""", arrayOf<Any>(batch.number, sequence, offset))
         }
     }
 
-    fun recoveredEdits(): List<String> = writableDatabase().rawQuery(
-        """SELECT part.sequence, part.payload FROM (
-            SELECT sequence FROM migration_stage_recovery UNION ALL SELECT sequence FROM migration_stage_conflicts
-            ) recovery
-            JOIN migration_stage_parts part ON part.sequence = recovery.sequence
-            ORDER BY part.sequence DESC, part.offset""", null,
-    ).use { rows ->
-        buildList {
-            var sequence: Long? = null
-            val note = StringBuilder()
-            while (rows.moveToNext()) {
-                if (sequence != rows.getLong(0)) {
-                    if (note.isNotEmpty()) add(JSONObject(note.toString()).getString("text"))
-                    note.clear()
-                    sequence = rows.getLong(0)
+    fun recoveredEdits(): List<String> {
+        val db = writableDatabase()
+        val staged = db.rawQuery(
+            """SELECT part.sequence, part.payload FROM (
+                SELECT sequence FROM migration_stage_recovery UNION ALL SELECT sequence FROM migration_stage_conflicts
+                ) recovery
+                JOIN migration_stage_parts part ON part.sequence = recovery.sequence
+                ORDER BY part.sequence DESC, part.offset""", null,
+        ).use { rows ->
+            buildList {
+                var sequence: Long? = null
+                val note = StringBuilder()
+                while (rows.moveToNext()) {
+                    if (sequence != rows.getLong(0)) {
+                        if (note.isNotEmpty()) add(JSONObject(note.toString()).getString("text"))
+                        note.clear()
+                        sequence = rows.getLong(0)
+                    }
+                    note.append(rows.getString(1))
                 }
-                note.append(rows.getString(1))
+                if (note.isNotEmpty()) add(JSONObject(note.toString()).getString("text"))
             }
-            if (note.isNotEmpty()) add(JSONObject(note.toString()).getString("text"))
         }
+        val pulled = db.rawQuery(
+            "SELECT text FROM migration_stage_pulled_conflicts ORDER BY id DESC", null,
+        ).use { rows ->
+            buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+        }
+        return (pulled + staged).distinct()
     }
 
     fun completeRollback(db: SQLiteDatabase, receipt: MigrationRollbackReceipt, localNotes: List<MigrationNote>) {
@@ -375,10 +430,13 @@ internal class MigrationStageStore(
             stageManifest(beginning) == activated.checkpoint.manifest) {
             "The verified activation or recovery records are incomplete on this device."
         }
+        val remoteBackedIds = localNotes.filter { it.log.syncedRevision != null }.mapTo(mutableSetOf()) { it.log.id }
         val local = localNotes
-            .filter { it.log.id in current || it.log.syncedRevision == null }
+            .filter { it.log.syncedRevision == null }
             .associate { it.log.id to payloadDigest(it.stageJson().toString()) }
-        check(local == current.filterValues { it != null }) { "The saved journal differs from its local migration history." }
+        check(local == current.filterValues { it != null }.filterKeys { it !in remoteBackedIds }) {
+            "The saved journal differs from its local migration history."
+        }
         val manifest = payloadDigest(buildString {
             append("return-to-local-v1\n${receipt.cursor}\n${receipt.through}\n$sequence\n")
             append("${state.sequence} ${state.offset} ${pending(db)?.let(::payloadDigest).orEmpty()}\n")
@@ -442,10 +500,11 @@ internal class MigrationStageStore(
         }
     }
 
-    private fun append(db: SQLiteDatabase, id: String, note: MigrationNote?) {
+    private fun append(db: SQLiteDatabase, id: String, note: MigrationNote?, baseRevision: Long? = note?.log?.syncedRevision) {
         val sequence = db.insertOrThrow("migration_stage_events", null, ContentValues().apply {
             put("note_id", id)
             put("deleted", note == null)
+            if (baseRevision != null) put("base_revision", baseRevision) else putNull("base_revision")
         })
         val payload = note?.stageJson()?.toString() ?: return
         var offset = 0
@@ -480,6 +539,25 @@ internal class MigrationStageStore(
             if (digest == null) append("deleted $id\n") else append("note $id $digest\n")
         }
     })
+
+    private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, type: String) {
+        val exists = db.rawQuery("PRAGMA table_info($table)", null).use { rows ->
+            var found = false
+            while (rows.moveToNext()) {
+                if (rows.getString(1) == column) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+        if (!exists) db.execSQL("ALTER TABLE $table ADD COLUMN $column $type")
+    }
+
+    private fun hasTable(db: SQLiteDatabase, table: String): Boolean = db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1",
+        arrayOf(table),
+    ).use { it.moveToFirst() }
 
     private fun payloadDigest(body: String): String = sha256(body.byteInputStream())
 }

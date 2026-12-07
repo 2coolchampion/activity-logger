@@ -107,7 +107,7 @@ async function writeLiveBatch(request: Request, db: D1Database, bindings: Bindin
   if (bytes.byteLength > maxBodyBytes) return error('batch_size', 413);
   let body: string;
   try { body = decoder.decode(bytes); } catch { return error('invalid_batch', 400); }
-  const batch = parseBatch(body);
+  const batch = parseBatch(body, 'live');
   if (!batch) return error('invalid_batch', 400);
 
   const batchBindings = [...bindings, batch.number] as const;
@@ -132,14 +132,18 @@ async function writeLiveBatch(request: Request, db: D1Database, bindings: Bindin
     .bind(...batchBindings, body)];
   if (event.note) {
     const note = event.note;
+    const hasRequestedBase = batch.baseRevision !== undefined ? 1 : 0;
+    const requestedBase = batch.baseRevision ?? null;
     statements.push(db.prepare(acceptedWrites(`
       SELECT ?2 AS session_id, CAST(?7 AS INTEGER) AS event_number, ?8 AS note_id, ?9 AS first_batch,
-        ?5 AS last_batch, ?10 AS text, ?11 AS created_at_ms, ?12 AS edited_at_ms, ?13 AS capture_zone
+        ?5 AS last_batch, ?10 AS text, ?11 AS created_at_ms, ?12 AS edited_at_ms, ?13 AS capture_zone,
+        ?14 AS has_requested_base, ?15 AS requested_base
       WHERE ${liveBatch} AND EXISTS (SELECT 1 FROM staged_text_batches
         WHERE session_id = ?2 AND batch_number = ?5 AND request_body = ?6)
       AND NOT EXISTS (SELECT 1 FROM operations
         WHERE journal = ?1 AND operation_id = ?2 || ':' || CAST(?7 AS INTEGER))`, 'old-phone'))
-      .bind(...batchBindings, body, note.sequence, note.id, note.first, note.text, note.created, note.edited, note.zone));
+      .bind(...batchBindings, body, note.sequence, note.id, note.first, note.text, note.created, note.edited, note.zone,
+        hasRequestedBase, requestedBase));
   }
   const results = await db.batch<BatchRow>([...statements, storedBatch(db, batchBindings, liveBatch)]);
   return acknowledge(results.at(-1)?.results[0], batch.number, body);
@@ -148,12 +152,13 @@ async function writeLiveBatch(request: Request, db: D1Database, bindings: Bindin
 async function readLiveEvent(db: D1Database, session: string, batch: Batch) {
   const row = await db.prepare(`SELECT request_body FROM staged_text_batches WHERE session_id = ?1 AND batch_number = ?2`)
     .bind(session, batch.number - 1).first<{ request_body: string }>();
-  const previous = row && parseBatch(row.request_body);
+  const previous = row && parseBatch(row.request_body, 'live');
   if (!previous && batch.number !== 1) return null;
   const continued = previous && !previous.final;
   if (batch.sequence !== (previous?.sequence ?? 0) + (continued ? 0 : 1)) return null;
   if (continued) {
-    if (batch.noteId !== previous.noteId || batch.offset !== previous.offset + previous.part!.length) return null;
+    if (batch.noteId !== previous.noteId || batch.offset !== previous.offset + previous.part!.length ||
+        batch.baseRevision !== previous.baseRevision) return null;
   } else if (batch.offset !== 0) return null;
   if (!batch.final) return {};
 

@@ -65,7 +65,7 @@ test('distinct write scope, idempotent agent note creation, provenance, query vi
     });
     assert.match(writeOnly.consentHtml, /Write permission requested/);
     assert.deepEqual((await writeOnly.client.listTools()).tools.map(({ name }) => name).sort(),
-      ['create_synced_note']);
+      ['create_synced_note', 'edit_synced_note']);
     await assert.rejects(
       writeOnly.call('request_synced_notes', { from: '2026-12-07', to: '2026-12-07', time_zone: 'UTC' }),
       /Tool request_synced_notes not found/,
@@ -112,7 +112,7 @@ test('distinct write scope, idempotent agent note creation, provenance, query vi
     // Reusing operation_id from a different write connection fails.
     const otherWriter = await authorize(t, worker, registration, 'notes:synced-query notes:synced-write');
     assert.deepEqual((await otherWriter.client.listTools()).tools.map(({ name }) => name).sort(),
-      ['create_synced_note', 'get_synced_notes', 'list_synced_notes', 'request_synced_notes']);
+      ['create_synced_note', 'edit_synced_note', 'get_synced_notes', 'list_synced_notes', 'request_synced_notes']);
     const crossConnConflict = await otherWriter.call('create_synced_note', {
       text: 'Drafted from MacBook Air agent.',
       operation_id: operationId,
