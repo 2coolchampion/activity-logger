@@ -32,9 +32,8 @@ internal fun migrationStageFailure(status: Int, reason: String?): IOException = 
 internal data class MigrationBatchReceipt(val deletedRevision: Long?, val conflictRevision: Long? = null)
 
 internal open class MigrationStageClient(
-    private val connection: FixtureConnection,
+    private val connection: CloudSyncConnection,
     private val session: String,
-    private val releaseRehearsal: Boolean = false,
 ) {
     fun checkConnection() {
         check(request("").getString("protocol") == "staged-text-v1") { "Select the private migration fixture." }
@@ -115,14 +114,12 @@ internal open class MigrationStageClient(
     }
 
     private fun request(path: String, body: String? = null): JSONObject {
-        val base = if (releaseRehearsal) "/v1/journal-staging/sessions" else "/v1/staging-fixture"
-        val http = URL("${connection.origin}$base$path").openConnection() as HttpsURLConnection
+        val http = URL("${connection.origin}/v1/journal-staging/sessions$path").openConnection() as HttpsURLConnection
         try {
             http.instanceFollowRedirects = false
             http.connectTimeout = 10_000
             http.readTimeout = 15_000
             http.setRequestProperty("Authorization", "Bearer ${connection.key}")
-            http.setRequestProperty("X-Fixture-Sync-Version", BuildConfig.FIXTURE_SYNC_VERSION.toString())
             http.setRequestProperty("X-Migration-Conflict-Receipts", "1")
             if (body != null) {
                 val bytes = body.toByteArray(Charsets.UTF_8)

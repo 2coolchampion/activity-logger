@@ -4,9 +4,33 @@ import java.io.IOException
 import java.net.URI
 import java.net.URL
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 import org.json.JSONObject
+
+internal class CloudSyncConnection private constructor(
+    val origin: String,
+    val key: String,
+) {
+    companion object {
+        fun parse(origin: String, key: String): CloudSyncConnection? {
+            val canonicalOrigin = httpsOrigin(origin) ?: return null
+            val credential = key.trim()
+            if (!stagingSecretPattern.matches(credential)) return null
+            return CloudSyncConnection(canonicalOrigin, credential)
+        }
+
+        fun httpsOrigin(origin: String): String? {
+            val uri = runCatching { URI(origin.trim()) }.getOrNull() ?: return null
+            if (uri.scheme != "https" || uri.host.isNullOrEmpty() || uri.userInfo != null ||
+                uri.path !in listOf("", "/") || uri.query != null || uri.fragment != null) return null
+            val host = uri.host.lowercase(Locale.ROOT)
+            val port = if (uri.port == 443) -1 else uri.port
+            return URI("https", null, host, port, null, null, null).toASCIIString()
+        }
+    }
+}
 
 private const val stagingPath = "/v1/journal-staging"
 internal const val STAGING_CALLBACK = "io.github.twocoolchampion.activitylogger.staging"
@@ -42,13 +66,13 @@ internal class StagingRequestRejected(val status: Int, code: String?) : IOExcept
     else "The private staging service returned HTTP $status.",
 )
 
-internal class FirstPhoneStagingClient(private val connection: FixtureConnection) {
+internal class FirstPhoneStagingClient(private val connection: CloudSyncConnection) {
     fun cancel(attempt: FirstPhoneAttempt) {
         val result = request("/requests/${attempt.requestId}/cancel", installation(attempt.installationId))
         check(result.getBoolean("canceled")) { "The setup cancellation could not be verified." }
     }
 
-    fun redeem(attempt: FirstPhoneAttempt): FixtureConnection {
+    fun redeem(attempt: FirstPhoneAttempt): CloudSyncConnection {
         val credential = checkNotNull(attempt.credential)
         val authorized = checkNotNull(stagingConnection(attempt.origin, credential))
         val client = FirstPhoneStagingClient(authorized)
@@ -124,16 +148,9 @@ internal class FirstPhoneStagingClient(private val connection: FixtureConnection
     private fun installation(id: String) = JSONObject().put("installationId", id)
 }
 
-internal fun stagingConnection(
-    origin: String,
-    key: String,
-    allowRehearsalLoopback: Boolean = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL,
-): FixtureConnection? {
-    val connection = FixtureConnection.parse(origin, key) ?: return null
-    if (connection.origin == PRODUCTION_ORIGIN) return connection
-    if (!allowRehearsalLoopback) return null
-    val uri = URI(connection.origin)
-    return connection.takeIf { uri.host == "127.0.0.1" && uri.port in 1..65535 }
+internal fun stagingConnection(origin: String, key: String): CloudSyncConnection? {
+    val connection = CloudSyncConnection.parse(origin, key) ?: return null
+    return connection.takeIf { it.origin == PRODUCTION_ORIGIN }
 }
 
 internal fun newStagingSecret(): String = ByteArray(32).also { SecureRandom().nextBytes(it) }

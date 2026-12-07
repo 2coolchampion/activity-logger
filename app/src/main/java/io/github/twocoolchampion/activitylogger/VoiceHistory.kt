@@ -53,10 +53,6 @@ internal data class TextLog(
 internal class VoiceHistory(
     private val context: Context,
     private val waveforms: VoiceWaveforms? = null,
-    enableMigrationStage: Boolean = false,
-    enableEnrolledFixture: Boolean = false,
-    enableReplacement: Boolean = false,
-    releaseStagingRehearsal: Boolean = false,
     private val enableCloudSync: Boolean = false,
     private val onMigrationOutboxChanged: ((VoiceHistory) -> Unit)? = null,
 ) {
@@ -65,16 +61,11 @@ internal class VoiceHistory(
     private val stagedRecordings = File(restoreStage, "recordings")
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
-    private val enrolledFixture = EnrolledFixtureStore().takeIf { enableEnrolledFixture }
-    val migrationStage = if (enableMigrationStage || enableEnrolledFixture || releaseStagingRehearsal || enableCloudSync) {
-        MigrationStageStore(releaseStagingRehearsal || enableCloudSync) {
+    val migrationStage = if (enableCloudSync) {
+        MigrationStageStore {
             open()
             database.writableDatabase
         }
-    } else null
-    val replacementCache = if (enableReplacement) ReplacementCache {
-        open()
-        database.writableDatabase
     } else null
     private var opened = false
     private val pendingRecovery = mutableSetOf<String>()
@@ -91,8 +82,6 @@ internal class VoiceHistory(
         if (opened && pendingRecovery.isEmpty()) return
         if (!opened) {
             migrationStage?.initialize(database.writableDatabase)
-            enrolledFixture?.initialize(database.writableDatabase)
-            replacementCache?.initialize(database.writableDatabase)
             recoverRestore(database.writableDatabase)
             cleanDiscarded(database.writableDatabase)
             database.writableDatabase.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
@@ -247,8 +236,7 @@ internal class VoiceHistory(
                 db.update(
                     "voice_logs", state, "id = ? AND trashed_at IS NOT NULL AND state IN ('saved', 'interrupted')", args,
                 )
-                val deleted = db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
-                if (deleted > 0) replacementCache?.record(db, id, null)
+                db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
             }
             db.setTransactionSuccessful()
         } finally {
@@ -436,13 +424,9 @@ internal class VoiceHistory(
                 }
                 if (!draft) {
                     val stage = localOutbox(db)
-                    if (stage != null || replacementCache != null) {
-                        val note = migrationNote(editor.id)
-                        if (stage != null) {
-                            stage.record(db, editor.id, note)
-                            outboxChanged = true
-                        }
-                        replacementCache?.record(db, editor.id, note)
+                    if (stage != null) {
+                        stage.record(db, editor.id, migrationNote(editor.id))
+                        outboxChanged = true
                     }
                 }
                 db.setTransactionSuccessful()
@@ -473,36 +457,8 @@ internal class VoiceHistory(
         insertChange(db, id, change)
     }
 
-    @Synchronized
-    fun installEnrolledFixture(checkpoint: VerifiedFixtureCheckpoint) {
-        val enrollment = checkNotNull(enrolledFixture)
-        open()
-        val db = database.writableDatabase
-        db.stageTransaction {
-            restoreEligibility(db).requireEmpty()
-            enrollment.install(db, checkpoint)
-            for (entry in checkpoint.entries) {
-                entry.note?.let { insertAcceptedText(db, it) }
-            }
-        }
-        refresh()
-    }
-
-    @Synchronized
-    fun enrolledFixtureCheckpoint(): EnrolledFixtureCheckpoint? {
-        val enrollment = enrolledFixture ?: return null
-        open()
-        return enrollment.read(database.readableDatabase)
-    }
-
-    @Synchronized
-    fun enrolledFixturePendingCount(): Int {
-        open()
-        return checkNotNull(enrolledFixture).pendingCount(database.readableDatabase)
-    }
-
     private fun localOutbox(db: SQLiteDatabase): MigrationStageStore? =
-        migrationStage?.takeIf { it.active(db) || enrolledFixture?.cursor(db) != null }
+        migrationStage?.takeIf { it.active(db) }
 
     private fun insertChange(db: SQLiteDatabase, id: String, change: NoteChange) {
         db.insertOrThrow("note_changes", null, ContentValues().apply {
@@ -516,49 +472,6 @@ internal class VoiceHistory(
             put("inserted", change.inserted)
             put("gap_ms", change.gapMillis)
         })
-    }
-
-    @Synchronized
-    fun joinReplacement(enrollment: ReplacementEnrollment, snapshot: ReplacementSnapshot, pages: List<ReplacementPage>) {
-        open()
-        val db = database.writableDatabase
-        db.stageTransaction {
-            check(!hasLocalRows(db)) { "Use a separate journal for the accepted snapshot." }
-            checkNotNull(replacementCache).install(db, enrollment, snapshot, pages) { writeAcceptedText(db, it) }
-        }
-        refresh()
-    }
-
-    @Synchronized
-    fun applyReplacementPage(after: String, page: ReplacementPage, editorBusy: () -> Boolean): Boolean {
-        if (editorBusy()) return false
-        open()
-        val db = database.writableDatabase
-        val applied = db.stageTransaction {
-            checkNotNull(replacementCache).apply(db, after, page) { writeAcceptedText(db, it) }
-        }
-        if (applied && page.notes.isNotEmpty()) refresh()
-        return applied
-    }
-
-    @Synchronized
-    fun replacementRecoveryCheckpoint(): EnrolledFixtureCheckpoint? {
-        val replacement = checkNotNull(replacementCache)
-        open()
-        val db = database.writableDatabase
-        return db.stageTransaction {
-            replacement.recoveryCheckpoint(db) { id -> queryNote("WHERE id = ?", arrayOf(id)) }
-        }
-    }
-
-    private fun writeAcceptedText(db: SQLiteDatabase, accepted: AcceptedText) {
-        val local = queryNote("WHERE id = ?", arrayOf(accepted.id))
-        val trashedAt = local?.trashedAtMillis
-        if (accepted.note == null && local?.trashedAtMillis != null && !local.draft) {
-            checkNotNull(replacementCache).preserve(db, MigrationNote(local, readNoteChanges(local.id) { it.toList() }))
-        }
-        db.delete("text_logs", "id = ?", arrayOf(accepted.id))
-        accepted.note?.let { insertAcceptedText(db, it, trashedAt) }
     }
 
     private fun insertAcceptedText(db: SQLiteDatabase, note: MigrationNote, trashedAt: Long? = null) {
@@ -600,7 +513,7 @@ internal class VoiceHistory(
     }
 
     @Synchronized
-    fun startMigrationUpload(checkpointId: String, connection: FixtureConnection, sessionId: String? = null) {
+    fun startMigrationUpload(checkpointId: String, connection: CloudSyncConnection, sessionId: String? = null) {
         val stage = checkNotNull(migrationStage)
         open()
         val db = database.writableDatabase

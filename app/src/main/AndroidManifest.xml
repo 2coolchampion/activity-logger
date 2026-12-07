@@ -32,15 +32,6 @@
             android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize" />
         <activity
-            android:name=".FixtureSyncActivity"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:windowSoftInputMode="adjustResize" />
-        <activity
-            android:name=".FixtureMigrationActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
-        <activity
             android:name=".FirstPhoneStagingActivity"
             android:exported="true"
             android:launchMode="singleTask">

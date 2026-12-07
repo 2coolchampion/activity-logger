@@ -1,13 +1,9 @@
-import com.android.build.api.variant.BuildConfigField
-
 plugins {
     id("com.android.application")
     kotlin("android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val fixtureSyncUpgradeFrom = providers.gradleProperty("fixtureSyncUpgradeFrom").isPresent
-val releaseStagingRehearsal = providers.gradleProperty("releaseStagingRehearsal").orNull == "true"
 val useMavenCentralMirror = providers.environmentVariable("ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR").orNull == "true"
 
 android {
@@ -20,35 +16,18 @@ android {
         targetSdk = 36
         versionCode = 14
         versionName = "0.6.0"
-        testInstrumentationRunner = "io.github.twocoolchampion.activitylogger.RestoreProbeInstrumentation"
         buildConfigField("boolean", "ENABLE_CLOUD_SYNC", "true")
-        buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "false")
-        buildConfigField("int", "FIXTURE_SYNC_VERSION", "2")
-        buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "false")
-        buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "false")
-        buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "false")
     }
 
-    sourceSets.named("test") { resources.srcDir("src/main/assets/migration-fixture") }
-
     buildTypes {
-        getByName("debug") {
-            buildConfigField("boolean", "ENABLE_FIXTURE_SYNC", "true")
-            buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", releaseStagingRehearsal.toString())
-            buildConfigField("boolean", "ENABLE_REPLACEMENT_ENROLLMENT", "true")
-            buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
-        }
         create("phoneTest") {
             initWith(getByName("debug"))
             isDebuggable = false
-            buildConfigField("boolean", "ENABLE_RELEASE_STAGING_REHEARSAL", "false")
             isMinifyEnabled = true
             isShrinkResources = true
-            buildConfigField("boolean", "ENABLE_FIXTURE_MIGRATION", "true")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
-    sourceSets.named("phoneTest") { manifest.srcFile("src/debug/AndroidManifest.xml") }
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -72,16 +51,6 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
-    }
-}
-
-androidComponents {
-    onVariants(selector().withBuildType("debug")) { variant ->
-        // The connected fixture installs this APK before the usual debug APK on the same device.
-        if (fixtureSyncUpgradeFrom) {
-            checkNotNull(variant.buildConfigFields).put("FIXTURE_SYNC_VERSION", BuildConfigField("int", "1", null))
-            variant.outputs.forEach { output -> output.versionCode.set(output.versionCode.get() - 1) }
-        }
     }
 }
 

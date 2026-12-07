@@ -115,11 +115,7 @@ internal fun VoiceScreen(
     onRestore: (String) -> Unit,
     onSettings: () -> Unit,
     onBackup: (() -> Unit)? = null,
-    onFixtureSync: (() -> Unit)? = null,
-    onFixtureMigration: (() -> Unit)? = null,
-    onReplacementEnrollment: (() -> Unit)? = null,
     onFirstPhoneStaging: (() -> Unit)? = null,
-    fixturePanel: @Composable (() -> Unit)? = null,
     onAppearance: (() -> Unit)?,
     onHistorySettings: (() -> Unit)?,
     extras: @Composable (() -> Unit)? = null,
@@ -128,7 +124,7 @@ internal fun VoiceScreen(
     var showTrash by rememberSaveable { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var range by rememberSaveable { mutableStateOf(if (fixturePanel == null) FeedRange.TODAY else FeedRange.ALL) }
+    var range by rememberSaveable { mutableStateOf(FeedRange.TODAY) }
     var selection by remember { mutableStateOf(emptyMap<String, Boolean>()) }
     val selectedIds = selection.keys
     val selectedNotes = selection.filterValues { it }.keys
@@ -249,18 +245,9 @@ internal fun VoiceScreen(
                 if (onHistorySettings != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onHistorySettings() }
                 }) { Text("Note history") }
-                if (onFixtureSync != null) TextButton(onClick = {
-                    scope.launch { drawer.close(); onFixtureSync() }
-                }) { Text("Synthetic sync") }
-                if (onFixtureMigration != null) TextButton(onClick = {
-                    scope.launch { drawer.close(); onFixtureMigration() }
-                }) { Text("Local migration preview") }
-                if (onReplacementEnrollment != null) TextButton(onClick = {
-                    scope.launch { drawer.close(); onReplacementEnrollment() }
-                }) { Text("Join synced journal (fixture)") }
                 if (onFirstPhoneStaging != null) TextButton(onClick = {
                     scope.launch { drawer.close(); onFirstPhoneStaging() }
-                }) { Text(if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) "Prepare private sync (rehearsal)" else "Cloud sync") }
+                }) { Text("Cloud sync") }
                 if (extras != null) Box(Modifier.padding(horizontal = 16.dp)) { extras() }
             }
         },
@@ -287,7 +274,6 @@ internal fun VoiceScreen(
         ) { insets ->
             if (editor != null) {
                 Column(Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).imePadding()) {
-                    fixturePanel?.invoke()
                     NoteEditorPanel(editor, savingNote, notice, onNoteChange, onFinishNote, loadHistory)
                 }
                 return@Scaffold
@@ -296,7 +282,6 @@ internal fun VoiceScreen(
                 modifier = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).padding(horizontal = 12.dp)
                     .then(if (showSearch) Modifier.imePadding() else Modifier),
             ) {
-                fixturePanel?.invoke()
                 val error = notice?.message ?: (status as? RecordingStatus.Failed)?.message
                 if (error != null) {
                     Text(
@@ -368,8 +353,7 @@ internal fun VoiceScreen(
                         } else {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                if (onBackup != null || fixturePanel != null || onFixtureMigration != null ||
-                                    onReplacementEnrollment != null || onFirstPhoneStaging != null) {
+                                if (onBackup != null || onFirstPhoneStaging != null) {
                                     IconButton(onClick = { scope.launch { drawer.open() } }, modifier = Modifier.size(36.dp)) {
                                         Icon(painterResource(R.drawable.ic_journal_menu), "Open journal menu")
                                     }
@@ -396,7 +380,7 @@ internal fun VoiceScreen(
                                 previewOrPlayback, selectedIds, !showTrash && !showSearch && !selecting,
                                 onPlay, waveformFile, waveforms, playback::seek, onEditNote, onOpenVoice,
                                 onRestore, ::toggleSelection, onBackup,
-                                if (fixturePanel == null) "Restore from Google Drive" else "Restore fixture backup",
+                                "Restore from Google Drive",
                             )
                         }
                     }

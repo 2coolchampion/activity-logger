@@ -9,7 +9,6 @@ class ActivityLoggerApplication : Application() {
         VoiceHistory(
             this,
             waveforms,
-            releaseStagingRehearsal = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL,
             enableCloudSync = BuildConfig.ENABLE_CLOUD_SYNC,
             onMigrationOutboxChanged = { history -> CloudSync.enqueueIfNeeded(this, history) },
         )
@@ -17,10 +16,4 @@ class ActivityLoggerApplication : Application() {
     internal val noteEditorSession = NoteEditorSession()
     internal val noteAutosave by lazy { NoteAutosave(voiceHistory) }
     internal val noteSharing = NoteSharing()
-    private val fixtureStores = mutableMapOf<File, FixtureSyncStore>()
-
-    internal fun fixtureSyncStore(connection: FixtureConnection?): FixtureSyncStore {
-        val file = connection?.databaseFile(this) ?: FixtureSyncStore.defaultFile(this)
-        return synchronized(fixtureStores) { fixtureStores.getOrPut(file) { FixtureSyncStore(this, file) } }
-    }
 }

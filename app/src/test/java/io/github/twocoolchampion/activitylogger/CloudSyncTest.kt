@@ -25,32 +25,27 @@ class CloudSyncTest {
     private val validKey = "a".repeat(64)
 
     @Test
-    fun `stagingConnection accepts production origin and gates loopback on rehearsal mode`() {
-        val production = stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false)
+    fun `stagingConnection accepts only the production HTTPS origin`() {
+        val production = stagingConnection(PRODUCTION_ORIGIN, validKey)
         assertNotNull(production)
         assertEquals(PRODUCTION_ORIGIN, production?.origin)
 
-        val normalized = stagingConnection("$PRODUCTION_ORIGIN:443/", validKey, allowRehearsalLoopback = false)
+        val normalized = stagingConnection("$PRODUCTION_ORIGIN:443/", validKey)
         assertEquals(PRODUCTION_ORIGIN, normalized?.origin)
 
-        assertNull(stagingConnection("http://activity-logger-agent-access.franvidicek.workers.dev", validKey, allowRehearsalLoopback = false))
-        assertNull(stagingConnection("$PRODUCTION_ORIGIN:8443", validKey, allowRehearsalLoopback = false))
-        assertNull(stagingConnection("https://other.workers.dev", validKey, allowRehearsalLoopback = false))
-        assertNull(stagingConnection(PRODUCTION_ORIGIN, "not-a-hex-key", allowRehearsalLoopback = false))
-
-        assertNull(stagingConnection("https://127.0.0.1:8787", validKey, allowRehearsalLoopback = false))
-        val loopback = stagingConnection("https://127.0.0.1:8787", validKey, allowRehearsalLoopback = true)
-        assertNotNull(loopback)
-        assertEquals("https://127.0.0.1:8787", loopback?.origin)
-        assertNull(stagingConnection("https://127.0.0.1", validKey, allowRehearsalLoopback = true))
-        assertNull(stagingConnection("http://127.0.0.1:8787", validKey, allowRehearsalLoopback = true))
+        assertNull(stagingConnection("http://activity-logger-agent-access.franvidicek.workers.dev", validKey))
+        assertNull(stagingConnection("$PRODUCTION_ORIGIN:8443", validKey))
+        assertNull(stagingConnection("https://other.workers.dev", validKey))
+        assertNull(stagingConnection(PRODUCTION_ORIGIN, "not-a-hex-key"))
+        assertNull(stagingConnection("https://127.0.0.1:8787", validKey))
+        assertNull(stagingConnection("http://127.0.0.1:8787", validKey))
     }
 
     @Test
     fun `CloudSync stays idle before activation and syncs live batches after activation`() {
         val history = freshCloudJournal("live-sync")
         val stage = checkNotNull(history.migrationStage)
-        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         assertEquals(CloudSyncOutcome.IDLE, CloudSync.syncNow(history) { error("Client should not be used while unconnected") })
 
@@ -97,7 +92,7 @@ class CloudSyncTest {
     fun `CloudSync retries transient IO errors and finishes pending cancellation`() {
         val history = freshCloudJournal("retry-and-cancel")
         val stage = checkNotNull(history.migrationStage)
-        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         assertTrue(history.saveNote(NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
@@ -133,7 +128,7 @@ class CloudSyncTest {
         val root = folder.newFolder("device-removed")
         val history = journalAt(root)
         val stage = checkNotNull(history.migrationStage)
-        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         assertTrue(history.saveNote(NoteEditor("note-1", "Original", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
@@ -168,7 +163,7 @@ class CloudSyncTest {
     fun `restoring a trashed note after cloud deletion assigns a fresh ID and syncs without recovery`() {
         val history = freshCloudJournal("trash-restore-rekey")
         val stage = checkNotNull(history.migrationStage)
-        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         val initial = NoteEditor("original-id", "First draft", 1_000L, "Europe/Zagreb", draft = false)
         assertTrue(history.saveNote(initial, done = true, atMillis = 2_000L))
@@ -262,7 +257,7 @@ class CloudSyncTest {
     fun `onMigrationOutboxChanged fires on save, trash, restore, and Drive restore without an Activity`() {
         var notifications = 0
         val history = journalAt(folder.newFolder("outbox-callback")) { notifications++ }
-        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         // No callback before cloud sync staging starts.
         assertTrue(history.saveNote(NoteEditor("pre-sync", "Local only", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
@@ -327,7 +322,7 @@ class CloudSyncTest {
 
         val history = freshCloudJournal("http-4xx-handling")
         val stage = checkNotNull(history.migrationStage)
-        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey, allowRehearsalLoopback = false))
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
         assertTrue(history.saveNote(NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
         stage.acknowledge(checkNotNull(stage.nextBatch()))
@@ -371,7 +366,7 @@ class CloudSyncTest {
     }
 
     private class FakeCloudSyncClient(
-        connection: FixtureConnection,
+        connection: CloudSyncConnection,
         private val onReconcileActivation: (MigrationStageCheckpoint, () -> Unit) -> String = { _, _ ->
             "22222222-2222-4222-8222-222222222222"
         },
@@ -383,7 +378,7 @@ class CloudSyncTest {
             MigrationRollbackReceipt(0L, "33333333-3333-4333-8333-333333333333")
         },
         private val onReconcile: (MigrationStageBatch) -> MigrationBatchReceipt? = { null },
-    ) : MigrationStageClient(connection, "11111111-1111-4111-8111-111111111111", releaseRehearsal = true) {
+    ) : MigrationStageClient(connection, "11111111-1111-4111-8111-111111111111") {
         override fun reconcileActivation(checkpoint: MigrationStageCheckpoint, onCheckpointChanged: () -> Unit): String =
             onReconcileActivation(checkpoint, onCheckpointChanged)
 

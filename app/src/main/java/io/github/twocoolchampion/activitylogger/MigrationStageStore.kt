@@ -32,12 +32,11 @@ internal data class MigrationRollbackReceipt(val through: Long, val cursor: Stri
 
 /** Journal mutations and resumable outbox inserts share one transaction. */
 internal class MigrationStageStore(
-    private val releaseRehearsal: Boolean = false,
     private val writableDatabase: () -> SQLiteDatabase,
 ) {
     private data class Session(
         val id: String,
-        val connection: FixtureConnection,
+        val connection: CloudSyncConnection,
         val batches: Long,
         val sequence: Long,
         val offset: Int,
@@ -75,7 +74,7 @@ internal class MigrationStageStore(
         )""")
     }
 
-    fun start(db: SQLiteDatabase, connection: FixtureConnection, notes: List<MigrationNote>,
+    fun start(db: SQLiteDatabase, connection: CloudSyncConnection, notes: List<MigrationNote>,
         sessionId: String = UUID.randomUUID().toString(),
     ) {
         check(db.inTransaction())
@@ -245,7 +244,7 @@ internal class MigrationStageStore(
 
     fun client(): MigrationStageClient {
         val state = checkNotNull(session(writableDatabase())) { "Start a private upload first." }
-        return MigrationStageClient(state.connection, state.id, releaseRehearsal)
+        return MigrationStageClient(state.connection, state.id)
     }
 
     fun clearVerification() {
@@ -456,7 +455,7 @@ internal class MigrationStageStore(
     private fun session(db: SQLiteDatabase): Session? = db.rawQuery(
         "SELECT id, origin, credential, batches, sequence, offset, manifest FROM migration_stage_session WHERE slot = 1", null,
     ).use {
-        if (!it.moveToFirst()) null else Session(it.getString(0), checkNotNull(FixtureConnection.parse(it.getString(1), it.getString(2))),
+        if (!it.moveToFirst()) null else Session(it.getString(0), checkNotNull(CloudSyncConnection.parse(it.getString(1), it.getString(2))),
             it.getLong(3), it.getLong(4), it.getInt(5), it.getString(6))
     }
 
