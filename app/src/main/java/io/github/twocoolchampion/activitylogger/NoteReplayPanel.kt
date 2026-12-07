@@ -77,6 +77,13 @@ internal fun NoteReplayPanel(changes: List<NoteChange>, zone: ZoneId) {
             style = MaterialTheme.typography.titleSmall,
         )
         if (change != null) {
+            change.authorBadge()?.let { badge ->
+                Text(
+                    badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
             val instant = Instant.ofEpochMilli(change.atMillis)
             Text("${date.format(instant)} · ${time.format(instant)}", style = MaterialTheme.typography.bodySmall)
         }

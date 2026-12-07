@@ -503,6 +503,7 @@ class CloudSyncTest {
         assertEquals(1, history.noteChanges("agent-note-1").size)
         assertEquals("insert", history.noteChanges("agent-note-1").single().kind)
         assertEquals("Created from MacBook Air", history.noteChanges("agent-note-1").single().inserted)
+        assertEquals("Created by MacBook Air", history.noteChanges("agent-note-1").single().authorBadge())
 
         val note2 = checkNotNull(history.getNote("agent-note-2"))
         assertNull(note2.createdByLabel)
@@ -600,6 +601,286 @@ class CloudSyncTest {
         assertEquals("Restored into v4", restored.text)
         assertNull(restored.createdByLabel)
         assertNull(restored.createdByClient)
+        restoredHistory.close()
+    }
+
+    @Test
+    fun `agent edit pulled onto Android preserves original origin, detailed typing, and adds one labeled replay action`() {
+        var outboxNotifications = 0
+        val history = journalAt(folder.newFolder("issue-5-labeled-replay")) { outboxNotifications++ }
+        val stage = checkNotNull(history.migrationStage)
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
+
+        // 1. Start and type a note on Android with multiple detailed typing steps.
+        val editor1 = NoteEditor("phone-note-5", "Walked", 1_000L, "Europe/Zagreb", draft = true)
+        assertTrue(history.saveNote(editor1, done = false, atMillis = 1_200L))
+        val editor2 = editor1.copy(text = "Walked to the park", editOffset = 6, editRemovedCount = 0)
+        assertTrue(history.saveNote(editor2, done = false, atMillis = 1_600L))
+        val editor3 = editor2.copy(text = "Walked to the park today.", editOffset = 18, editRemovedCount = 0)
+        assertTrue(history.saveNote(editor3, done = true, atMillis = 6_000L))
+
+        val beforeChanges = history.noteChanges("phone-note-5")
+        assertEquals(3, beforeChanges.size)
+        assertTrue(beforeChanges.all { it.authorLabel == null && it.authorClient == null && it.authorConnection == null })
+
+        // Activate cloud sync.
+        history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
+        stage.acknowledge(checkNotNull(stage.nextBatch()))
+        val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
+        assertTrue(stage.recordVerification(checkpoint))
+        stage.confirmActivation(checkpoint)
+        val startCursor = "22222222-2222-4222-8222-222222222222"
+        val editCursor = "33333333-3333-4333-8333-333333333333"
+        stage.recordActivation(checkpoint, startCursor)
+        outboxNotifications = 0
+
+        // 2. Pull an agent edit for the existing phone note at revision 2.
+        val editProvenance = SyncedNoteProvenance(
+            connectionId = "conn-macbook",
+            clientName = "OpenCode",
+            label = "MacBook Air",
+            createdAtMillis = 1_000L,
+            sourceCreatedAtMillis = null,
+            acceptedAtMillis = 20_500L,
+            captureZone = "Europe/Zagreb",
+            editedAtMillis = 20_000L,
+            sourceEditedAtMillis = 20_000L,
+        )
+        val pullClient = FakeCloudSyncClient(
+            connection = connection,
+            onChanges = { after ->
+                if (after == startCursor) {
+                    SyncedChangesPage(
+                        changes = listOf(
+                            SyncedChange(
+                                noteId = "phone-note-5",
+                                revision = 2L,
+                                text = "Walked to the park today. Added summary from MacBook Air.",
+                                deleted = false,
+                                hasMigrationPayload = false,
+                                provenance = editProvenance,
+                            ),
+                        ),
+                        cursor = editCursor,
+                        more = false,
+                    )
+                } else SyncedChangesPage(emptyList(), after, false)
+            },
+        )
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history, pullUpdates = true) { pullClient })
+        assertEquals(0, outboxNotifications)
+        assertFalse(checkNotNull(stage.status()).pending)
+
+        // 3. Original origin & detailed Android typing remain intact; agent edit is one labeled action.
+        val updated = checkNotNull(history.getNote("phone-note-5"))
+        assertEquals("Walked to the park today. Added summary from MacBook Air.", updated.text)
+        assertEquals(1_000L, updated.startedAtMillis)
+        assertEquals("Europe/Zagreb", updated.zoneId)
+        assertEquals(20_000L, updated.updatedAtMillis)
+        assertEquals(2L, updated.syncedRevision)
+        assertNull(updated.createdByLabel)
+        assertNull(updated.createdByClient)
+        assertNull(updated.createdByConnection)
+
+        val changes = history.noteChanges("phone-note-5")
+        assertEquals(4, changes.size)
+        assertEquals(beforeChanges, changes.take(3))
+        val agentAction = changes.last()
+        assertEquals(4, agentAction.sequence)
+        assertEquals(4, agentAction.groupId)
+        assertEquals(20_000L, agentAction.atMillis)
+        assertEquals("insert", agentAction.kind)
+        assertEquals(" Added summary from MacBook Air.", agentAction.inserted)
+        assertEquals("MacBook Air", agentAction.authorLabel)
+        assertEquals("OpenCode", agentAction.authorClient)
+        assertEquals("conn-macbook", agentAction.authorConnection)
+        assertEquals("Edited by MacBook Air", agentAction.authorBadge())
+        assertEquals("Edited by OpenCode", noteChangeAuthorBadge(null, "OpenCode"))
+        assertNull(noteChangeAuthorBadge(null, null))
+
+        // Replay and BackupHistoryVerifier both succeed cleanly across local typing + labeled agent edit.
+        val replay = NoteReplay(changes)
+        assertEquals(updated.text, replay.seek(replay.durationMillis).text)
+        assertEquals(agentAction, replay.seek(replay.durationMillis).change)
+        verifyBackupHistory(
+            BackupLog(
+                id = updated.id,
+                startedAtMillis = updated.startedAtMillis,
+                zoneId = updated.zoneId,
+                text = updated.text,
+                updatedAtMillis = updated.updatedAtMillis,
+                changes = changes,
+            ),
+        )
+
+        // 4. Subsequent Android edit carries baseRevision = 2, does not merge into agent group, and advances syncedRevision to 3.
+        assertTrue(history.saveNote(
+            NoteEditor.from(updated).copy(text = updated.text + " Done."),
+            done = true,
+            atMillis = 20_500L,
+        ))
+        val afterPhoneEditChanges = history.noteChanges("phone-note-5")
+        assertEquals(5, afterPhoneEditChanges.size)
+        assertEquals(5, afterPhoneEditChanges.last().groupId)
+        assertNull(afterPhoneEditChanges.last().authorLabel)
+
+        val sentBodies = mutableListOf<JSONObject>()
+        val pushClient = FakeCloudSyncClient(
+            connection = connection,
+            onSend = { batch, live ->
+                assertTrue(live)
+                sentBodies.add(JSONObject(batch.body))
+                MigrationBatchReceipt(null, null)
+            },
+            onChanges = { after -> SyncedChangesPage(emptyList(), after, false) },
+        )
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history, pullUpdates = true) { pushClient })
+        assertEquals(1, sentBodies.size)
+        assertEquals(2L, sentBodies.single().getLong("baseRevision"))
+        assertEquals(3L, checkNotNull(history.getNote("phone-note-5")).syncedRevision)
+        history.close()
+    }
+
+    @Test
+    fun `concurrent offline Android edit and agent edit preserves both versions recoverably`() {
+        val history = freshCloudJournal("offline-conflict-recovery")
+        val stage = checkNotNull(history.migrationStage)
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
+
+        val initial = NoteEditor("conflict-note", "Shared baseline", 1_000L, "UTC", draft = false)
+        assertTrue(history.saveNote(initial, done = true, atMillis = 1_500L))
+        history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
+        stage.acknowledge(checkNotNull(stage.nextBatch()))
+        val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
+        assertTrue(stage.recordVerification(checkpoint))
+        stage.confirmActivation(checkpoint)
+        val startCursor = "22222222-2222-4222-8222-222222222222"
+        val rev2Cursor = "33333333-3333-4333-8333-333333333333"
+        stage.recordActivation(checkpoint, startCursor)
+
+        // Android edits offline while an agent concurrently moves the note to rev 2.
+        assertTrue(history.saveNote(
+            initial.copy(text = "Android offline edit"),
+            done = true,
+            atMillis = 5_000L,
+        ))
+
+        val agentEdit = SyncedChange(
+            noteId = "conflict-note",
+            revision = 2L,
+            text = "Agent concurrent edit",
+            deleted = false,
+            hasMigrationPayload = false,
+            provenance = SyncedNoteProvenance(
+                connectionId = "conn-agent",
+                clientName = "OpenCode",
+                label = "MacBook Air",
+                createdAtMillis = 1_000L,
+                sourceCreatedAtMillis = null,
+                acceptedAtMillis = 6_000L,
+                captureZone = "UTC",
+                editedAtMillis = 6_000L,
+                sourceEditedAtMillis = 6_000L,
+            ),
+        )
+
+        // Case 1: Normal syncNow (push rejects with conflictRevision = 2, then pull applies rev 2).
+        val conflictClient = FakeCloudSyncClient(
+            connection = connection,
+            onSend = { _, live ->
+                assertTrue(live)
+                MigrationBatchReceipt(deletedRevision = null, conflictRevision = 2L)
+            },
+            onChanges = { after ->
+                if (after == startCursor) SyncedChangesPage(listOf(agentEdit), rev2Cursor, false)
+                else SyncedChangesPage(emptyList(), after, false)
+            },
+        )
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history, pullUpdates = true) { conflictClient })
+        assertEquals("Agent concurrent edit", checkNotNull(history.getNote("conflict-note")).text)
+        assertEquals(2L, checkNotNull(history.getNote("conflict-note")).syncedRevision)
+        assertTrue(checkNotNull(stage.status()).hasRecoveredEdits)
+        assertEquals(listOf("Android offline edit"), stage.recoveredEdits())
+
+        // Case 2: Pull arrives while another local offline edit is still unsent in the outbox.
+        assertTrue(history.saveNote(
+            NoteEditor.from(checkNotNull(history.getNote("conflict-note"))).copy(text = "Second unsent phone edit"),
+            done = true,
+            atMillis = 10_000L,
+        ))
+        val rev3Cursor = "44444444-4444-4444-8444-444444444444"
+        val rev3Edit = agentEdit.copy(revision = 3L, text = "Agent rev 3 edit")
+        assertEquals(1, history.applyPulledChanges(rev2Cursor, SyncedChangesPage(listOf(rev3Edit), rev3Cursor, false)))
+        assertEquals("Agent rev 3 edit", checkNotNull(history.getNote("conflict-note")).text)
+        assertEquals(3L, checkNotNull(history.getNote("conflict-note")).syncedRevision)
+        assertTrue(checkNotNull(stage.status()).hasRecoveredEdits)
+        assertEquals(listOf("Second unsent phone edit", "Android offline edit"), stage.recoveredEdits())
+        history.close()
+    }
+
+    @Test
+    fun `upgrading an existing DB v4 journal to v5 preserves all notes and Drive restore stays compatible`() {
+        val root = folder.newFolder("upgrade-v4-to-v5")
+        val dbFile = File(root, "activity-logger.db")
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+            db.execSQL("""
+                CREATE TABLE voice_logs (
+                    id TEXT PRIMARY KEY NOT NULL, started_at INTEGER NOT NULL, zone_id TEXT NOT NULL,
+                    state TEXT NOT NULL, duration INTEGER, trashed_at INTEGER)
+            """.trimIndent())
+            db.execSQL("""
+                CREATE TABLE text_logs (
+                    id TEXT PRIMARY KEY NOT NULL, started_at INTEGER NOT NULL, zone_id TEXT NOT NULL,
+                    trashed_at INTEGER, text TEXT NOT NULL, updated_at INTEGER NOT NULL, draft INTEGER NOT NULL,
+                    format_json TEXT NOT NULL DEFAULT '', legacy_updated_at INTEGER NOT NULL DEFAULT 0,
+                    created_by_label TEXT, created_by_client TEXT, created_by_connection TEXT,
+                    accepted_at_ms INTEGER, synced_revision INTEGER)
+            """.trimIndent())
+            db.execSQL("""
+                CREATE TABLE note_changes (
+                    note_id TEXT NOT NULL REFERENCES text_logs(id) ON DELETE CASCADE,
+                    sequence INTEGER NOT NULL, group_id INTEGER NOT NULL, at_ms INTEGER NOT NULL,
+                    kind TEXT NOT NULL, offset INTEGER NOT NULL, removed TEXT NOT NULL,
+                    inserted TEXT NOT NULL, gap_ms INTEGER, PRIMARY KEY (note_id, sequence))
+            """.trimIndent())
+            db.execSQL(
+                "INSERT INTO text_logs VALUES ('v4-note', 1000, 'UTC', NULL, 'Saved on v4', 2000, 0, '', 0, 'MacBook Air', 'OpenCode', 'conn-1', 2100, 1)",
+            )
+            db.execSQL("INSERT INTO note_changes VALUES ('v4-note', 1, 1, 2000, 'insert', 0, '', 'Saved on v4', 3000)")
+            db.version = 4
+        }
+
+        val upgraded = journalAt(root)
+        val note = checkNotNull(upgraded.getNote("v4-note"))
+        assertEquals("Saved on v4", note.text)
+        assertEquals("MacBook Air", note.createdByLabel)
+        assertEquals(1L, note.syncedRevision)
+        val changes = upgraded.noteChanges("v4-note")
+        assertEquals(1, changes.size)
+        assertNull(changes.single().authorLabel)
+        assertNull(changes.single().authorClient)
+        assertNull(changes.single().authorConnection)
+        upgraded.close()
+
+        // Drive v2 backup restore into a fresh v5 database succeeds cleanly with null author provenance.
+        val restoredHistory = freshCloudJournal("v5-drive-restore")
+        restoredHistory.restoreFrom { stageDir ->
+            val change = NoteChange.baseline("Restored into v5", 5_000L)
+            val contentFile = File(stageDir, "restored-v5.txt").apply { writeText("Restored into v5") }
+            val historyFile = File(stageDir, "restored-v5.edits.jsonl").apply {
+                writeText(change.backupJson().toString() + "\n")
+            }
+            StagedJournal(listOf(StagedLog(
+                BackupLog("restored-v5", 4_000L, "UTC", text = "Restored into v5", updatedAtMillis = 5_000L,
+                    changes = listOf(change)),
+                note = StagedNote(contentFile, formattingFile = null, historyFile = historyFile),
+            )))
+        }
+        val restored = checkNotNull(restoredHistory.getNote("restored-v5"))
+        assertEquals("Restored into v5", restored.text)
+        val restoredChanges = restoredHistory.noteChanges("restored-v5")
+        assertEquals(1, restoredChanges.size)
+        assertNull(restoredChanges.single().authorLabel)
         restoredHistory.close()
     }
 

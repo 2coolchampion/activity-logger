@@ -273,9 +273,9 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   const permissionText = requested.mode === 'legacy'
     ? 'read your shared notes?'
     : requested.write && requested.read
-      ? 'create new text notes in your synced journal and request approval for synced-text queries? You can also give this connection 30 days of read access from a query approval page.'
+      ? 'create and edit text notes in your synced journal and request approval for synced-text queries? You can also give this connection 30 days of read access from a query approval page.'
       : requested.write
-        ? 'create new text notes in your synced journal? This connection will not be able to read existing notes.'
+        ? 'create and edit text notes in your synced journal? This connection will not be able to read existing notes.'
         : 'request approval for synced-text queries? You can also give this connection 30 days of access from a query approval page.';
   const approveLabel = requested.mode === 'legacy'
     ? 'Allow read access'
@@ -290,7 +290,7 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
 <main>
   <h1>Connect to Activity Logger</h1>
   <p>Allow <strong>${escapeHtml(details.clientName)}</strong> to ${permissionText}</p>
-  ${requested.write ? '<p><strong>Write permission requested:</strong> This connection will be able to create new text notes attributed to this connection.</p>' : ''}
+  ${requested.write ? '<p><strong>Write permission requested:</strong> This connection will be able to create and edit text notes attributed to this connection.</p>' : ''}
   <p>${clientDomain} Sign-in returns to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
   ${details.redirectIsLoopback ? '<p>Continue if you just started connecting from an app on your computer.</p>' : ''}
   <form method="post">

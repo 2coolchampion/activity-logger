@@ -188,11 +188,11 @@ internal class VoiceHistory(
                         // the restored note and future edits sync cleanly instead of colliding with the tombstone.
                         val changes = readNoteChanges(id) { it.toList() }
                         val restoredId = UUID.randomUUID().toString()
-                        val restored = existingNote.copy(id = restoredId, trashedAtMillis = null)
+                        val restored = existingNote.copy(id = restoredId, trashedAtMillis = null, syncedRevision = null)
                         val removed = db.delete("text_logs", selection, bindings)
                         if (removed > 0) {
                             insertAcceptedText(db, MigrationNote(restored, changes), trashedAt = null)
-                            stage.record(db, restoredId, MigrationNote(restored, changes))
+                            stage.record(db, restoredId, MigrationNote(restored, changes), baseRevision = null)
                             outboxChanged = true
                             updated.add(restoredId)
                         }
@@ -200,7 +200,7 @@ internal class VoiceHistory(
                     } else {
                         val note = db.update("text_logs", values, selection, bindings)
                         if (note > 0 && savedNote) {
-                            stage?.record(db, id, migrationNote(id))
+                            stage?.record(db, id, migrationNote(id), baseRevision = existingNote?.syncedRevision)
                             outboxChanged = true
                         }
                         if (voice + note > 0) updated.add(id)
@@ -351,7 +351,10 @@ internal class VoiceHistory(
     }
 
     private fun queryNote(clause: String, args: Array<String>? = null): TextLog? =
-        database.readableDatabase.rawQuery("SELECT $NOTE_COLUMNS FROM text_logs $clause", args).use { rows ->
+        queryNote(database.readableDatabase, clause, args)
+
+    private fun queryNote(db: SQLiteDatabase, clause: String, args: Array<String>? = null): TextLog? =
+        db.rawQuery("SELECT $NOTE_COLUMNS FROM text_logs $clause", args).use { rows ->
             if (rows.moveToFirst()) rows.toNote() else null
         }
 
@@ -376,7 +379,8 @@ internal class VoiceHistory(
     /** The change sequence is valid for the duration of [read]. */
     private fun <T> readNoteChanges(id: String, read: (Sequence<NoteChange>) -> T): T =
         database.readableDatabase.rawQuery(
-            """SELECT sequence, group_id, at_ms, kind, offset, removed, inserted, gap_ms
+            """SELECT sequence, group_id, at_ms, kind, offset, removed, inserted, gap_ms,
+                      author_label, author_client, author_connection
                FROM note_changes WHERE note_id = ? ORDER BY sequence""",
             arrayOf(id),
         ).use { rows ->
@@ -385,6 +389,9 @@ internal class VoiceHistory(
                     rows.getInt(0), rows.getInt(1), rows.getLong(2), rows.getString(3),
                     rows.getInt(4), rows.getString(5), rows.getString(6),
                     if (rows.isNull(7)) null else rows.getLong(7),
+                    if (rows.isNull(8)) null else rows.getString(8),
+                    if (rows.isNull(9)) null else rows.getString(9),
+                    if (rows.isNull(10)) null else rows.getString(10),
                 )
             })
         }
@@ -452,12 +459,14 @@ internal class VoiceHistory(
 
     private fun appendChange(db: SQLiteDatabase, id: String, time: Long, gap: Long, delta: TextDelta) {
         val change = db.rawQuery(
-            "SELECT sequence, group_id, kind, at_ms FROM note_changes WHERE note_id = ? ORDER BY sequence DESC LIMIT 1",
+            """SELECT sequence, group_id, kind, at_ms, author_connection, author_client, author_label
+               FROM note_changes WHERE note_id = ? ORDER BY sequence DESC LIMIT 1""",
             arrayOf(id),
         ).use { last ->
             val exists = last.moveToFirst()
             val sequence = if (exists) last.getInt(0) + 1 else 1
-            val continuesGroup = exists && delta.kind == last.getString(2) &&
+            val lastIsLocal = exists && last.isNull(4) && last.isNull(5) && last.isNull(6)
+            val continuesGroup = lastIsLocal && delta.kind == last.getString(2) &&
                 time >= last.getLong(3) && time - last.getLong(3) < gap
             NoteChange(
                 sequence, if (continuesGroup) last.getInt(1) else sequence, time,
@@ -481,6 +490,9 @@ internal class VoiceHistory(
             put("removed", change.removed)
             put("inserted", change.inserted)
             put("gap_ms", change.gapMillis)
+            put("author_label", change.authorLabel)
+            put("author_client", change.authorClient)
+            put("author_connection", change.authorConnection)
         })
     }
 
@@ -510,7 +522,7 @@ internal class VoiceHistory(
         val stage = checkNotNull(migrationStage)
         open()
         val db = database.writableDatabase
-        var inserted = 0
+        var applied = 0
         val gap = burstGapMillis()
         db.stageTransaction {
             for (change in page.changes) {
@@ -518,56 +530,111 @@ internal class VoiceHistory(
                 val provenance = change.provenance
                 if (change.deleted || text == null || provenance == null || change.hasMigrationPayload) continue
                 if (!SAFE_ID.matches(change.noteId) || text.toByteArray().size > MAX_NOTE_UTF8_BYTES) continue
-                if (noteExists(db, change.noteId) || stage.hasRecordedDeletion(db, change.noteId)) continue
-                val createdAtMillis = (provenance.createdAtMillis
-                    ?: provenance.sourceCreatedAtMillis
-                    ?: provenance.acceptedAtMillis
-                    ?: System.currentTimeMillis()).coerceAtLeast(0L)
-                val zoneId = provenance.captureZone?.takeIf { runCatching { ZoneId.of(it) }.isSuccess } ?: "UTC"
-                db.insertOrThrow("text_logs", null, ContentValues().apply {
-                    put("id", change.noteId)
-                    put("started_at", createdAtMillis)
-                    put("zone_id", zoneId)
-                    putNull("trashed_at")
-                    put("text", text)
-                    put("updated_at", createdAtMillis)
-                    put("draft", false)
-                    put("format_json", "")
-                    put("legacy_updated_at", false)
-                    put("created_by_label", provenance.label)
-                    put("created_by_client", provenance.clientName)
-                    put("created_by_connection", provenance.connectionId)
-                    put("accepted_at_ms", provenance.acceptedAtMillis)
-                    put("synced_revision", change.revision)
-                })
-                insertChange(
-                    db,
-                    change.noteId,
-                    NoteChange(
-                        sequence = 1,
-                        groupId = 1,
-                        atMillis = createdAtMillis,
-                        kind = if (text.isNotEmpty()) "insert" else "baseline",
-                        offset = 0,
-                        removed = "",
-                        inserted = text,
-                        gapMillis = if (text.isNotEmpty()) gap else null,
-                    ),
-                )
-                inserted++
+                val existing = queryNote(db, "WHERE id = ?", arrayOf(change.noteId))
+                if (existing == null) {
+                    if (stage.hasRecordedDeletion(db, change.noteId)) continue
+                    val createdAtMillis = (provenance.createdAtMillis
+                        ?: provenance.sourceCreatedAtMillis
+                        ?: provenance.acceptedAtMillis
+                        ?: System.currentTimeMillis()).coerceAtLeast(0L)
+                    val zoneId = provenance.captureZone?.takeIf { runCatching { ZoneId.of(it) }.isSuccess } ?: "UTC"
+                    db.insertOrThrow("text_logs", null, ContentValues().apply {
+                        put("id", change.noteId)
+                        put("started_at", createdAtMillis)
+                        put("zone_id", zoneId)
+                        putNull("trashed_at")
+                        put("text", text)
+                        put("updated_at", createdAtMillis)
+                        put("draft", false)
+                        put("format_json", "")
+                        put("legacy_updated_at", false)
+                        put("created_by_label", provenance.label)
+                        put("created_by_client", provenance.clientName)
+                        put("created_by_connection", provenance.connectionId)
+                        put("accepted_at_ms", provenance.acceptedAtMillis)
+                        put("synced_revision", change.revision)
+                    })
+                    insertChange(
+                        db,
+                        change.noteId,
+                        NoteChange(
+                            sequence = 1,
+                            groupId = 1,
+                            atMillis = createdAtMillis,
+                            kind = if (text.isNotEmpty()) "insert" else "baseline",
+                            offset = 0,
+                            removed = "",
+                            inserted = text,
+                            gapMillis = if (text.isNotEmpty()) gap else null,
+                            authorLabel = provenance.label,
+                            authorClient = provenance.clientName,
+                            authorConnection = provenance.connectionId,
+                        ),
+                    )
+                    applied++
+                } else {
+                    if (existing.trashedAtMillis != null) continue
+                    if (existing.syncedRevision != null && change.revision <= existing.syncedRevision) continue
+                    if (stage.hasPendingEvent(db, change.noteId) && existing.text != text) {
+                        stage.recordPulledConflict(db, change.noteId, change.revision, existing.text)
+                    }
+                    val editedAtMillis = (provenance.editedAtMillis
+                        ?: provenance.sourceEditedAtMillis
+                        ?: provenance.acceptedAtMillis
+                        ?: System.currentTimeMillis()).coerceAtLeast(0L)
+                    if (existing.text != text) {
+                        db.update(
+                            "text_logs",
+                            ContentValues().apply {
+                                put("text", text)
+                                put("updated_at", editedAtMillis)
+                                put("legacy_updated_at", false)
+                                put("format_json", "")
+                                put("synced_revision", change.revision)
+                            },
+                            "id = ?",
+                            arrayOf(change.noteId),
+                        )
+                        val nextSequence = db.rawQuery(
+                            "SELECT coalesce(max(sequence), 0) FROM note_changes WHERE note_id = ?",
+                            arrayOf(change.noteId),
+                        ).use { rows -> if (rows.moveToFirst()) rows.getInt(0) + 1 else 1 }
+                        val delta = TextDelta.between(existing.text, text, null, null)
+                        insertChange(
+                            db,
+                            change.noteId,
+                            NoteChange(
+                                sequence = nextSequence,
+                                groupId = nextSequence,
+                                atMillis = editedAtMillis,
+                                kind = delta.kind,
+                                offset = delta.offset,
+                                removed = delta.removed,
+                                inserted = delta.inserted,
+                                gapMillis = gap,
+                                authorLabel = provenance.label,
+                                authorClient = provenance.clientName,
+                                authorConnection = provenance.connectionId,
+                            ),
+                        )
+                        applied++
+                    } else {
+                        db.update(
+                            "text_logs",
+                            ContentValues().apply { put("synced_revision", change.revision) },
+                            "id = ?",
+                            arrayOf(change.noteId),
+                        )
+                    }
+                }
             }
             if (page.cursor != null && page.cursor != expectedCursor) {
                 stage.advanceCursor(db, expectedCursor, page.cursor)
             }
         }
-        if (inserted > 0) refresh()
-        return inserted
+        if (applied > 0) refresh()
+        return applied
     }
-
-    private fun noteExists(db: SQLiteDatabase, id: String): Boolean = db.rawQuery(
-        "SELECT 1 FROM text_logs WHERE id = ? LIMIT 1",
-        arrayOf(id),
-    ).use { it.moveToFirst() }
 
     @Synchronized
     fun backupEntries(): List<BackupLog> =
@@ -927,7 +994,7 @@ internal class VoiceHistory(
         }
     }
 
-    private class VoiceDatabase(context: Context) : SQLiteOpenHelper(context, "activity-logger.db", null, 4) {
+    private class VoiceDatabase(context: Context) : SQLiteOpenHelper(context, "activity-logger.db", null, 5) {
         override fun onConfigure(db: SQLiteDatabase) {
             db.setForeignKeyConstraintsEnabled(true)
         }
@@ -948,15 +1015,23 @@ internal class VoiceHistory(
             createTextTable(db)
             upgradeNoteHistory(db)
             upgradeNoteProvenance(db)
+            upgradeNoteChangeProvenance(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            check(oldVersion in 1..3 && newVersion == 4) {
+            check(oldVersion in 1..4 && newVersion == 5) {
                 "No safe migration from $oldVersion to $newVersion. The existing journal was kept."
             }
             if (oldVersion == 1) createTextTable(db)
             if (oldVersion < 3) upgradeNoteHistory(db)
             if (oldVersion < 4) upgradeNoteProvenance(db)
+            if (oldVersion < 5) upgradeNoteChangeProvenance(db)
+        }
+
+        private fun upgradeNoteChangeProvenance(db: SQLiteDatabase) {
+            db.execSQL("ALTER TABLE note_changes ADD COLUMN author_label TEXT")
+            db.execSQL("ALTER TABLE note_changes ADD COLUMN author_client TEXT")
+            db.execSQL("ALTER TABLE note_changes ADD COLUMN author_connection TEXT")
         }
 
         private fun upgradeNoteProvenance(db: SQLiteDatabase) {

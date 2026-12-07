@@ -38,6 +38,27 @@ export type CreateSyncedNoteOutcome =
   | { status: 'created'; note: CreatedSyncedNote }
   | { status: 'inactive' }
   | { status: 'conflict' };
+
+export type EditedSyncedNote = {
+  note_id: string;
+  base_revision: number;
+  result_revision: number;
+  cursor: string;
+  edited_at_ms: number;
+  accepted_at_ms: number;
+  source_created_at_ms: number | null;
+  created_by_connection: string;
+  created_by_client: string;
+  created_by_label: string | null;
+};
+
+export type EditSyncedNoteOutcome =
+  | { status: 'edited'; note: EditedSyncedNote }
+  | { status: 'conflict'; note_id: string; current_revision: number }
+  | { status: 'retired'; note_id: string; deleted_revision: number }
+  | { status: 'not_found' }
+  | { status: 'inactive' }
+  | { status: 'operation_conflict' };
 export type Scope = {
   field: 'created_at' | 'edited_at';
   zone: string;
@@ -69,6 +90,8 @@ type Item = {
   created_at_ms: number | null;
   edited_at_ms: number | null;
   capture_zone: string | null;
+  note_id: string;
+  result_revision: number;
 };
 
 type Grant = {
@@ -208,7 +231,7 @@ export async function pageExecution(
         AND (?6 IS NULL OR EXISTS (SELECT 1 FROM synced_query_items WHERE request_id = q.id AND cursor = ?6))`)
       .bind(...args, cursor ?? null),
     db.prepare(`SELECT i.ref, i.cursor, i.date_at_ms, o.created_at_ms, o.edited_at_ms, o.capture_zone,
-        substr(o.result_text, 1, 100) AS preview
+        o.note_id, o.result_revision, substr(o.result_text, 1, 100) AS preview
       FROM synced_query_requests q
       JOIN synced_query_items i ON i.request_id = q.id
       JOIN operations o ON o.sequence = i.sequence AND o.journal = q.journal
@@ -228,7 +251,7 @@ export async function readExecution(
   { db, journal }: SyncedJournal, owner: string, connection: Connection, id: string, now: number, refs: string[],
 ) {
   const { results } = await db.prepare(`SELECT i.ref, i.cursor, i.date_at_ms,
-      o.created_at_ms, o.edited_at_ms, o.capture_zone, o.result_text AS text
+      o.created_at_ms, o.edited_at_ms, o.capture_zone, o.note_id, o.result_revision, o.result_text AS text
     FROM synced_query_requests q
     JOIN synced_query_items i ON i.request_id = q.id
     JOIN operations o ON o.sequence = i.sequence AND o.journal = q.journal
@@ -316,6 +339,149 @@ export async function createSyncedNote(
       capture_zone: row.capture_zone,
       created_by_connection: row.created_by_connection,
       created_by_client: row.created_by_client,
+      created_by_label: row.created_by_label,
+    },
+  };
+}
+
+type StoredEditRow = {
+  note_id: string;
+  client: string;
+  operation_kind: string;
+  base_revision: number | null;
+  incoming_text: string;
+  accepted: number;
+  result_revision: number | null;
+  result_text: string | null;
+  cursor: string | null;
+  deleted_revision: number | null;
+  edited_at_ms: number | null;
+  created_by_connection: string | null;
+  created_by_client: string | null;
+  created_by_label: string | null;
+  accepted_at_ms: number | null;
+  source_created_at_ms: number | null;
+};
+
+export async function editSyncedNote(
+  { db, journal }: SyncedJournal,
+  connection: Connection,
+  input: {
+    noteId: string;
+    baseRevision: number;
+    text: string;
+    operationId: string;
+    sourceEditedAtMs: number | null;
+  },
+): Promise<EditSyncedNoteOutcome> {
+  const acceptedAtMs = Date.now();
+  const editedAtMs = input.sourceEditedAtMs ?? acceptedAtMs;
+  const cursor = crypto.randomUUID();
+  const client = `agent:${connection.id}`;
+  const clientName = connection.clientName ?? connection.label;
+  const ownerLabel = connection.ownerLabel ?? null;
+
+  const [, activeCheck, selected] = await db.batch<{ journal_active: number } | StoredEditRow>([
+    db.prepare(`WITH latest AS (
+        SELECT result_revision, result_text, created_at_ms, capture_zone
+        FROM operations
+        WHERE journal = ?1 AND note_id = ?2 AND accepted = 1
+        ORDER BY result_revision DESC LIMIT 1
+      ),
+      baseline AS (
+        SELECT
+          (SELECT result_revision FROM latest) AS revision,
+          (SELECT result_text FROM latest) AS text,
+          (SELECT created_at_ms FROM latest) AS created_at_ms,
+          (SELECT capture_zone FROM latest) AS capture_zone,
+          (SELECT revision FROM retired_notes WHERE journal = ?1 AND note_id = ?2) AS retired_revision,
+          EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1) AS journal_active
+      ),
+      decision AS (
+        SELECT *,
+          journal_active = 1 AND retired_revision IS NULL AND revision IS NOT NULL AND revision = ?5 AS accepts
+        FROM baseline
+      )
+      INSERT INTO operations (
+        journal, note_id, operation_id, client, base_revision, incoming_text,
+        accepted, result_revision, result_text, cursor, operation_kind, deleted_revision,
+        created_at_ms, edited_at_ms, capture_zone,
+        created_by_connection, created_by_client, created_by_label,
+        accepted_at_ms, source_created_at_ms
+      )
+      SELECT
+        ?1, ?2, ?3, ?4, ?5, ?6,
+        accepts,
+        CASE WHEN accepts THEN revision + 1 ELSE revision END,
+        CASE WHEN accepts THEN ?6 ELSE text END,
+        CASE WHEN accepts THEN ?7 ELSE NULL END,
+        'edit',
+        retired_revision,
+        created_at_ms,
+        CASE WHEN accepts THEN ?8 ELSE NULL END,
+        capture_zone,
+        ?9, ?10, ?11,
+        ?12, ?13
+      FROM decision
+      WHERE journal_active = 1 AND (revision IS NOT NULL OR retired_revision IS NOT NULL)
+      ON CONFLICT (journal, operation_id) DO NOTHING`)
+      .bind(
+        journal, input.noteId, input.operationId, client, input.baseRevision, input.text,
+        cursor, editedAtMs,
+        connection.id, clientName, ownerLabel,
+        acceptedAtMs, input.sourceEditedAtMs,
+      ),
+    db.prepare(`SELECT EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1) AS journal_active`)
+      .bind(journal),
+    db.prepare(`SELECT note_id, client, operation_kind, base_revision, incoming_text, accepted,
+        result_revision, result_text, cursor, deleted_revision, edited_at_ms,
+        created_by_connection, created_by_client, created_by_label, accepted_at_ms, source_created_at_ms
+      FROM operations
+      WHERE journal = ?1 AND operation_id = ?2`)
+      .bind(journal, input.operationId),
+  ]);
+
+  const active = activeCheck.results[0] as { journal_active: number } | undefined;
+  if (!active || active.journal_active !== 1) return { status: 'inactive' };
+
+  const row = selected.results[0] as StoredEditRow | undefined;
+  if (!row) return { status: 'not_found' };
+
+  if (
+    row.client !== client ||
+    row.operation_kind !== 'edit' ||
+    row.note_id !== input.noteId ||
+    row.base_revision !== input.baseRevision ||
+    row.incoming_text !== input.text ||
+    row.source_created_at_ms !== input.sourceEditedAtMs
+  ) {
+    return { status: 'operation_conflict' };
+  }
+
+  if (row.deleted_revision !== null) {
+    return { status: 'retired', note_id: row.note_id, deleted_revision: row.deleted_revision };
+  }
+
+  if (row.accepted !== 1) {
+    return {
+      status: 'conflict',
+      note_id: row.note_id,
+      current_revision: row.result_revision!,
+    };
+  }
+
+  return {
+    status: 'edited',
+    note: {
+      note_id: row.note_id,
+      base_revision: row.base_revision!,
+      result_revision: row.result_revision!,
+      cursor: row.cursor!,
+      edited_at_ms: row.edited_at_ms!,
+      accepted_at_ms: row.accepted_at_ms!,
+      source_created_at_ms: row.source_created_at_ms,
+      created_by_connection: row.created_by_connection!,
+      created_by_client: row.created_by_client!,
       created_by_label: row.created_by_label,
     },
   };

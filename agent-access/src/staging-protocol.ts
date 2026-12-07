@@ -17,6 +17,8 @@ const batchFields = z.strictObject({
   final: z.boolean(),
 });
 const batchSchema = batchFields.refine(completeDeletion);
+const liveBatchSchema = batchFields.extend({ baseRevision: z.int().positive().nullable().optional() })
+  .refine(completeDeletion);
 const replacementBatchSchema = batchFields.extend({ baseRevision: z.int().positive().nullable() })
   .refine((value) => completeDeletion(value) && (value.part !== null || value.baseRevision !== null));
 export const checkpointSchema = z.strictObject({
@@ -118,8 +120,9 @@ export function summarize(payload: string | null, id: string, sequence: number, 
     edited: note.legacy_saved_time ? null : note.updated_at_ms, zone: note.zone_id_at_capture };
 }
 
-export function parseBatch(body: string, replacement = false): Batch | null {
-  const parsed = (replacement ? replacementBatchSchema : batchSchema).safeParse(parseJson(body));
+export function parseBatch(body: string, mode: boolean | 'live' = false): Batch | null {
+  const schema = mode === 'live' ? liveBatchSchema : mode ? replacementBatchSchema : batchSchema;
+  const parsed = schema.safeParse(parseJson(body));
   if (!parsed.success) return null;
   // The strict batch schemas have only scalar members. Count their raw names
   // so JSON.parse's last-value rule cannot disagree with SQLite's first-value rule.

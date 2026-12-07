@@ -1,8 +1,9 @@
 import { Temporal } from '@js-temporal/polyfill';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { migrationNoteId } from './fixture-journal';
 import {
-  approvalPath, createSyncedNote, makeRequest, pageExecution, readExecution, startExecution,
+  approvalPath, createSyncedNote, editSyncedNote, makeRequest, pageExecution, readExecution, startExecution,
   type Connection, type Scope, type SyncedJournal,
 } from './synced-query-store';
 
@@ -63,6 +64,7 @@ export function createSyncedQueryServer(
       const page = items.slice(0, limit);
       const notes = page.map((item) => ({
         ref: item.ref,
+        ...(canWrite ? { note_id: item.note_id, revision: item.result_revision } : {}),
         date: Temporal.Instant.fromEpochMilliseconds(item.date_at_ms)
           .toZonedDateTimeISO(request.time_zone).toPlainDate().toString(),
         preview: item.preview,
@@ -87,7 +89,12 @@ export function createSyncedQueryServer(
       return result({
         notes: refs.map((itemRef) => {
           const item = notes.get(itemRef)!;
-          return { ref: item.ref, text: item.text, ...(include_metadata ? metadata(item) : {}) };
+          return {
+            ref: item.ref,
+            ...(canWrite ? { note_id: item.note_id, revision: item.result_revision } : {}),
+            text: item.text,
+            ...(include_metadata ? metadata(item) : {}),
+          };
         }),
       });
     });
@@ -135,6 +142,71 @@ export function createSyncedQueryServer(
         accepted_at: new Date(note.accepted_at_ms).toISOString(),
         source_created_at: note.source_created_at_ms === null ? null : new Date(note.source_created_at_ms).toISOString(),
         capture_zone: note.capture_zone,
+        provenance: {
+          connection_id: note.created_by_connection,
+          client_name: note.created_by_client,
+          label: note.created_by_label,
+        },
+      });
+    });
+
+    server.registerTool('edit_synced_note', {
+      description: 'Edit an existing plain-text note in the active synced journal using optimistic concurrency (base_revision). Retries with the same operation_id return the same outcome without duplicate revisions.',
+      inputSchema: z.strictObject({
+        note_id: z.string().regex(migrationNoteId).describe('Identifier of the note to edit.'),
+        base_revision: z.int().positive().describe('Current accepted revision of the note that this edit is based on (integer >= 1).'),
+        text: z.string().min(1).describe('Updated non-empty plain-text note body (up to 512 KiB UTF-8).'),
+        operation_id: id.describe('Client-generated UUID used to deduplicate retries.'),
+        edited_at: timestamp.optional().describe('Optional RFC 3339 client source timestamp with offset.'),
+      }),
+      annotations: { readOnlyHint: false, idempotentHint: true, openWorldHint: false },
+    }, async ({ note_id, base_revision, text, operation_id, edited_at }) => {
+      if (!text.trim()) return error('Note text must not be blank.');
+      if (textEncoder.encode(text).length > maxNoteUtf8Bytes) {
+        return error('Note text exceeds the 512 KiB size limit.');
+      }
+      let sourceEditedAtMs: number | null = null;
+      if (edited_at !== undefined) {
+        const parsed = Date.parse(edited_at);
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          return error('Use a valid RFC 3339 timestamp with offset for edited_at.');
+        }
+        sourceEditedAtMs = parsed;
+      }
+      const outcome = await editSyncedNote(journal, connection, {
+        noteId: note_id,
+        baseRevision: base_revision,
+        text,
+        operationId: operation_id,
+        sourceEditedAtMs,
+      });
+      if (outcome.status === 'inactive') return error('The synced journal is not active.');
+      if (outcome.status === 'not_found') return error('Note not found.');
+      if (outcome.status === 'operation_conflict') return error('operation_id was already used for a different request.');
+      if (outcome.status === 'retired') {
+        return result({
+          status: 'retired',
+          note_id: outcome.note_id,
+          deleted_revision: outcome.deleted_revision,
+        });
+      }
+      if (outcome.status === 'conflict') {
+        return result({
+          status: 'conflict',
+          note_id: outcome.note_id,
+          current_revision: outcome.current_revision,
+        });
+      }
+      const { note } = outcome;
+      return result({
+        status: 'edited',
+        note_id: note.note_id,
+        base_revision: note.base_revision,
+        revision: note.result_revision,
+        cursor: note.cursor,
+        edited_at: new Date(note.edited_at_ms).toISOString(),
+        accepted_at: new Date(note.accepted_at_ms).toISOString(),
+        source_edited_at: note.source_created_at_ms === null ? null : new Date(note.source_created_at_ms).toISOString(),
         provenance: {
           connection_id: note.created_by_connection,
           client_name: note.created_by_client,
