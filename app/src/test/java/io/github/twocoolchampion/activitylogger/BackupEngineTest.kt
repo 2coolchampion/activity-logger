@@ -92,9 +92,9 @@ class BackupEngineTest {
         engine.backUp(logs, 500)
         val generation = engine.generations().single()
         val recording = drive.list("folder", role = "object").single { it.name.endsWith(".m4a") }
-        val destination = freshJournal("stage-restore-destination", enableMigrationStage = true)
+        val destination = freshJournal("stage-restore-destination", enableCloudSync = true)
         val stage = checkNotNull(destination.migrationStage)
-        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
+        val connection = checkNotNull(CloudSyncConnection.parse(PRODUCTION_ORIGIN, "a".repeat(64)))
         destination.startMigrationUpload(destination.textMigrationCheckpoint().preview().checkpointId, connection)
         val emptyCheckpoint = checkNotNull(destination.stagedMigrationCheckpoint())
         assertTrue(stage.recordVerification(emptyCheckpoint))
@@ -423,13 +423,13 @@ class BackupEngineTest {
             )
         }
 
-    private fun freshJournal(name: String, enableMigrationStage: Boolean = false): VoiceHistory {
+    private fun freshJournal(name: String, enableCloudSync: Boolean = false): VoiceHistory {
         val root = folder.newFolder(name)
         val context = object : ContextWrapper(RuntimeEnvironment.getApplication()) {
             override fun getFilesDir() = root
             override fun getDatabasePath(name: String) = File(root, name)
         }
-        return VoiceHistory(context, enableMigrationStage = enableMigrationStage)
+        return VoiceHistory(context, enableCloudSync = enableCloudSync)
     }
 
     // Android probing is exercised on device. These tests verify the engine invokes the probe

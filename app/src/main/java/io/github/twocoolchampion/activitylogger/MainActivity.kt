@@ -19,9 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.selection.selectable
@@ -46,9 +44,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -57,8 +53,6 @@ import kotlinx.coroutines.withContext
 open class MainActivity : ComponentActivity() {
     protected open val recordFromWidget: Boolean = false
     protected open val noteFromWidget: Boolean = false
-    internal open val migrationFixture: MigrationFixtureJournal? = null
-    internal open val replacementFixture: ReplacementEnrollmentModel? = null
 
     private lateinit var history: VoiceHistory
     private lateinit var playback: VoicePlayback
@@ -87,38 +81,34 @@ open class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val fixture = migrationFixture
-        val replacement = replacementFixture
-        val ordinaryJournal = fixture == null && replacement == null
-        if (ordinaryJournal && !recordFromWidget && !noteFromWidget) {
+        if (!recordFromWidget && !noteFromWidget) {
             registerCaptureShortcuts(this, WidgetRecordingActivity::class.java, WidgetNoteActivity::class.java)
         }
         pendingStart = savedInstanceState?.getBoolean(PENDING_START) ?: recordFromWidget
         requestingPermissions = savedInstanceState?.getBoolean(REQUESTING_PERMISSIONS) ?: false
         playback = VoicePlayback(this) { notice.value = ScreenNotice(it) }
         val journalApp = application as ActivityLoggerApplication
-        history = replacement?.history ?: fixture?.history ?: journalApp.voiceHistory
-        noteAutosave = replacement?.autosave ?: fixture?.autosave ?: journalApp.noteAutosave
-        noteSession = replacement?.editorSession ?: fixture?.editorSession ?: journalApp.noteEditorSession
-        val waveforms = replacement?.waveforms ?: fixture?.waveforms ?: journalApp.waveforms
-        if (ordinaryJournal && noteSession.editor.value == null) {
+        history = journalApp.voiceHistory
+        noteAutosave = journalApp.noteAutosave
+        noteSession = journalApp.noteEditorSession
+        val waveforms = journalApp.waveforms
+        if (noteSession.editor.value == null) {
             val previousId = savedInstanceState?.getString(OPEN_NOTE)
             if (previousId != null || (savedInstanceState == null && noteFromWidget)) {
                 openNote(existingId = previousId)
             }
         }
 
-        val preferences = if (ordinaryJournal) getSharedPreferences("journal-appearance", MODE_PRIVATE) else null
+        val preferences = getSharedPreferences("journal-appearance", MODE_PRIVATE)
         setContent {
             var appearance by rememberSaveable {
                 mutableStateOf(JournalAppearance.entries.firstOrNull {
-                    it.name == preferences?.getString("theme", null)
+                    it.name == preferences.getString("theme", null)
                 } ?: JournalAppearance.SYSTEM)
             }
-            var showStarters by rememberSaveable { mutableStateOf(preferences?.getBoolean("starters", true) == true) }
+            var showStarters by rememberSaveable { mutableStateOf(preferences.getBoolean("starters", true)) }
             var showHistorySettings by rememberSaveable { mutableStateOf(false) }
             var showAppearance by rememberSaveable { mutableStateOf(false) }
-            var chooseFixture by rememberSaveable { mutableStateOf(false) }
             JournalTheme(appearance) {
                 val lightChrome = MaterialTheme.colorScheme.surface.luminance() > 0.5f
                 SideEffect {
@@ -126,68 +116,6 @@ open class MainActivity : ComponentActivity() {
                         isAppearanceLightStatusBars = lightChrome
                         isAppearanceLightNavigationBars = lightChrome
                     }
-                }
-                if (replacement != null) {
-                    if (replacement.enrolled == null) {
-                        ReplacementEnrollmentPanel(replacement, ::finish)
-                        return@JournalTheme
-                    }
-                    LaunchedEffect(replacement, replacement.enrolled) {
-                        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { replacement.synchronize() }
-                    }
-                }
-                if (fixture != null) {
-                    val prepared by produceState<Result<Unit>?>(null, fixture) {
-                        value = try {
-                            Result.success(withContext(Dispatchers.IO) { fixture.prepare() })
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            Log.w("MigrationFixture", "Could not prepare fixture", failure)
-                            Result.failure(failure)
-                        }
-                    }
-                    if (prepared?.isSuccess != true) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(if (prepared == null) "Preparing fixture journal…" else "Could not prepare the fixture journal.")
-                        }
-                        return@JournalTheme
-                    }
-                }
-                if (fixture?.recovery == true && !fixture.enrolled) {
-                    FixtureRecoveryJoin(fixture, onBack = ::finish)
-                    return@JournalTheme
-                }
-                if (chooseFixture) {
-                    AlertDialog(
-                        onDismissRequest = { chooseFixture = false },
-                        title = { Text("Local migration preview") },
-                        text = {
-                            Column {
-                                Text("Open a disposable journal with synthetic entries or restore a fixture backup offline.")
-                                TextButton(onClick = {
-                                    chooseFixture = false
-                                    startActivity(FixtureMigrationActivity.stagingIntent(this@MainActivity))
-                                }) { Text("Open staged upload journal") }
-                                TextButton(onClick = {
-                                    chooseFixture = false
-                                    startActivity(FixtureMigrationActivity.recoveryIntent(this@MainActivity))
-                                }) { Text("Open enrolled recovery journal") }
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = {
-                                chooseFixture = false
-                                startActivity(FixtureMigrationActivity.intent(this@MainActivity, seeded = true))
-                            }) { Text("Open seeded journal") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = {
-                                chooseFixture = false
-                                startActivity(FixtureMigrationActivity.intent(this@MainActivity, seeded = false))
-                            }) { Text("Open empty journal") }
-                        },
-                    )
                 }
                 if (showHistorySettings) {
                     AlertDialog(
@@ -210,7 +138,7 @@ open class MainActivity : ComponentActivity() {
                                             role = Role.RadioButton,
                                             onClick = {
                                                 appearance = choice
-                                                preferences?.edit()?.putString("theme", choice.name)?.apply()
+                                                preferences.edit().putString("theme", choice.name).apply()
                                             },
                                         ).padding(vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
@@ -225,7 +153,7 @@ open class MainActivity : ComponentActivity() {
                                         role = Role.Switch,
                                         onValueChange = { enabled ->
                                             showStarters = enabled
-                                        preferences?.edit()?.putBoolean("starters", enabled)?.apply()
+                                            preferences.edit().putBoolean("starters", enabled).apply()
                                         },
                                     ).padding(vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -238,8 +166,7 @@ open class MainActivity : ComponentActivity() {
                         confirmButton = { TextButton(onClick = { showAppearance = false }) { Text("Done") } },
                     )
                 }
-                val status = if (ordinaryJournal) RecordingService.status.collectAsStateWithLifecycle().value
-                    else RecordingStatus.Idle
+                val status = RecordingService.status.collectAsStateWithLifecycle().value
                 val preferRecording = !noteFromWidget && (status is RecordingStatus.Starting ||
                     status is RecordingStatus.Recording || status is RecordingStatus.Paused || status == RecordingStatus.Saving)
                 var detailId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -275,36 +202,15 @@ open class MainActivity : ComponentActivity() {
                 var showBackup by rememberSaveable { mutableStateOf(false) }
                 if (showBackup && !preferRecording) {
                     BackHandler { showBackup = false }
-                    val replacementBackup = replacement?.backup
-                    if (fixture == null && replacementBackup == null) BackupScreen(onBack = { showBackup = false })
-                    else FixtureBackupScreen(
-                        history = history,
-                        loadGenerations = replacementBackup?.let { it::generations } ?: checkNotNull(fixture)::generations,
-                        inspectRecovery = replacementBackup?.let { it::inspect }
-                            ?: fixture?.takeIf { it.recovery }?.let { it::inspectRecovery },
-                        restore = fixture?.let { it::restore },
-                        backUp = replacementBackup?.let { it::backUp },
-                        onBack = {
-                            playback.stop()
-                            showBackup = false
-                        },
-                        onCopy = { text ->
-                            showBackup = false
-                            openNote(seed = text, recovered = true)
-                        },
-                        playingPath = playback.status.collectAsStateWithLifecycle().value?.takeIf { it.playing }?.id
-                            ?.takeIf { it.startsWith("recovery:") }?.removePrefix("recovery:"),
-                        stopPlayback = playback::stop,
-                        onPlay = { file -> playback.toggle("recovery:${file.absolutePath}", file) },
-                    )
+                    BackupScreen(onBack = { showBackup = false })
                     return@JournalTheme
                 }
                 journalUi.SaveableStateProvider("journal") {
                     VoiceScreen(
                         status = status,
-                        saved = if (ordinaryJournal) VoiceUndo.recentSave.collectAsStateWithLifecycle().value else null,
+                        saved = VoiceUndo.recentSave.collectAsStateWithLifecycle().value,
                         history = history,
-                        noteSharing = if (ordinaryJournal) journalApp.noteSharing else null,
+                        noteSharing = journalApp.noteSharing,
                         editor = noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording },
                         savingNote = noteSession.saving.collectAsStateWithLifecycle().value,
                         journalUndo = journalUndo.collectAsStateWithLifecycle().value,
@@ -327,10 +233,10 @@ open class MainActivity : ComponentActivity() {
                         waveformFile = history::audioFile,
                         waveforms = waveforms,
                         notice = notice.collectAsStateWithLifecycle().value,
-                        onRecord = if (ordinaryJournal) ({
+                        onRecord = {
                             pendingStart = true
                             startWhenVisible()
-                        }) else null,
+                        },
                         onStop = { id ->
                             playback.stop()
                             startService(RecordingService.stopIntent(this, id))
@@ -367,27 +273,11 @@ open class MainActivity : ComponentActivity() {
                         },
                         onSettings = { openAppSettings() },
                         onBackup = { showBackup = true },
-                        onFixtureSync = if (ordinaryJournal && BuildConfig.ENABLE_FIXTURE_SYNC && !recordFromWidget && !noteFromWidget) {
-                            { startActivity(Intent(this@MainActivity, FixtureSyncActivity::class.java)) }
-                        } else null,
-                        onFixtureMigration = if (ordinaryJournal && BuildConfig.ENABLE_FIXTURE_MIGRATION &&
-                            !recordFromWidget && !noteFromWidget) ({ chooseFixture = true }) else null,
-                        onReplacementEnrollment = if (ordinaryJournal && BuildConfig.ENABLE_REPLACEMENT_ENROLLMENT &&
-                            !recordFromWidget && !noteFromWidget) ({
-                            startActivity(Intent(this@MainActivity, ReplacementEnrollmentActivity::class.java))
-                        }) else null,
-                        onFirstPhoneStaging = if (ordinaryJournal && BuildConfig.ENABLE_CLOUD_SYNC &&
-                            !recordFromWidget && !noteFromWidget) ({
+                        onFirstPhoneStaging = if (BuildConfig.ENABLE_CLOUD_SYNC && !recordFromWidget && !noteFromWidget) ({
                             startActivity(Intent(this@MainActivity, FirstPhoneStagingActivity::class.java))
                         }) else null,
-                        fixturePanel = when {
-                            fixture?.recovery == true -> ({ Text(fixture.title, modifier = Modifier.padding(12.dp)) })
-                            fixture != null -> ({ MigrationPreviewPanel(fixture) })
-                            replacement != null -> ({ ReplacementJournalBanner(replacement) })
-                            else -> null
-                        },
-                        onAppearance = if (ordinaryJournal) ({ showAppearance = true }) else null,
-                        onHistorySettings = if (ordinaryJournal) ({ showHistorySettings = true }) else null,
+                        onAppearance = { showAppearance = true },
+                        onHistorySettings = { showHistorySettings = true },
                         extras = if (showStarters) ({ CaptureTools(onNote = { seed -> openNote(seed = seed) }) }) else null,
                     )
                 }
@@ -418,11 +308,9 @@ open class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (migrationFixture == null && replacementFixture == null) {
-            runHistoryAction("Couldn’t load your history. Existing logs were kept.") {
-                history.open()
-                CloudSync.enqueueIfNeeded(applicationContext, history)
-            }
+        runHistoryAction("Couldn’t load your history. Existing logs were kept.") {
+            history.open()
+            CloudSync.enqueueIfNeeded(applicationContext, history)
         }
     }
 

@@ -1,6 +1,8 @@
 package io.github.twocoolchampion.activitylogger
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -10,23 +12,24 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -59,9 +62,7 @@ class FirstPhoneStagingActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         setup.open(intent.data)
-        val rehearsal = BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL
         setContent {
-            var origin by rememberSaveable { mutableStateOf("") }
             var activationReview by remember { mutableStateOf<MigrationStageCheckpoint?>(null) }
             var stopReview by remember { mutableStateOf<MigrationStageStop?>(null) }
             val attempt = setup.attempt
@@ -74,12 +75,8 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                     LazyColumn(Modifier.fillMaxSize().padding(insets).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         item {
                             JournalBackButton(onClick = ::finish)
-                            Text(if (rehearsal) "Prepare private sync" else "Cloud sync", style = MaterialTheme.typography.headlineSmall)
-                            Text(if (rehearsal) {
-                                "Release rehearsal · Your journal stays usable on this device. Recordings and Drive backups stay available."
-                            } else {
-                                "Your journal stays usable on this device. Recordings and Google Drive backups stay available."
-                            })
+                            Text("Cloud sync", style = MaterialTheme.typography.headlineSmall)
+                            Text("Your journal stays usable on this device. Recordings and Google Drive backups stay available.")
                             setup.message?.let { Text(it) }
                             if (discarded) Text("Private upload discarded. Saved notes are still on this device.")
                             when {
@@ -141,17 +138,9 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                                     TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
                                 }
                                 else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (rehearsal) {
-                                        OutlinedTextField(origin, { origin = it }, Modifier.fillMaxWidth(),
-                                            label = { Text("Rehearsal HTTPS origin") }, singleLine = true)
-                                        Button(onClick = { setup.start(origin, openSignIn) }, enabled = !setup.busy && origin.isNotBlank()) {
-                                            Text("Sign in as owner")
-                                        }
-                                    } else {
-                                        Text("Sign in as owner to review your saved text notes before uploading them to a private stage.")
-                                        Button(onClick = { setup.start(PRODUCTION_ORIGIN, openSignIn) }, enabled = !setup.busy) {
-                                            Text("Sign in as owner")
-                                        }
+                                    Text("Sign in as owner to review your saved text notes before uploading them to a private stage.")
+                                    Button(onClick = { setup.start(PRODUCTION_ORIGIN, openSignIn) }, enabled = !setup.busy) {
+                                        Text("Sign in as owner")
                                     }
                                 }
                             }
@@ -184,8 +173,6 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                         title = { Text(if (rollback) "Return to local use?" else "Discard private upload?") },
                         text = { Text(if (rollback) {
                             "Close cloud access and check pending saves. Your local journal stays available and the cloud copy is kept for separate disposal."
-                        } else if (rehearsal) {
-                            "Remove the private upload from the rehearsal. Your saved notes stay on this device."
                         } else {
                             "Remove the private upload from the cloud. Your saved notes stay on this device."
                         }) },
@@ -217,10 +204,7 @@ class FirstPhoneStagingActivity : ComponentActivity() {
 
 internal class FirstPhoneStaging(application: Application) : AndroidViewModel(application) {
     private val history = (application as ActivityLoggerApplication).voiceHistory
-    private val store = application.getSharedPreferences(
-        if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) "release-staging-rehearsal" else "cloud-sync-setup",
-        Application.MODE_PRIVATE,
-    )
+    private val store = application.getSharedPreferences("cloud-sync-setup", Application.MODE_PRIVATE)
     var attempt by mutableStateOf<FirstPhoneAttempt?>(null)
         private set
     var stage by mutableStateOf<MigrationStageStatus?>(null)
@@ -266,8 +250,7 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
 
     fun start(origin: String, browser: (String) -> Unit) = run {
         val connection = checkNotNull(stagingConnection(origin, newStagingSecret())) {
-            if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) "Enter the local rehearsal HTTPS origin."
-            else "Cloud sync origin is invalid."
+            "Cloud sync origin is invalid."
         }
         val installationId = store.getString("installation", null) ?: UUID.randomUUID().toString().also {
             check(store.edit().putString("installation", it).commit())
@@ -440,11 +423,7 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                message = failure.message ?: if (BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL) {
-                    "Private staging paused. Your saves remain on this device."
-                } else {
-                    "Cloud sync paused. Your saves remain on this device."
-                }
+                message = failure.message ?: "Cloud sync paused. Your saves remain on this device."
             } finally {
                 try {
                     do {
@@ -465,4 +444,34 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             }
         }
     }
+}
+
+@Composable
+private fun MigrationRecoveryButton(readEdits: suspend () -> List<String>) {
+    var showRecovery by remember { mutableStateOf(false) }
+    TextButton(onClick = { showRecovery = true }) { Text("Recover unsynced text") }
+    if (!showRecovery) return
+
+    val context = LocalContext.current
+    var edits by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(Unit) { edits = readEdits() }
+    AlertDialog(
+        onDismissRequest = { showRecovery = false },
+        title = { Text("Recover unsynced text") },
+        text = {
+            Column {
+                Text("These saves are available here after the cloud accepted a different version or deleted the note.")
+                LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                    items(edits) { text ->
+                        Text(text)
+                        TextButton(onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("Unsynced edit", text))
+                        }) { Text("Copy unsynced text") }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showRecovery = false }) { Text("Close") } },
+    )
 }

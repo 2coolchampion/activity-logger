@@ -20,16 +20,32 @@ import org.robolectric.annotation.Config
 class MigrationStageStoreTest {
     @get:Rule val folder = TemporaryFolder()
 
+    private fun sampleNote(): MigrationNote {
+        val text = "Checked formatting and history."
+        val log = TextLog(
+            id = "sample-note-1",
+            startedAtMillis = 1_700_000_000_000L,
+            zoneId = "Europe/Zagreb",
+            trashedAtMillis = null,
+            text = text,
+            updatedAtMillis = 1_700_000_001_000L,
+            draft = false,
+            formatJson = """[["b",0,7]]""",
+            legacyUpdatedAt = false,
+        )
+        return MigrationNote(log, listOf(NoteChange(1, 1, 1_700_000_001_000L, "insert", 0, "", text, 3_000L)))
+    }
+
     @Test
     fun `device removal keeps the pending request without inventing a stage on an unconnected journal`() {
         val path = folder.newFile("device-removal.db")
-        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
+        val connection = checkNotNull(CloudSyncConnection.parse(PRODUCTION_ORIGIN, "a".repeat(64)))
         val pending = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
             stage.initialize(db)
             assertFalse(stage.recordDeviceRemoval())
             assertNull(stage.status())
-            db.stageTransaction { stage.start(db, connection, listOf(MigrationFixture.formatted)) }
+            db.stageTransaction { stage.start(db, connection, listOf(sampleNote())) }
             checkNotNull(stage.nextBatch()).also { assertTrue(stage.recordDeviceRemoval()) }
         }
         SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
@@ -51,7 +67,7 @@ class MigrationStageStoreTest {
         val partLimit = 16 * 1024
         assertTrue(payload[partLimit - 1].isHighSurrogate())
         assertTrue(payload[partLimit].isLowSurrogate())
-        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
+        val connection = checkNotNull(CloudSyncConnection.parse(PRODUCTION_ORIGIN, "a".repeat(64)))
         val pending = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
             stage.initialize(db)
@@ -89,8 +105,8 @@ class MigrationStageStoreTest {
     @Test
     fun `activation freezes the verified checkpoint and preserves a rejected later save on reopen`() {
         val path = folder.newFile("activation.db")
-        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
-        val note = MigrationFixture.formatted
+        val connection = checkNotNull(CloudSyncConnection.parse(PRODUCTION_ORIGIN, "a".repeat(64)))
+        val note = sampleNote()
         val later = note.copy(log = note.log.copy(text = "Saved after the checkpoint"))
         val earlier = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
@@ -144,8 +160,8 @@ class MigrationStageStoreTest {
     @Test
     fun `pause preserves the same batch and cancellation stays pending across reopening`() {
         val path = folder.newFile("cancel.db")
-        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
-        val note = MigrationFixture.formatted
+        val connection = checkNotNull(CloudSyncConnection.parse(PRODUCTION_ORIGIN, "a".repeat(64)))
+        val note = sampleNote()
         val batch = SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
             val stage = MigrationStageStore { db }
             stage.initialize(db)
@@ -180,8 +196,8 @@ class MigrationStageStoreTest {
     @Test
     fun `rollback verifies saved notes before going local and keeps unsettled and recovered edits`() {
         val path = folder.newFile("rollback.db")
-        val connection = checkNotNull(FixtureConnection.parse("https://127.0.0.1:8787", "a".repeat(64)))
-        val note = MigrationFixture.formatted
+        val connection = checkNotNull(CloudSyncConnection.parse(PRODUCTION_ORIGIN, "a".repeat(64)))
+        val note = sampleNote()
         val later = note.copy(log = note.log.copy(id = "local-later"))
         val queued = note.copy(log = note.log.copy(id = "local-outstanding"))
         val activationCursor = "41f4b51d-0fa5-41a5-99d7-d2016a6901b7"

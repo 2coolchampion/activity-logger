@@ -24,10 +24,8 @@ internal object CloudSync {
     internal const val WORK_NAME = "activity-logger-cloud-sync"
     internal val lock = Any()
 
-    // Rehearsal probes manually drive retries and lost replies, so automatic
-    // background sync runs only in normal production cloud-sync builds.
     val autoSyncEnabled: Boolean
-        get() = BuildConfig.ENABLE_CLOUD_SYNC && !BuildConfig.ENABLE_RELEASE_STAGING_REHEARSAL
+        get() = BuildConfig.ENABLE_CLOUD_SYNC
 
     fun needsBackgroundWork(status: MigrationStageStatus?): Boolean {
         if (status == null) return false
