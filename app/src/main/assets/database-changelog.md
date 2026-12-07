@@ -4,7 +4,7 @@ Database v4 adds nullable creation-provenance and cloud-revision columns to `tex
 
 When cloud sync is active, Android pulls accepted remote changes from `/v1/journal-staging/sessions/<session>/changes?after=<cursor>`, inserts new agent-created notes with an initial `note_changes` entry without echoing them back into `migration_stage_events`, and advances the stored opaque feed cursor in the same SQLite transaction. Drive backup and restore continue to support formats v1 and v2; restoring older v1 or v2 backups into a v4 database leaves provenance fields empty.
 
-Worker migration 0011 adds the matching nullable provenance columns (`created_by_connection`, `created_by_client`, `created_by_label`, `accepted_at_ms`, `source_created_at_ms`) to `operations` in `RELEASE_SYNC` D1 without altering existing rows.
+Worker migration 0011 adds the matching nullable provenance columns (`created_by_connection`, `created_by_client`, `created_by_label`, `source_created_at_ms`) to `operations` in `RELEASE_SYNC` D1 alongside existing `accepted_at_ms` without altering prior rows.
 
 ## 2026-12-05 · Database v3 · Release sync and return to local use · Drive backups v1 and v2
 
