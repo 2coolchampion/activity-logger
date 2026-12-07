@@ -1,4 +1,5 @@
 export const syncedScope = 'notes:synced-query';
+export const syncedWriteScope = 'notes:synced-write';
 export const approvalPath = '/owner/synced-query/';
 export const grantPath = '/owner/synced-read-grants';
 export const approvalWindowMs = 10 * 60 * 1000;
@@ -12,8 +13,31 @@ const availableNote = `NOT EXISTS (
   SELECT 1 FROM retired_notes r WHERE r.journal = o.journal AND r.note_id = o.note_id
 )`;
 
-export type Connection = { id: string; label: string };
+export type Connection = {
+  id: string;
+  label: string;
+  clientName?: string;
+  ownerLabel?: string | null;
+};
 export type SyncedJournal = { db: D1Database; journal: string };
+
+export type CreatedSyncedNote = {
+  note_id: string;
+  result_revision: number;
+  cursor: string;
+  created_at_ms: number;
+  accepted_at_ms: number;
+  source_created_at_ms: number | null;
+  capture_zone: string;
+  created_by_connection: string;
+  created_by_client: string;
+  created_by_label: string | null;
+};
+
+export type CreateSyncedNoteOutcome =
+  | { status: 'created'; note: CreatedSyncedNote }
+  | { status: 'inactive' }
+  | { status: 'conflict' };
 export type Scope = {
   field: 'created_at' | 'edited_at';
   zone: string;
@@ -212,4 +236,87 @@ export async function readExecution(
       AND i.ref IN (SELECT value FROM json_each(?6))`)
     .bind(id, owner, connection.id, now, journal, JSON.stringify(refs)).all<Item & { text: string }>();
   return new Map(results.map((item) => [item.ref, item]));
+}
+
+type StoredCreateRow = CreatedSyncedNote & {
+  client: string;
+  operation_kind: string;
+  incoming_text: string;
+  journal_active: number;
+};
+
+export async function createSyncedNote(
+  { db, journal }: SyncedJournal,
+  connection: Connection,
+  input: {
+    operationId: string;
+    text: string;
+    sourceCreatedAtMs: number | null;
+    captureZone: string;
+  },
+): Promise<CreateSyncedNoteOutcome> {
+  const acceptedAtMs = Date.now();
+  const createdAtMs = input.sourceCreatedAtMs ?? acceptedAtMs;
+  const noteId = crypto.randomUUID();
+  const cursor = crypto.randomUUID();
+  const client = `agent:${connection.id}`;
+  const clientName = connection.clientName ?? connection.label;
+  const ownerLabel = connection.ownerLabel ?? null;
+
+  const [, selected] = await db.batch<StoredCreateRow>([
+    db.prepare(`INSERT INTO operations (
+        journal, note_id, operation_id, client, base_revision, incoming_text,
+        accepted, result_revision, result_text, cursor, operation_kind,
+        created_at_ms, edited_at_ms, capture_zone,
+        created_by_connection, created_by_client, created_by_label,
+        accepted_at_ms, source_created_at_ms
+      )
+      SELECT ?1, ?2, ?3, ?4, NULL, ?5,
+        1, 1, ?5, ?6, 'create',
+        ?7, NULL, ?8,
+        ?9, ?10, ?11,
+        ?12, ?13
+      WHERE EXISTS (SELECT 1 FROM synced_fixture_journals WHERE journal = ?1 AND active = 1)
+      ON CONFLICT (journal, operation_id) DO NOTHING`)
+      .bind(
+        journal, noteId, input.operationId, client, input.text, cursor,
+        createdAtMs, input.captureZone,
+        connection.id, clientName, ownerLabel,
+        acceptedAtMs, input.sourceCreatedAtMs,
+      ),
+    db.prepare(`SELECT o.note_id, o.client, o.operation_kind, o.incoming_text, o.result_revision, o.cursor,
+        o.created_at_ms, o.capture_zone, o.created_by_connection, o.created_by_client, o.created_by_label,
+        o.accepted_at_ms, o.source_created_at_ms,
+        EXISTS (SELECT 1 FROM synced_fixture_journals j WHERE j.journal = ?1 AND j.active = 1) AS journal_active
+      FROM operations o
+      WHERE o.journal = ?1 AND o.operation_id = ?2`)
+      .bind(journal, input.operationId),
+  ]);
+
+  const row = selected.results[0];
+  if (!row || row.journal_active !== 1) return { status: 'inactive' };
+  if (
+    row.client !== client ||
+    row.operation_kind !== 'create' ||
+    row.incoming_text !== input.text ||
+    row.capture_zone !== input.captureZone ||
+    row.source_created_at_ms !== input.sourceCreatedAtMs
+  ) {
+    return { status: 'conflict' };
+  }
+  return {
+    status: 'created',
+    note: {
+      note_id: row.note_id,
+      result_revision: row.result_revision,
+      cursor: row.cursor,
+      created_at_ms: row.created_at_ms,
+      accepted_at_ms: row.accepted_at_ms,
+      source_created_at_ms: row.source_created_at_ms,
+      capture_zone: row.capture_zone,
+      created_by_connection: row.created_by_connection,
+      created_by_client: row.created_by_client,
+      created_by_label: row.created_by_label,
+    },
+  };
 }

@@ -100,7 +100,10 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                                             Text("Journal activated")
                                             if (stage.pending) {
                                                 Button(onClick = setup::syncPending, enabled = !setup.busy) { Text("Sync pending notes") }
-                                            } else Text("No saves waiting to sync.")
+                                            } else {
+                                                Text("No saves waiting to sync.")
+                                                Button(onClick = setup::syncPending, enabled = !setup.busy) { Text("Check for updates") }
+                                            }
                                             TextButton(onClick = { stopReview = MigrationStageStop.ROLLBACK_PENDING }, enabled = !setup.busy) {
                                                 Text("Return to local use")
                                             }
@@ -324,7 +327,16 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             val current = outbox.status() ?: return@synchronized
             if (current.activation?.cursor == null || current.stopping != null) return@synchronized
             try {
-                outbox.sendPendingBatchesBlocking(outbox.client(), live = true) { job.isActive }
+                val client = outbox.client()
+                outbox.sendPendingBatchesBlocking(client, live = true) { job.isActive }
+                while (job.isActive) {
+                    val latest = outbox.status() ?: break
+                    if (latest.stopping != null) break
+                    val cursor = latest.activation?.cursor ?: break
+                    val page = client.changes(cursor)
+                    history.applyPulledChanges(cursor, page)
+                    if (!page.more || page.cursor == null || page.cursor == cursor) break
+                }
             } catch (failure: MigrationStageRejected) {
                 if (!outbox.recordDeviceRemovalIfRejected(failure)) throw failure
             } catch (_: IOException) {

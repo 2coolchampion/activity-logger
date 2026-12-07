@@ -95,7 +95,7 @@ export async function registerClient(origin) {
   return { clientId: registration.client_id, redirectUri };
 }
 
-export async function authorize(t, worker, registration, scope, { offline = true } = {}) {
+export async function authorize(t, worker, registration, scope, { offline = true, connectionLabel } = {}) {
   const { origin, ownerCode } = worker;
   const { clientId, redirectUri } = registration;
   const resource = `${origin}/mcp`;
@@ -112,9 +112,11 @@ export async function authorize(t, worker, registration, scope, { offline = true
   const cookie = page.headers.getSetCookie().map((entry) => entry.split(';')[0]).join('; ');
   const handle = body.match(/name="handle" value="([^"]+)"/)?.[1];
   assert.ok(cookie && handle);
+  const fields = { handle, code: ownerCode, decision: 'approve' };
+  if (connectionLabel !== undefined) fields.connection_label = connectionLabel;
   const completed = await fetch(url, {
     method: 'POST', redirect: 'manual', headers: { Cookie: cookie, Origin: origin },
-    body: new URLSearchParams({ handle, code: ownerCode, decision: 'approve' }),
+    body: new URLSearchParams(fields),
   });
   assert.equal(completed.status, 302);
   const callback = new URL(completed.headers.get('Location'));
@@ -126,7 +128,7 @@ export async function authorize(t, worker, registration, scope, { offline = true
     }),
   }));
   assert.ok(tokens.access_token && tokens.refresh_token);
-  return { ...await authorizeTools(t, worker, tokens.access_token), tokens, registration };
+  return { ...await authorizeTools(t, worker, tokens.access_token), tokens, registration, consentHtml: body };
 }
 
 export async function authorizeTools(t, worker, accessToken) {

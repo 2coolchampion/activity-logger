@@ -546,6 +546,13 @@ private fun PagedJournal(
                             if (started.toLocalDate() != latest.toLocalDate()) {
                                 Text("Started ${feedDateFormat.format(started)}", style = MaterialTheme.typography.bodySmall)
                             }
+                            noteAuthorBadge(entry.createdByLabel, entry.createdByClient)?.let { badge ->
+                                Text(
+                                    badge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                             Text(entry.preview, maxLines = 3,
                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium)

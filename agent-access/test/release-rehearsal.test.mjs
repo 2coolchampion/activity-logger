@@ -5,6 +5,7 @@ import { authorize, onlyText, registerClient, submitApproval } from './query-wor
 
 const legacyScope = 'notes:read';
 const syncedScope = 'notes:synced-query';
+const syncedWriteScope = 'notes:synced-write';
 const bounds = { from: '2026-11-28T00:00:00Z', to: '2026-11-29T00:00:00Z' };
 const query = { ...bounds, time_zone: 'UTC' };
 const exampleApproval = '/owner/synced-query/10000000-0000-4000-8000-000000000022';
@@ -51,7 +52,7 @@ test('local release routing preserves existing copies and authorizes only the co
 
   await worker.start({ SYNCED_QUERY_FIXTURE: 'true' });
   const discovery = await scopes(worker);
-  assert.deepEqual(discovery, [legacyScope, syncedScope, 'offline_access']);
+  assert.deepEqual(discovery, [legacyScope, syncedScope, syncedWriteScope, 'offline_access']);
   await assertFixtureRoutesClosed(worker);
   await assertLegacyNotes(legacy);
   await assert.rejects(legacy.call('request_synced_notes', query), /Tool request_synced_notes not found/);

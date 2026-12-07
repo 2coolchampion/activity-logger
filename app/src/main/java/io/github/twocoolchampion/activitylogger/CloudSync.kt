@@ -35,10 +35,11 @@ internal object CloudSync {
         return activation.cursor == null || status.pending
     }
 
-    fun enqueueIfNeeded(context: Context, history: VoiceHistory) {
+    fun enqueueIfNeeded(context: Context, history: VoiceHistory, pullUpdates: Boolean = false) {
         if (!autoSyncEnabled) return
         val status = history.migrationStage?.status() ?: return
-        if (needsBackgroundWork(status)) requestSoon(context)
+        val canPull = pullUpdates && status.stopping == null && status.activation?.cursor != null
+        if (needsBackgroundWork(status) || canPull) requestSoon(context)
     }
 
     fun requestSoon(context: Context) {
@@ -65,13 +66,15 @@ internal object CloudSync {
 
     fun syncNow(
         history: VoiceHistory,
+        pullUpdates: Boolean = false,
         shouldContinue: () -> Boolean = { true },
         clientFactory: (MigrationStageStore) -> MigrationStageClient = { it.client() },
     ): CloudSyncOutcome {
         return synchronized(lock) {
             val outbox = history.migrationStage ?: return CloudSyncOutcome.IDLE
             val status = outbox.status() ?: return CloudSyncOutcome.IDLE
-            if (!needsBackgroundWork(status)) return CloudSyncOutcome.IDLE
+            val canPull = pullUpdates && status.stopping == null && status.activation?.cursor != null
+            if (!needsBackgroundWork(status) && !canPull) return CloudSyncOutcome.IDLE
             if (!shouldContinue()) return CloudSyncOutcome.STOPPED
             try {
                 val stopping = status.stopping
@@ -88,6 +91,8 @@ internal object CloudSync {
                 }
                 if (!shouldContinue()) return CloudSyncOutcome.STOPPED
                 outbox.sendPendingBatchesBlocking(client, live = true, shouldContinue = shouldContinue)
+                if (!shouldContinue()) return CloudSyncOutcome.STOPPED
+                pullChangesBlocking(history, outbox, client, shouldContinue)
                 if (!shouldContinue()) CloudSyncOutcome.STOPPED else CloudSyncOutcome.SYNCED
             } catch (rejected: MigrationStageRejected) {
                 outbox.recordDeviceRemovalIfRejected(rejected)
@@ -99,13 +104,35 @@ internal object CloudSync {
             }
         }
     }
+
+    private fun pullChangesBlocking(
+        history: VoiceHistory,
+        outbox: MigrationStageStore,
+        client: MigrationStageClient,
+        shouldContinue: () -> Boolean,
+    ) {
+        while (shouldContinue()) {
+            val status = outbox.status() ?: return
+            if (status.stopping != null) return
+            val cursor = status.activation?.cursor ?: return
+            val page = client.changes(cursor)
+            history.applyPulledChanges(cursor, page)
+            if (!page.more) return
+            // Guard against a malformed server response looping forever on the same cursor.
+            if (page.cursor == null || page.cursor == cursor) return
+        }
+    }
 }
 
 /** WorkManager instantiates this worker by class name after process restart. */
 class CloudSyncWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
     override fun doWork(): Result {
         if (!CloudSync.autoSyncEnabled) return Result.success()
-        return when (CloudSync.syncNow(VoiceHistory.get(applicationContext), shouldContinue = { !isStopped })) {
+        return when (CloudSync.syncNow(
+            VoiceHistory.get(applicationContext),
+            pullUpdates = true,
+            shouldContinue = { !isStopped },
+        )) {
             CloudSyncOutcome.IDLE, CloudSyncOutcome.SYNCED -> Result.success()
             CloudSyncOutcome.RETRY, CloudSyncOutcome.STOPPED -> Result.retry()
             CloudSyncOutcome.FAILED -> Result.failure()

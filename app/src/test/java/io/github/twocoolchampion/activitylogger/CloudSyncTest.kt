@@ -1,9 +1,11 @@
 package io.github.twocoolchampion.activitylogger
 
 import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import java.io.IOException
 import java.time.ZoneId
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -415,6 +417,192 @@ class CloudSyncTest {
         history.close()
     }
 
+    @Test
+    fun `CloudSync pulls multi-page agent notes with provenance, deduplicates retries, and never echoes back`() {
+        var outboxNotifications = 0
+        val history = journalAt(folder.newFolder("pull-agent-notes")) { outboxNotifications++ }
+        val stage = checkNotNull(history.migrationStage)
+        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
+
+        assertTrue(history.saveNote(NoteEditor("phone-1", "From phone", 1_000L, "UTC", draft = false), done = true, atMillis = 1_500L))
+        history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
+        stage.acknowledge(checkNotNull(stage.nextBatch()))
+        val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
+        assertTrue(stage.recordVerification(checkpoint))
+        stage.confirmActivation(checkpoint)
+        val startCursor = "22222222-2222-4222-8222-222222222222"
+        val cursor1 = "33333333-3333-4333-8333-333333333333"
+        val cursor2 = "44444444-4444-4444-8444-444444444444"
+        stage.recordActivation(checkpoint, startCursor)
+        outboxNotifications = 0
+
+        val agentProvenance1 = SyncedNoteProvenance(
+            connectionId = "conn-macbook",
+            clientName = "OpenCode",
+            label = "MacBook Air",
+            createdAtMillis = 10_000L,
+            sourceCreatedAtMillis = 10_000L,
+            acceptedAtMillis = 10_500L,
+            captureZone = "Europe/Zagreb",
+        )
+        val agentProvenance2 = SyncedNoteProvenance(
+            connectionId = "conn-cli",
+            clientName = "Antigravity CLI",
+            label = null,
+            createdAtMillis = 20_000L,
+            sourceCreatedAtMillis = null,
+            acceptedAtMillis = 20_000L,
+            captureZone = "UTC",
+        )
+
+        val pulledCursors = mutableListOf<String?>()
+        val client = FakeCloudSyncClient(
+            connection = connection,
+            onChanges = { after ->
+                pulledCursors.add(after)
+                when (after) {
+                    startCursor -> SyncedChangesPage(
+                        changes = listOf(
+                            // Phone's own change echoed in /changes must be skipped.
+                            SyncedChange("phone-1", 1L, "From phone", deleted = false, hasMigrationPayload = true, provenance = null),
+                            SyncedChange("agent-note-1", 1L, "Created from MacBook Air", deleted = false, hasMigrationPayload = false, provenance = agentProvenance1),
+                        ),
+                        cursor = cursor1,
+                        more = true,
+                    )
+                    cursor1 -> SyncedChangesPage(
+                        changes = listOf(
+                            // Duplicate of agent-note-1 must be ignored cleanly.
+                            SyncedChange("agent-note-1", 1L, "Created from MacBook Air", deleted = false, hasMigrationPayload = false, provenance = agentProvenance1),
+                            SyncedChange("agent-note-2", 1L, "Created from CLI", deleted = false, hasMigrationPayload = false, provenance = agentProvenance2),
+                        ),
+                        cursor = cursor2,
+                        more = false,
+                    )
+                    else -> SyncedChangesPage(emptyList(), after, false)
+                }
+            },
+        )
+
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history, pullUpdates = true) { client })
+        assertEquals(listOf<String?>(startCursor, cursor1), pulledCursors)
+        assertEquals(cursor2, stage.status()?.activation?.cursor)
+        assertFalse(checkNotNull(stage.status()).pending)
+        assertEquals(0, outboxNotifications)
+
+        val note1 = checkNotNull(history.getNote("agent-note-1"))
+        assertEquals("Created from MacBook Air", note1.text)
+        assertEquals(10_000L, note1.startedAtMillis)
+        assertEquals(10_000L, note1.updatedAtMillis)
+        assertEquals("Europe/Zagreb", note1.zoneId)
+        assertEquals("MacBook Air", note1.createdByLabel)
+        assertEquals("OpenCode", note1.createdByClient)
+        assertEquals("conn-macbook", note1.createdByConnection)
+        assertEquals(10_500L, note1.acceptedAtMillis)
+        assertEquals(1L, note1.syncedRevision)
+        assertEquals(1, history.noteChanges("agent-note-1").size)
+        assertEquals("insert", history.noteChanges("agent-note-1").single().kind)
+        assertEquals("Created from MacBook Air", history.noteChanges("agent-note-1").single().inserted)
+
+        val note2 = checkNotNull(history.getNote("agent-note-2"))
+        assertNull(note2.createdByLabel)
+        assertEquals("Antigravity CLI", note2.createdByClient)
+        assertEquals("Created by MacBook Air", noteAuthorBadge(note1.createdByLabel, note1.createdByClient))
+        assertEquals("Created by Antigravity CLI", noteAuthorBadge(note2.createdByLabel, note2.createdByClient))
+        assertNull(noteAuthorBadge(null, null))
+
+        // Feed rows expose provenance and search matches the author label.
+        runBlocking {
+            val page = history.feed.page(bounds = null, trash = false, query = "MacBook Air", after = null)
+            assertEquals(listOf("agent-note-1"), page.rows.map { it.id })
+            assertEquals("MacBook Air", page.rows.single().createdByLabel)
+            assertEquals("OpenCode", page.rows.single().createdByClient)
+        }
+
+        // Re-applying the same page is idempotent and does not enqueue outgoing batches.
+        assertEquals(0, history.applyPulledChanges(cursor2, SyncedChangesPage(
+            changes = listOf(
+                SyncedChange("agent-note-1", 1L, "Created from MacBook Air", deleted = false, hasMigrationPayload = false, provenance = agentProvenance1),
+            ),
+            cursor = cursor2,
+            more = false,
+        )))
+        assertFalse(checkNotNull(stage.status()).pending)
+
+        // Rollback verification still succeeds when untouched agent-created notes exist locally.
+        val through = checkNotNull(stage.status()).batches
+        stage.requestStop(MigrationStageStop.ROLLBACK_PENDING)
+        val rollbackClient = FakeCloudSyncClient(
+            connection = connection,
+            onRollback = { MigrationRollbackReceipt(through, cursor2) },
+        )
+        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { rollbackClient })
+        assertEquals(MigrationStageStop.ROLLED_BACK, stage.status()?.stopping)
+        history.close()
+    }
+
+    @Test
+    fun `upgrading an existing DB v3 journal to v4 preserves all notes and Drive restore stays compatible`() {
+        val root = folder.newFolder("upgrade-v3-to-v4")
+        val dbFile = File(root, "activity-logger.db")
+        SQLiteDatabase.openOrCreateDatabase(dbFile, null).use { db ->
+            db.execSQL("""
+                CREATE TABLE voice_logs (
+                    id TEXT PRIMARY KEY NOT NULL, started_at INTEGER NOT NULL, zone_id TEXT NOT NULL,
+                    state TEXT NOT NULL, duration INTEGER, trashed_at INTEGER)
+            """.trimIndent())
+            db.execSQL("""
+                CREATE TABLE text_logs (
+                    id TEXT PRIMARY KEY NOT NULL, started_at INTEGER NOT NULL, zone_id TEXT NOT NULL,
+                    trashed_at INTEGER, text TEXT NOT NULL, updated_at INTEGER NOT NULL, draft INTEGER NOT NULL,
+                    format_json TEXT NOT NULL DEFAULT '', legacy_updated_at INTEGER NOT NULL DEFAULT 0)
+            """.trimIndent())
+            db.execSQL("""
+                CREATE TABLE note_changes (
+                    note_id TEXT NOT NULL REFERENCES text_logs(id) ON DELETE CASCADE,
+                    sequence INTEGER NOT NULL, group_id INTEGER NOT NULL, at_ms INTEGER NOT NULL,
+                    kind TEXT NOT NULL, offset INTEGER NOT NULL, removed TEXT NOT NULL,
+                    inserted TEXT NOT NULL, gap_ms INTEGER, PRIMARY KEY (note_id, sequence))
+            """.trimIndent())
+            db.execSQL("INSERT INTO text_logs VALUES ('v3-note', 1000, 'UTC', NULL, 'Saved on v3', 2000, 0, '', 0)")
+            db.execSQL("INSERT INTO note_changes VALUES ('v3-note', 1, 1, 2000, 'insert', 0, '', 'Saved on v3', 3000)")
+            db.version = 3
+        }
+
+        val upgraded = journalAt(root)
+        val note = checkNotNull(upgraded.getNote("v3-note"))
+        assertEquals("Saved on v3", note.text)
+        assertEquals(1000L, note.startedAtMillis)
+        assertEquals(2000L, note.updatedAtMillis)
+        assertNull(note.createdByLabel)
+        assertNull(note.createdByClient)
+        assertNull(note.createdByConnection)
+        assertNull(note.acceptedAtMillis)
+        assertNull(note.syncedRevision)
+        assertEquals(1, upgraded.noteChanges("v3-note").size)
+        upgraded.close()
+
+        // Drive v2 backup restore into a fresh v4 database succeeds cleanly with null provenance.
+        val restoredHistory = freshCloudJournal("v4-drive-restore")
+        restoredHistory.restoreFrom { stageDir ->
+            val change = NoteChange.baseline("Restored into v4", 5_000L)
+            val contentFile = File(stageDir, "restored-v4.txt").apply { writeText("Restored into v4") }
+            val historyFile = File(stageDir, "restored-v4.edits.jsonl").apply {
+                writeText(change.backupJson().toString() + "\n")
+            }
+            StagedJournal(listOf(StagedLog(
+                BackupLog("restored-v4", 4_000L, "UTC", text = "Restored into v4", updatedAtMillis = 5_000L,
+                    changes = listOf(change)),
+                note = StagedNote(contentFile, formattingFile = null, historyFile = historyFile),
+            )))
+        }
+        val restored = checkNotNull(restoredHistory.getNote("restored-v4"))
+        assertEquals("Restored into v4", restored.text)
+        assertNull(restored.createdByLabel)
+        assertNull(restored.createdByClient)
+        restoredHistory.close()
+    }
+
     private fun freshCloudJournal(name: String): VoiceHistory = journalAt(folder.newFolder(name))
 
     private fun journalAt(root: File, onOutboxChanged: ((VoiceHistory) -> Unit)? = null): VoiceHistory {
@@ -438,11 +626,16 @@ class CloudSyncTest {
             MigrationRollbackReceipt(0L, "33333333-3333-4333-8333-333333333333")
         },
         private val onReconcile: (MigrationStageBatch) -> MigrationBatchReceipt? = { null },
+        private val onChanges: (String?) -> SyncedChangesPage = { after ->
+            SyncedChangesPage(emptyList(), after, false)
+        },
     ) : MigrationStageClient(connection, "11111111-1111-4111-8111-111111111111") {
         override fun reconcileActivation(checkpoint: MigrationStageCheckpoint, onCheckpointChanged: () -> Unit): String =
             onReconcileActivation(checkpoint, onCheckpointChanged)
 
         override fun send(batch: MigrationStageBatch, live: Boolean): MigrationBatchReceipt = onSend(batch, live)
+
+        override fun changes(after: String?): SyncedChangesPage = onChanges(after)
 
         override fun cancel() = onCancel()
 

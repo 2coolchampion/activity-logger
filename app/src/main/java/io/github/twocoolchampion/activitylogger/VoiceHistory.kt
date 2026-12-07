@@ -48,6 +48,11 @@ internal data class TextLog(
     val draft: Boolean,
     val formatJson: String = "",
     val legacyUpdatedAt: Boolean = false,
+    val createdByLabel: String? = null,
+    val createdByClient: String? = null,
+    val createdByConnection: String? = null,
+    val acceptedAtMillis: Long? = null,
+    val syncedRevision: Long? = null,
 ) : JournalEntry
 
 internal class VoiceHistory(
@@ -355,6 +360,11 @@ internal class VoiceHistory(
         trashedAtMillis = if (isNull(3)) null else getLong(3),
         text = getString(4), updatedAtMillis = getLong(5), draft = getInt(6) != 0,
         formatJson = getString(7), legacyUpdatedAt = getInt(8) != 0,
+        createdByLabel = if (isNull(9)) null else getString(9),
+        createdByClient = if (isNull(10)) null else getString(10),
+        createdByConnection = if (isNull(11)) null else getString(11),
+        acceptedAtMillis = if (isNull(12)) null else getLong(12),
+        syncedRevision = if (isNull(13)) null else getLong(13),
     )
 
     @Synchronized
@@ -486,9 +496,78 @@ internal class VoiceHistory(
             put("draft", false)
             put("format_json", log.formatJson)
             put("legacy_updated_at", log.legacyUpdatedAt)
+            put("created_by_label", log.createdByLabel)
+            put("created_by_client", log.createdByClient)
+            put("created_by_connection", log.createdByConnection)
+            put("accepted_at_ms", log.acceptedAtMillis)
+            put("synced_revision", log.syncedRevision)
         })
         note.changes.forEach { insertChange(db, log.id, it) }
     }
+
+    @Synchronized
+    fun applyPulledChanges(expectedCursor: String?, page: SyncedChangesPage): Int {
+        val stage = checkNotNull(migrationStage)
+        open()
+        val db = database.writableDatabase
+        var inserted = 0
+        val gap = burstGapMillis()
+        db.stageTransaction {
+            for (change in page.changes) {
+                val text = change.text
+                val provenance = change.provenance
+                if (change.deleted || text == null || provenance == null || change.hasMigrationPayload) continue
+                if (!SAFE_ID.matches(change.noteId) || text.toByteArray().size > MAX_NOTE_UTF8_BYTES) continue
+                if (noteExists(db, change.noteId) || stage.hasRecordedDeletion(db, change.noteId)) continue
+                val createdAtMillis = (provenance.createdAtMillis
+                    ?: provenance.sourceCreatedAtMillis
+                    ?: provenance.acceptedAtMillis
+                    ?: System.currentTimeMillis()).coerceAtLeast(0L)
+                val zoneId = provenance.captureZone?.takeIf { runCatching { ZoneId.of(it) }.isSuccess } ?: "UTC"
+                db.insertOrThrow("text_logs", null, ContentValues().apply {
+                    put("id", change.noteId)
+                    put("started_at", createdAtMillis)
+                    put("zone_id", zoneId)
+                    putNull("trashed_at")
+                    put("text", text)
+                    put("updated_at", createdAtMillis)
+                    put("draft", false)
+                    put("format_json", "")
+                    put("legacy_updated_at", false)
+                    put("created_by_label", provenance.label)
+                    put("created_by_client", provenance.clientName)
+                    put("created_by_connection", provenance.connectionId)
+                    put("accepted_at_ms", provenance.acceptedAtMillis)
+                    put("synced_revision", change.revision)
+                })
+                insertChange(
+                    db,
+                    change.noteId,
+                    NoteChange(
+                        sequence = 1,
+                        groupId = 1,
+                        atMillis = createdAtMillis,
+                        kind = if (text.isNotEmpty()) "insert" else "baseline",
+                        offset = 0,
+                        removed = "",
+                        inserted = text,
+                        gapMillis = if (text.isNotEmpty()) gap else null,
+                    ),
+                )
+                inserted++
+            }
+            if (page.cursor != null && page.cursor != expectedCursor) {
+                stage.advanceCursor(db, expectedCursor, page.cursor)
+            }
+        }
+        if (inserted > 0) refresh()
+        return inserted
+    }
+
+    private fun noteExists(db: SQLiteDatabase, id: String): Boolean = db.rawQuery(
+        "SELECT 1 FROM text_logs WHERE id = ? LIMIT 1",
+        arrayOf(id),
+    ).use { it.moveToFirst() }
 
     @Synchronized
     fun backupEntries(): List<BackupLog> =
@@ -848,7 +927,7 @@ internal class VoiceHistory(
         }
     }
 
-    private class VoiceDatabase(context: Context) : SQLiteOpenHelper(context, "activity-logger.db", null, 3) {
+    private class VoiceDatabase(context: Context) : SQLiteOpenHelper(context, "activity-logger.db", null, 4) {
         override fun onConfigure(db: SQLiteDatabase) {
             db.setForeignKeyConstraintsEnabled(true)
         }
@@ -868,14 +947,24 @@ internal class VoiceHistory(
             )
             createTextTable(db)
             upgradeNoteHistory(db)
+            upgradeNoteProvenance(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            check(oldVersion in 1..2 && newVersion == 3) {
+            check(oldVersion in 1..3 && newVersion == 4) {
                 "No safe migration from $oldVersion to $newVersion. The existing journal was kept."
             }
             if (oldVersion == 1) createTextTable(db)
-            upgradeNoteHistory(db)
+            if (oldVersion < 3) upgradeNoteHistory(db)
+            if (oldVersion < 4) upgradeNoteProvenance(db)
+        }
+
+        private fun upgradeNoteProvenance(db: SQLiteDatabase) {
+            db.execSQL("ALTER TABLE text_logs ADD COLUMN created_by_label TEXT")
+            db.execSQL("ALTER TABLE text_logs ADD COLUMN created_by_client TEXT")
+            db.execSQL("ALTER TABLE text_logs ADD COLUMN created_by_connection TEXT")
+            db.execSQL("ALTER TABLE text_logs ADD COLUMN accepted_at_ms INTEGER")
+            db.execSQL("ALTER TABLE text_logs ADD COLUMN synced_revision INTEGER")
         }
 
         private fun upgradeNoteHistory(db: SQLiteDatabase) {
@@ -924,7 +1013,7 @@ internal class VoiceHistory(
 
     companion object {
         private const val RESTORE_PROMOTION_MARKER = ".restore-promotion"
-        private const val NOTE_COLUMNS = "id, started_at, zone_id, trashed_at, text, updated_at, draft, format_json, legacy_updated_at"
+        private const val NOTE_COLUMNS = "id, started_at, zone_id, trashed_at, text, updated_at, draft, format_json, legacy_updated_at, created_by_label, created_by_client, created_by_connection, accepted_at_ms, synced_revision"
         private val SAFE_ID = Regex("[A-Za-z0-9_-]{1,128}")
         const val TRASH_WINDOW_MILLIS = 24 * 60 * 60 * 1_000L
 

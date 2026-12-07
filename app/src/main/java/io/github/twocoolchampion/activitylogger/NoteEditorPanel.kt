@@ -114,6 +114,14 @@ internal fun NoteEditorPanel(
             Text(notice?.message ?: "This note has reached its 512 KB size limit.",
                 modifier = Modifier.padding(horizontal = 10.dp), color = MaterialTheme.colorScheme.error)
         }
+        noteAuthorBadge(editor.createdByLabel, editor.createdByClient)?.let { badge ->
+            Text(
+                badge,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         AndroidView(
             factory = { context ->
                 NativeNoteField(context).apply {

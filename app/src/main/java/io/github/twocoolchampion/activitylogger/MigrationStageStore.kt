@@ -223,6 +223,13 @@ internal class MigrationStageStore(
         }
     }
 
+    fun advanceCursor(db: SQLiteDatabase, expectedCursor: String?, nextCursor: String) {
+        check(db.inTransaction())
+        val activation = checkNotNull(activation(db))
+        check(activation.cursor == expectedCursor) { "Cloud sync cursor changed concurrently." }
+        db.execSQL("UPDATE migration_stage_activation SET cursor = ? WHERE slot = 1", arrayOf(nextCursor))
+    }
+
     fun rejectActivation(checkpoint: MigrationStageCheckpoint) {
         val db = writableDatabase()
         db.stageTransaction {
@@ -368,7 +375,9 @@ internal class MigrationStageStore(
             stageManifest(beginning) == activated.checkpoint.manifest) {
             "The verified activation or recovery records are incomplete on this device."
         }
-        val local = localNotes.associate { it.log.id to payloadDigest(it.stageJson().toString()) }
+        val local = localNotes
+            .filter { it.log.id in current || it.log.syncedRevision == null }
+            .associate { it.log.id to payloadDigest(it.stageJson().toString()) }
         check(local == current.filterValues { it != null }) { "The saved journal differs from its local migration history." }
         val manifest = payloadDigest(buildString {
             append("return-to-local-v1\n${receipt.cursor}\n${receipt.through}\n$sequence\n")

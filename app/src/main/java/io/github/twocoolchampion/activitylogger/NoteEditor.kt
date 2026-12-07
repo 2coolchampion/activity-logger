@@ -21,6 +21,8 @@ internal data class NoteEditor(
     val editOffset: Int? = null,
     val editRemovedCount: Int? = null,
     val editedAtMillis: Long? = null,
+    val createdByLabel: String? = null,
+    val createdByClient: String? = null,
 ) {
     companion object {
         fun new(text: String = "") =
@@ -30,7 +32,12 @@ internal data class NoteEditor(
             )
 
         fun from(note: TextLog) =
-            NoteEditor(note.id, note.text, note.startedAtMillis, note.zoneId, note.draft, formatJson = note.formatJson)
+            NoteEditor(
+                note.id, note.text, note.startedAtMillis, note.zoneId, note.draft,
+                formatJson = note.formatJson,
+                createdByLabel = note.createdByLabel,
+                createdByClient = note.createdByClient,
+            )
     }
 }
 
