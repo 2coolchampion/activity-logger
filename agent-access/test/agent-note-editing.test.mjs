@@ -173,7 +173,7 @@ test('agent note editing, write-capable note_id/revision reads, optimistic confl
     });
     assert.equal(crossConn.isError, true);
 
-    // 5. Stale base_revision = 1 returns structured conflict without overwriting rev 2.
+    // 5. Stale base_revision = 1 returns structured conflict without overwriting rev 2 or leaking current_text.
     const staleConflict = onlyText(await editor.call('edit_synced_note', {
       note_id: phoneNoteId,
       base_revision: 1,
@@ -184,8 +184,8 @@ test('agent note editing, write-capable note_id/revision reads, optimistic confl
       status: 'conflict',
       note_id: phoneNoteId,
       current_revision: 2,
-      current_text: 'Typed on Android phone. Polished on MacBook Air.',
     });
+    assert.equal('current_text' in staleConflict, false);
 
     // 6. /changes?after=<cursor> returns the agent edit with provenance.
     const changesBody = await (await fetchRoute(`${session}/changes?after=${activated.cursor}`, attempt.credential)).json();

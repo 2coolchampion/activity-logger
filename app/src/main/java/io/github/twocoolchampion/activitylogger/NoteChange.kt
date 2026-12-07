@@ -20,14 +20,15 @@ internal data class NoteChange(
     }
 }
 
-internal fun noteChangeAuthorBadge(authorLabel: String?, authorClient: String?): String? {
+internal fun noteChangeAuthorBadge(authorLabel: String?, authorClient: String?, created: Boolean = false): String? {
     val author = authorLabel?.takeIf { it.isNotBlank() }
         ?: authorClient?.takeIf { it.isNotBlank() }
         ?: return null
-    return "Edited by $author"
+    val verb = if (created) "Created" else "Edited"
+    return "$verb by $author"
 }
 
-internal fun NoteChange.authorBadge(): String? = noteChangeAuthorBadge(authorLabel, authorClient)
+internal fun NoteChange.authorBadge(): String? = noteChangeAuthorBadge(authorLabel, authorClient, created = sequence == 1)
 
 internal data class TextDelta(val offset: Int, val removed: String, val inserted: String) {
     val kind: String get() = when {

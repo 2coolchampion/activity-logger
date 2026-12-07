@@ -54,7 +54,7 @@ export type EditedSyncedNote = {
 
 export type EditSyncedNoteOutcome =
   | { status: 'edited'; note: EditedSyncedNote }
-  | { status: 'conflict'; note_id: string; current_revision: number; current_text: string }
+  | { status: 'conflict'; note_id: string; current_revision: number }
   | { status: 'retired'; note_id: string; deleted_revision: number }
   | { status: 'not_found' }
   | { status: 'inactive' }
@@ -467,7 +467,6 @@ export async function editSyncedNote(
       status: 'conflict',
       note_id: row.note_id,
       current_revision: row.result_revision!,
-      current_text: row.result_text!,
     };
   }
 

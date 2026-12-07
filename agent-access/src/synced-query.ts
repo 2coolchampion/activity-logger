@@ -195,7 +195,6 @@ export function createSyncedQueryServer(
           status: 'conflict',
           note_id: outcome.note_id,
           current_revision: outcome.current_revision,
-          current_text: outcome.current_text,
         });
       }
       const { note } = outcome;

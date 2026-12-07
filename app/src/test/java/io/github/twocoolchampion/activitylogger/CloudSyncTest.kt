@@ -503,6 +503,7 @@ class CloudSyncTest {
         assertEquals(1, history.noteChanges("agent-note-1").size)
         assertEquals("insert", history.noteChanges("agent-note-1").single().kind)
         assertEquals("Created from MacBook Air", history.noteChanges("agent-note-1").single().inserted)
+        assertEquals("Created by MacBook Air", history.noteChanges("agent-note-1").single().authorBadge())
 
         val note2 = checkNotNull(history.getNote("agent-note-2"))
         assertNull(note2.createdByLabel)
