@@ -166,7 +166,55 @@ test('distinct write scope, idempotent agent note creation, provenance, query vi
     }));
     assert.deepEqual(details.notes.map(({ text }) => text), ['Drafted from MacBook Air agent.']);
 
-    // 7. Deactivating the journal blocks further note creation.
+    // 7. Android edits and then trashes the pulled agent-created note via live-batches without conflict.
+    const editedAtMs = Date.parse('2024-06-15T09:00:00+02:00');
+    const editedPayload = JSON.stringify({
+      id: created.note_id,
+      text: 'Edited on Android phone.',
+      formatting: '',
+      created_at_ms: Date.parse(sourceCreatedAt),
+      updated_at_ms: editedAtMs,
+      legacy_saved_time: false,
+      zone_id_at_capture: 'Europe/Zagreb',
+      history: [
+        {
+          sequence: 1, group_id: 1, at_ms: Date.parse(sourceCreatedAt), kind: 'insert',
+          offset_utf16: 0, removed: '', inserted: 'Drafted from MacBook Air agent.', gap_ms: 3000,
+        },
+        {
+          sequence: 2, group_id: 2, at_ms: editedAtMs, kind: 'replace',
+          offset_utf16: 0, removed: 'Drafted from MacBook Air agent.', inserted: 'Edited on Android phone.', gap_ms: 3000,
+        },
+      ],
+    });
+    const editResp = await fetchRoute(`${session}/live-batches`, attempt.credential, {
+      number: 1, sequence: 1, noteId: created.note_id, offset: 0, part: editedPayload, final: true,
+    });
+    assert.equal(editResp.status, 200);
+    assert.deepEqual(await editResp.json(), { acknowledged: 1 });
+
+    const afterEditChanges = await (await fetchRoute(`${session}/changes?after=${created.cursor}`, attempt.credential)).json();
+    assert.equal(afterEditChanges.changes.length, 1);
+    assert.equal(afterEditChanges.changes[0].noteId, created.note_id);
+    assert.equal(afterEditChanges.changes[0].revision, 2);
+    assert.equal(afterEditChanges.changes[0].text, 'Edited on Android phone.');
+
+    const trashResp = await fetchRoute(`${session}/live-batches`, attempt.credential, {
+      number: 2, sequence: 2, noteId: created.note_id, offset: 0, part: null, final: true,
+    });
+    assert.equal(trashResp.status, 200);
+    assert.deepEqual(await trashResp.json(), { acknowledged: 2 });
+
+    const afterTrashChanges = await (await fetchRoute(`${session}/changes?after=${afterEditChanges.cursor}`, attempt.credential)).json();
+    assert.deepEqual(afterTrashChanges.changes, [{ noteId: created.note_id, revision: 3, deleted: true }]);
+
+    // Retired agent-created note is hidden from list_synced_notes.
+    const listedAfterTrash = onlyText(await readOnly.call('list_synced_notes', {
+      execution_id: query.execution_id,
+    }));
+    assert.deepEqual(listedAfterTrash.notes, []);
+
+    // 8. Deactivating the journal blocks further note creation.
     await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
       `UPDATE synced_fixture_journals SET active = 0 WHERE journal = '${journal}'`);
     const inactiveResult = await writeOnly.call('create_synced_note', {

@@ -519,10 +519,10 @@ internal class VoiceHistory(
                 if (change.deleted || text == null || provenance == null || change.hasMigrationPayload) continue
                 if (!SAFE_ID.matches(change.noteId) || text.toByteArray().size > MAX_NOTE_UTF8_BYTES) continue
                 if (noteExists(db, change.noteId) || stage.hasRecordedDeletion(db, change.noteId)) continue
-                val createdAtMillis = provenance.createdAtMillis
+                val createdAtMillis = (provenance.createdAtMillis
                     ?: provenance.sourceCreatedAtMillis
                     ?: provenance.acceptedAtMillis
-                    ?: System.currentTimeMillis()
+                    ?: System.currentTimeMillis()).coerceAtLeast(0L)
                 val zoneId = provenance.captureZone?.takeIf { runCatching { ZoneId.of(it) }.isSuccess } ?: "UTC"
                 db.insertOrThrow("text_logs", null, ContentValues().apply {
                     put("id", change.noteId)
