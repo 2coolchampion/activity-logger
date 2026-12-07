@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   android:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +46,7 @@ jobs:
           ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR: "true"
 
   agent-access:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     defaults:
       run:
