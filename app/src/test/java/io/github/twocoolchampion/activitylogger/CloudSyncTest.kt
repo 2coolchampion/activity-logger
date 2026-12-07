@@ -3,6 +3,7 @@ package io.github.twocoolchampion.activitylogger
 import android.content.ContextWrapper
 import java.io.File
 import java.io.IOException
+import java.time.ZoneId
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -352,6 +353,65 @@ class CloudSyncTest {
             throw migrationStageFailure(503, null)
         })
         assertEquals(CloudSyncOutcome.RETRY, CloudSync.syncNow(history) { unavailableClient })
+        history.close()
+    }
+
+    @Test
+    fun `StagingRequestRejected surfaces friendly expired-approval message and keeps fallback errors`() {
+        val expiredCode = parseStagingErrorCode(409, """{"error":"invalid_approval"}""")
+        assertEquals("invalid_approval", expiredCode)
+        assertEquals(
+            "Sign-in approval expired (5-minute limit). Tap Cancel setup and Sign in as owner again.",
+            StagingRequestRejected(409, expiredCode).message,
+        )
+
+        val enrolledCode = parseStagingErrorCode(409, """{"error":"enrollment_already_recorded"}""")
+        assertEquals(
+            "The stage was authorized. Continue with Start private upload to recover it.",
+            StagingRequestRejected(409, enrolledCode).message,
+        )
+
+        val otherConflictCode = parseStagingErrorCode(409, """{"error":"request_unavailable"}""")
+        assertEquals("request_unavailable", otherConflictCode)
+        assertEquals(
+            "The private staging service returned HTTP 409.",
+            StagingRequestRejected(409, otherConflictCode).message,
+        )
+
+        assertNull(parseStagingErrorCode(409, "not-json"))
+        assertNull(parseStagingErrorCode(409, """{"error":null}"""))
+        assertNull(parseStagingErrorCode(500, """{"error":"invalid_approval"}"""))
+        assertEquals(
+            "The private staging service returned HTTP 500.",
+            StagingRequestRejected(500, parseStagingErrorCode(500, """{"error":"invalid_approval"}""")).message,
+        )
+    }
+
+    @Test
+    fun `previewDisplayNotes sorts newest-first without altering canonical checkpoint order`() {
+        val history = freshCloudJournal("preview-display-order")
+        assertTrue(history.saveNote(NoteEditor("note-b", "Oldest note", 1_000L, "UTC", draft = false), done = true, atMillis = 1_000L))
+        assertTrue(history.saveNote(NoteEditor("note-a", "Tied newer A", 2_000L, "UTC", draft = false), done = true, atMillis = 3_000L))
+        assertTrue(history.saveNote(NoteEditor("note-c", "Tied newer C", 2_000L, "UTC", draft = false), done = true, atMillis = 3_000L))
+        assertTrue(history.saveNote(NoteEditor("note-d", "Newest note", 4_000L, "UTC", draft = false), done = true, atMillis = 5_000L))
+
+        val preview = history.textMigrationCheckpoint().preview()
+        val canonicalIds = preview.notes.map { it.log.id }
+        val canonicalCheckpointId = preview.checkpointId
+
+        val displayNotes = previewDisplayNotes(preview)
+        assertEquals(listOf("note-d", "note-c", "note-a", "note-b"), displayNotes.map { it.log.id })
+
+        // Canonical preview list and checkpoint hash must remain unchanged.
+        assertEquals(canonicalIds, preview.notes.map { it.log.id })
+        assertEquals(canonicalCheckpointId, history.textMigrationCheckpoint().preview().checkpointId)
+
+        val newestLog = displayNotes.first().log
+        assertTrue(previewNoteTimestampLabel(newestLog, ZoneId.of("UTC")).startsWith("Edited "))
+        assertTrue(
+            previewNoteTimestampLabel(newestLog.copy(legacyUpdatedAt = true), ZoneId.of("UTC"))
+                .startsWith("Last saved "),
+        )
         history.close()
     }
 

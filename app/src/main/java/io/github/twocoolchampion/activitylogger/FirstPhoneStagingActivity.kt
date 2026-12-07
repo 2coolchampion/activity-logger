@@ -37,6 +37,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import java.io.IOException
+import java.time.Instant
+import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -69,6 +71,7 @@ class FirstPhoneStagingActivity : ComponentActivity() {
             val stage = setup.stage
             val discarded = stage?.stopping == MigrationStageStop.CANCELLED
             val preview = setup.preview
+            val previewNotes = remember(preview) { preview?.let(::previewDisplayNotes).orEmpty() }
             val openSignIn: (String) -> Unit = { url -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
             JournalTheme(JournalAppearance.SYSTEM) {
                 Scaffold { insets ->
@@ -145,8 +148,18 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        if ((stage == null || discarded) && preview != null) items(preview.notes, key = { it.log.id }) { note ->
-                            Text(note.log.text.ifEmpty { "Cleared saved note" })
+                        if ((stage == null || discarded) && preview != null) items(previewNotes, key = { it.log.id }) { note ->
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    previewNoteTimestampLabel(note.log),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    note.log.text.ifEmpty { "Cleared saved note" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            }
                         }
                     }
                 }
@@ -172,7 +185,7 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                         onDismissRequest = { stopReview = null },
                         title = { Text(if (rollback) "Return to local use?" else "Discard private upload?") },
                         text = { Text(if (rollback) {
-                            "Close cloud access and check pending saves. Your local journal stays available and the cloud copy is kept for separate disposal."
+                            "Turning off cloud sync permanently closes cloud access for this journal (primary-journal). It cannot be re-enabled from the app without resetting or reconfiguring RELEASE_SYNC_JOURNAL on Cloudflare. Pending saves will be checked, your local notes stay on this device, and the cloud copy is kept for separate disposal."
                         } else {
                             "Remove the private upload from the cloud. Your saved notes stay on this device."
                         }) },
@@ -444,6 +457,17 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             }
         }
     }
+}
+
+internal fun previewDisplayNotes(preview: TextMigrationPreview): List<MigrationNote> =
+    preview.notes.sortedWith(
+        compareByDescending<MigrationNote> { it.log.updatedAtMillis }
+            .thenByDescending { it.log.id },
+    )
+
+internal fun previewNoteTimestampLabel(log: TextLog, zone: ZoneId = ZoneId.systemDefault()): String {
+    val date = feedDateFormat.format(Instant.ofEpochMilli(log.updatedAtMillis).atZone(zone))
+    return if (log.legacyUpdatedAt) "Last saved $date" else "Edited $date"
 }
 
 @Composable

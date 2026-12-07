@@ -61,10 +61,25 @@ internal data class FirstPhoneAttempt(
     }
 }
 
-internal class StagingRequestRejected(val status: Int, code: String?) : IOException(
-    if (code == "enrollment_already_recorded") "The stage was authorized. Continue with Start private upload to recover it."
-    else "The private staging service returned HTTP $status.",
+internal class StagingRequestRejected(val status: Int, val code: String?) : IOException(
+    stagingRejectionMessage(status, code),
 )
+
+internal fun stagingRejectionMessage(status: Int, code: String?): String = when {
+    status == 409 && code == "invalid_approval" ->
+        "Sign-in approval expired (5-minute limit). Tap Cancel setup and Sign in as owner again."
+    code == "enrollment_already_recorded" ->
+        "The stage was authorized. Continue with Start private upload to recover it."
+    else -> "The private staging service returned HTTP $status."
+}
+
+internal fun parseStagingErrorCode(status: Int, errorBody: String?): String? {
+    if (status != 409 || errorBody.isNullOrBlank()) return null
+    return runCatching {
+        val json = JSONObject(errorBody)
+        if (json.isNull("error")) null else json.optString("error").takeIf(String::isNotEmpty)
+    }.getOrNull()
+}
 
 internal class FirstPhoneStagingClient(private val connection: CloudSyncConnection) {
     fun cancel(attempt: FirstPhoneAttempt) {
@@ -130,14 +145,14 @@ internal class FirstPhoneStagingClient(private val connection: CloudSyncConnecti
             }
             val status = http.responseCode
             if (status != 200) {
-                val code = if (status == 409) runCatching {
-                    http.errorStream?.bufferedReader()?.use { reader ->
+                val errorBody = if (status == 409) runCatching {
+                    http.errorStream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
                         val text = CharArray(512)
                         val count = reader.read(text)
-                        if (count > 0) JSONObject(String(text, 0, count)).getString("error") else null
+                        if (count > 0) String(text, 0, count) else null
                     }
                 }.getOrNull() else null
-                throw StagingRequestRejected(status, code)
+                throw StagingRequestRejected(status, parseStagingErrorCode(status, errorBody))
             }
             return http.inputStream.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         } finally {
