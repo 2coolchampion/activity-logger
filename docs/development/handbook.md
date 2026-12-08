@@ -27,10 +27,12 @@ Use the [scope guide](agent-workflow.md) to choose between a single PR, a batche
 - Run ordinary checks from the repository root. Development builds can use a separate device or emulator and a fresh debug key. Use the established key before building an upgrade for the owner's phone.
 
 ```sh
-./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR=true ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 ```
 
-For changes under `agent-access/`, use Node.js 22 or later. Run `npm ci`, `npm run check`, and `npm test` from that directory. The test starts its own local Worker and fixture database. The [agent access guide](../../agent-access/README.md) covers the optional live service.
+Setting `ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR=true` routes Maven Central and Robolectric downloads through Google's official Maven Central mirror to avoid HTTP 429 rate limits in cloud containers (works across Antigravity Remote, Codex Cloud, and any other harness).
+
+For changes under `agent-access/`, use Node.js 22 or later. Run `npm ci`, `npm run check`, and `npm test` from that directory. The test starts its own local Worker and fixture database. In resource-constrained cloud VMs (e.g., 2 CPUs / 7 GB RAM), run `./gradlew` and `npm test` **sequentially, not in parallel**, so local Wrangler Workers do not hit CPU/RAM contention timeouts. The [agent access guide](../../agent-access/README.md) covers the optional live service.
 
 ### Credentials that travel separately
 
