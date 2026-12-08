@@ -95,7 +95,7 @@ export async function registerClient(origin) {
   return { clientId: registration.client_id, redirectUri };
 }
 
-export async function authorize(t, worker, registration, scope, { offline = true, connectionLabel } = {}) {
+export async function authorize(t, worker, registration, scope, { offline = true, connectionLabel, grantWrite = false } = {}) {
   const { origin, ownerCode } = worker;
   const { clientId, redirectUri } = registration;
   const resource = `${origin}/mcp`;
@@ -114,6 +114,7 @@ export async function authorize(t, worker, registration, scope, { offline = true
   assert.ok(cookie && handle);
   const fields = { handle, code: ownerCode, decision: 'approve' };
   if (connectionLabel !== undefined) fields.connection_label = connectionLabel;
+  if (grantWrite) fields.grant_write = '1';
   const completed = await fetch(url, {
     method: 'POST', redirect: 'manual', headers: { Cookie: cookie, Origin: origin },
     body: new URLSearchParams(fields),

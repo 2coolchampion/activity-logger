@@ -227,7 +227,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
       scope.push(readScope);
     } else {
       if (requested.read) scope.push(syncedScope);
-      if (requested.write) scope.push(syncedWriteScope);
+      if (requested.write || form.get('grant_write') === '1') scope.push(syncedWriteScope);
     }
     if (approved.request.scope.includes(offlineScope)) scope.push(offlineScope);
     let connection: Connection | undefined;
@@ -296,6 +296,7 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   <form method="post">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     ${synced ? '<p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>' : ''}
+    ${synced && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>
     <button name="decision" value="approve">${approveLabel}</button>
     <button name="decision" value="deny">Deny</button>
