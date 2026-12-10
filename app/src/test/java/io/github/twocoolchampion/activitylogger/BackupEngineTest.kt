@@ -274,9 +274,9 @@ class BackupEngineTest {
         source.restoreFrom { stage -> bootstrap.restore(bootstrap.generations().single(), stage) }
         val engine = BackupEngine(drive, folder.newFolder("cache"), source::audioFile, ::expectTestRecording)
         val editor = NoteEditor.new().copy(text = "abcd")
-        source.saveNote(editor, false, 400)
-        source.saveNote(editor.copy(text = "abc"), false, 500)
-        source.saveNote(editor.copy(text = "abc", formatJson = """[["b",0,2]]"""), true, 600)
+        source.saveFixtureNote(editor, false, 400)
+        source.saveFixtureNote(editor.copy(text = "abc"), false, 500)
+        source.saveFixtureNote(editor.copy(text = "abc", formatJson = """[["b",0,2]]"""), true, 600)
         val expected = source.backupEntries().sortedBy(BackupLog::id)
         engine.backUp(expected, 1_000)
         val generation = engine.generations().first()

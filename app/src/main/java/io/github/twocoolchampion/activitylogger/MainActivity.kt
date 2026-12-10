@@ -44,7 +44,6 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -56,7 +55,6 @@ open class MainActivity : ComponentActivity() {
 
     private lateinit var history: VoiceHistory
     private lateinit var playback: VoicePlayback
-    private lateinit var noteAutosave: NoteAutosave
     private lateinit var noteSession: NoteEditorSession
     private val journalUndo = MutableStateFlow<JournalUndo?>(null)
     private var pendingStart = false
@@ -89,7 +87,6 @@ open class MainActivity : ComponentActivity() {
         playback = VoicePlayback(this) { notice.value = ScreenNotice(it) }
         val journalApp = application as ActivityLoggerApplication
         history = journalApp.voiceHistory
-        noteAutosave = journalApp.noteAutosave
         noteSession = journalApp.noteEditorSession
         val waveforms = journalApp.waveforms
         if (noteSession.editor.value == null) {
@@ -216,9 +213,9 @@ open class MainActivity : ComponentActivity() {
                         journalUndo = journalUndo.collectAsStateWithLifecycle().value,
                         onNewNote = { seed -> openNote(seed = seed) },
                         onEditNote = { id -> openNote(existingId = id) },
-                        onNoteChange = ::changeNote,
+                        onNoteChange = noteSession::change,
                         onFinishNote = ::finishNote,
-                        loadHistory = ::loadNoteHistory,
+                        loadHistory = noteSession::loadHistory,
                         onMoveToTrash = ::deleteLogs,
                         onDeletePermanently = { ids ->
                             if (playback.status.value?.id in ids) playback.stop()
@@ -232,7 +229,8 @@ open class MainActivity : ComponentActivity() {
                         playback = playback,
                         waveformFile = history::audioFile,
                         waveforms = waveforms,
-                        notice = notice.collectAsStateWithLifecycle().value,
+                        notice = noteSession.notice.collectAsStateWithLifecycle().value
+                            ?: notice.collectAsStateWithLifecycle().value,
                         onRecord = {
                             pendingStart = true
                             startWhenVisible()
@@ -355,7 +353,7 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openNote(existingId: String? = null, seed: String? = null, recovered: Boolean = false) {
+    private fun openNote(existingId: String? = null, seed: String? = null) {
         if (noteSession.opening || noteSession.editor.value != null) return
         notice.value = null
         playback.stop()
@@ -368,10 +366,7 @@ open class MainActivity : ComponentActivity() {
                 if (savedNote == null && existingId != null) {
                     notice.value = ScreenNotice("This note is no longer available.")
                 } else {
-                    noteSession.lastWrite = null
-                    noteSession.editor.value = savedNote?.let(NoteEditor::from) ?: NoteEditor.new(seed.orEmpty()).let {
-                        if (recovered) it.copy(unsavedSeed = null) else it
-                    }
+                    noteSession.open(savedNote?.let(NoteEditor::from) ?: NoteEditor.new(seed.orEmpty()))
                 }
             } catch (error: Exception) {
                 Log.w("NoteEditor", "Could not open note", error)
@@ -382,53 +377,13 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun changeNote(text: String, formatJson: String, offset: Int?, removedCount: Int?) {
-        val editor = noteSession.editor.value ?: return
-        if (noteSession.saving.value) return
-        if (text.toByteArray().size > MAX_NOTE_UTF8_BYTES) {
-            notice.value = ScreenNotice("This note has reached its 512 KB size limit.")
-            return
-        }
-        if (text == editor.text && formatJson == editor.formatJson) return
-        notice.value = null
-        val updated = editor.copy(
-            text = text,
-            formatJson = formatJson,
-            editedAtMillis = if (text != editor.text) System.currentTimeMillis() else editor.editedAtMillis,
-            editOffset = offset,
-            editRemovedCount = removedCount,
-        )
-        noteSession.editor.value = updated
-        val noticeTarget = notice
-        val write = noteAutosave.submit(updated)
-        noteSession.lastWrite = write
-        write.invokeOnCompletion { error ->
-            if (error != null) noticeTarget.value = ScreenNotice("Couldn’t autosave this edit. Try again before closing.")
-        }
-    }
-
-    private suspend fun loadNoteHistory(id: String): List<NoteChange> {
-        noteSession.lastWrite?.await()
-        return withContext(Dispatchers.IO) { history.noteChanges(id) }
-    }
-
     private fun finishNote() {
-        val editor = noteSession.editor.value ?: return
-        if (noteSession.saving.value) return
-        noteSession.saving.value = true
+        val finish = noteSession.finish()
+        notice.value = null
+        if (finish == null) return
         lifecycleScope.launch {
-            try {
-                val saved = noteAutosave.submit(editor, done = true).await()
-                noteSession.editor.value = null
-                notice.value = null
-                if (saved && editor.draft) {
-                    journalUndo.value = JournalUndo(setOf(editor.id), deleted = false, SystemClock.elapsedRealtime())
-                }
-            } catch (error: Exception) {
-                Log.w("NoteEditor", "Could not finish note", error)
-                notice.value = ScreenNotice("Couldn’t save this edit. Your note is still open.")
-            } finally {
-                noteSession.saving.value = false
+            finish.await()?.let { saved ->
+                journalUndo.value = JournalUndo(setOf(saved.id), deleted = false, SystemClock.elapsedRealtime())
             }
         }
     }
@@ -488,13 +443,6 @@ class WidgetRecordingActivity : MainActivity() {
 
 class WidgetNoteActivity : MainActivity() {
     override val noteFromWidget = true
-}
-
-internal class NoteEditorSession {
-    val editor = MutableStateFlow<NoteEditor?>(null)
-    val saving = MutableStateFlow(false)
-    var lastWrite: Deferred<Boolean>? = null
-    @Volatile var opening = false
 }
 
 internal data class JournalUndo(val ids: Set<String>, val deleted: Boolean, val startedAtMillis: Long) {

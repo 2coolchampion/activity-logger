@@ -112,6 +112,20 @@ internal class MigrationStageStore(
         ).use { it.moveToFirst() }
     }
 
+    /** Only an unbroken chain of successful local acknowledgments can advance an editor's base. */
+    fun hasAcknowledgedRevisions(db: SQLiteDatabase, noteId: String, from: Long, to: Long): Boolean {
+        if (from >= to) return false
+        return db.rawQuery(
+            """SELECT count(DISTINCT event.base_revision) FROM migration_stage_events event
+               WHERE event.note_id = ? AND event.deleted = 0 AND event.base_revision >= ? AND event.base_revision < ?
+                 AND event.sequence > (SELECT through_event FROM migration_stage_activation WHERE slot = 1)
+                 AND event.sequence <= (SELECT sequence FROM migration_stage_session WHERE slot = 1)
+                 AND NOT EXISTS (SELECT 1 FROM migration_stage_conflicts WHERE sequence = event.sequence)
+                 AND NOT EXISTS (SELECT 1 FROM migration_stage_recovery WHERE sequence = event.sequence)""",
+            arrayOf(noteId, from.toString(), to.toString()),
+        ).use { rows -> rows.moveToFirst() && rows.getLong(0) == to - from }
+    }
+
     fun recordPulledConflict(db: SQLiteDatabase, noteId: String, revision: Long, localText: String) {
         check(db.inTransaction())
         db.insertOrThrow("migration_stage_pulled_conflicts", null, ContentValues().apply {

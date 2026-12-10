@@ -14,7 +14,7 @@ android {
         applicationId = "io.github.twocoolchampion.activitylogger"
         minSdk = 26
         targetSdk = 36
-        versionCode = 15
+        versionCode = 16
         versionName = "0.6.0"
         buildConfigField("boolean", "ENABLE_CLOUD_SYNC", "true")
     }
@@ -35,6 +35,7 @@ android {
     }
 
     testOptions {
+        unitTests.isIncludeAndroidResources = true
         unitTests.all {
             val testHome = gradle.gradleUserHomeDir.resolve("robolectric")
             it.doFirst { testHome.mkdirs() }
@@ -74,4 +75,5 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16.1")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
 }

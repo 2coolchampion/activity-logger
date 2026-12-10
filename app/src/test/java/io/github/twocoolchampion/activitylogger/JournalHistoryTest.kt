@@ -28,14 +28,14 @@ class JournalHistoryTest {
     @Test
     fun `a typed note reopens with its content and Done keeps a single log`() {
         val draft = NoteEditor.new().copy(text = "Spent 20 minutes walking.")
-        assertTrue(history.saveNote(draft, done = false))
+        assertTrue(history.saveFixtureNote(draft, done = false))
 
         val restarted = VoiceHistory(context)
         val latest = restarted.latestDraft()!!
         assertEquals(draft.id, latest.id)
         assertEquals("Spent 20 minutes walking.", latest.text)
 
-        assertTrue(restarted.saveNote(NoteEditor.from(latest).copy(text = "Walked to the library."), done = true))
+        assertTrue(restarted.saveFixtureNote(NoteEditor.from(latest).copy(text = "Walked to the library."), done = true))
         assertNull(restarted.latestDraft())
         val saved = restarted.journalSnapshot().single() as TextLog
         assertEquals(draft.id, saved.id)
@@ -47,10 +47,10 @@ class JournalHistoryTest {
     fun `unused notes and untouched templates stay out of history but clearing typed text is recorded`() {
         val draft = NoteEditor.new()
         val template = NoteEditor.new("Where:\nWhat I noticed:")
-        assertFalse(history.saveNote(draft, done = true))
-        assertFalse(history.saveNote(template, done = true))
-        history.saveNote(draft.copy(text = "Started typing"), done = false)
-        assertTrue(history.saveNote(draft, done = true))
+        assertFalse(history.saveFixtureNote(draft, done = true))
+        assertFalse(history.saveFixtureNote(template, done = true))
+        history.saveFixtureNote(draft.copy(text = "Started typing"), done = false)
+        assertTrue(history.saveFixtureNote(draft, done = true))
         assertEquals("", (history.journalSnapshot().single() as TextLog).text)
         assertEquals(listOf("insert", "delete"), history.noteChanges(draft.id).map { it.kind })
     }
@@ -58,7 +58,7 @@ class JournalHistoryTest {
     @Test
     fun `restoring a note from trash keeps its original text and time`() {
         val editor = NoteEditor.new().copy(text = "Recorded a short reminder")
-        history.saveNote(editor, done = true)
+        history.saveFixtureNote(editor, done = true)
         val original = history.journalSnapshot().single()
         val trashedAt = 80_000_000L
         history.moveToTrash(original.id, trashedAt)
@@ -71,7 +71,7 @@ class JournalHistoryTest {
     @Test
     fun `batch trash and undo affect only the selected notes`() {
         val editors = List(3) { index -> NoteEditor.new().copy(text = "Note $index") }
-        editors.forEach { history.saveNote(it, done = true) }
+        editors.forEach { history.saveFixtureNote(it, done = true) }
         val selected = editors.take(2).mapTo(mutableSetOf()) { it.id }
         val now = 1_800_000_000_000L
 
@@ -85,8 +85,8 @@ class JournalHistoryTest {
     fun `permanent deletion removes expired trashed notes but cannot delete active notes`() {
         val trashed = NoteEditor.new().copy(text = "Trashed note")
         val active = NoteEditor.new().copy(text = "Active note")
-        history.saveNote(trashed, done = true)
-        history.saveNote(active, done = true)
+        history.saveFixtureNote(trashed, done = true)
+        history.saveFixtureNote(active, done = true)
         history.moveToTrash(trashed.id, 100L)
 
         history.deletePermanently(setOf(trashed.id, active.id))
@@ -123,7 +123,7 @@ class JournalHistoryTest {
         legacyFile.writeBytes(sample)
 
         history.open()
-        history.saveNote(NoteEditor.new().copy(text = "A new note"), done = true)
+        history.saveFixtureNote(NoteEditor.new().copy(text = "A new note"), done = true)
 
         val migrated = history.voiceSnapshot().first()
         assertEquals("legacy", migrated.id)
@@ -257,7 +257,7 @@ class JournalHistoryTest {
             assertThrows(IllegalStateException::class.java) {
                 history.restoreFrom { stage ->
                     File(stage, "recordings/voice.m4a").writeBytes(byteArrayOf(1, 2))
-                    assertTrue(worker.submit<Boolean> { history.saveNote(local, done = true) }.get(5, TimeUnit.SECONDS))
+                    assertTrue(worker.submit<Boolean> { history.saveFixtureNote(local, done = true) }.get(5, TimeUnit.SECONDS))
                     StagedJournal(listOf(StagedLog(voice)))
                 }
             }

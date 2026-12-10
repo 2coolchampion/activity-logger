@@ -42,7 +42,7 @@ internal fun NoteEditorPanel(
     editor: NoteEditor,
     saving: Boolean,
     notice: ScreenNotice?,
-    onChange: (String, String, Int?, Int?) -> Unit,
+    onChange: (NoteEditor, String, String, Int?, Int?) -> Unit,
     onDone: () -> Unit,
     loadHistory: suspend (String) -> List<NoteChange>,
     plainTextOnly: Boolean = false,
@@ -60,7 +60,6 @@ internal fun NoteEditorPanel(
             JournalBackButton(enabled = !saving, onClick = onBack)
             if (plainTextOnly) {
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDone, enabled = !saving) { Text("Done") }
             } else {
                 Box {
                     val heading = when {
@@ -109,6 +108,7 @@ internal fun NoteEditorPanel(
                     Icon(painterResource(R.drawable.ic_note_history), contentDescription = "Note history")
                 }
             }
+            TextButton(onClick = onDone, enabled = !saving) { Text("Done") }
         }
         if (notice != null || sizeWarning) {
             Text(notice?.message ?: "This note has reached its 512 KB size limit.",
@@ -126,10 +126,6 @@ internal fun NoteEditorPanel(
             factory = { context ->
                 NativeNoteField(context).apply {
                     onStyleSelection = { selectedStyles = it }
-                    onDocumentChange = { words, format, start, count ->
-                        sizeWarning = false
-                        notifyChange(words, format, start, count)
-                    }
                     onLimitReached = { sizeWarning = true }
                     bindDocument(editor.text, editor.formatJson)
                     field = this
@@ -146,6 +142,10 @@ internal fun NoteEditorPanel(
                 it.isEnabled = !saving
                 if (it.currentTextColor != foreground) it.setTextColor(foreground)
                 it.bindDocument(editor.text, editor.formatJson)
+                it.onDocumentChange = { words, format, start, count ->
+                    sizeWarning = false
+                    notifyChange(editor, words, format, start, count)
+                }
             },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )

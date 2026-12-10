@@ -19,20 +19,20 @@ class TextMigrationPreviewTest {
     @Test
     fun `preview keeps exact saved text and history at the checkpoint while another connection saves`() {
         val first = NoteEditor("formatted", "🌱 e\u0301\n", 200L, "Pacific/Auckland", draft = false)
-        history.saveNote(first, done = true, atMillis = 300L, burstGapMillis = 150L)
+        history.saveFixtureNote(first, done = true, atMillis = 300L, burstGapMillis = 150L)
         val formatted = first.copy(text = "🌱 e\u0301\n雪", formatJson = "[[\"b\",0,2],[\"i\",3,5]]")
-        history.saveNote(formatted, done = true, atMillis = 350L, burstGapMillis = 150L)
+        history.saveFixtureNote(formatted, done = true, atMillis = 350L, burstGapMillis = 150L)
         val cleared = first.copy(id = "cleared", text = "Clear me")
-        history.saveNote(cleared, done = true, atMillis = 301L)
-        history.saveNote(cleared.copy(text = ""), done = true, atMillis = 351L)
-        history.saveNote(first.copy(id = "draft", draft = true), done = false)
-        history.saveNote(first.copy(id = "trashed"), done = true)
+        history.saveFixtureNote(cleared, done = true, atMillis = 301L)
+        history.saveFixtureNote(cleared.copy(text = ""), done = true, atMillis = 351L)
+        history.saveFixtureNote(first.copy(id = "draft", draft = true), done = false)
+        history.saveFixtureNote(first.copy(id = "trashed"), done = true)
         history.moveToTrash("trashed", 400L)
 
         val checkpoint = history.textMigrationCheckpoint()
         val concurrent = VoiceHistory(context)
         val preview = checkpoint.preview { candidate ->
-            concurrent.saveNote(formatted.copy(text = "🌱 e\u0301\n雪!"), done = true, atMillis = 500L)
+            concurrent.saveFixtureNote(formatted.copy(text = "🌱 e\u0301\n雪!"), done = true, atMillis = 500L)
             candidate
         }
         assertEquals(listOf("cleared", "formatted"), preview.notes.map { it.log.id })
@@ -56,7 +56,7 @@ class TextMigrationPreviewTest {
     @Test
     fun `verification rejects missing extra duplicate or changed notes without changing the source`() {
         val editor = NoteEditor("sample", "🌱", 200L, "UTC", draft = false, formatJson = "[[\"b\",0,2]]")
-        history.saveNote(editor, done = true, atMillis = 300L)
+        history.saveFixtureNote(editor, done = true, atMillis = 300L)
         val checkpoint = history.textMigrationCheckpoint()
         val original = checkpoint.preview()
 
@@ -86,7 +86,7 @@ class TextMigrationPreviewTest {
         val versions = listOf(first, first.copy(text = "B".repeat(first.text.length)),
             first.copy(text = "C".repeat(first.text.length)), first.copy(text = "D".repeat(first.text.length)))
         for ((index, editor) in versions.withIndex()) {
-            assertTrue(history.saveNote(editor, done = true, atMillis = 300L + 10_000 * index, burstGapMillis = 3_000))
+            assertTrue(history.saveFixtureNote(editor, done = true, atMillis = 300L + 10_000 * index, burstGapMillis = 3_000))
             if (index >= 2) {
                 val note = history.textMigrationCheckpoint().preview().notes.single()
                 assertEquals(editor.text, note.log.text)
