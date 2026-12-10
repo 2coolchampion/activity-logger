@@ -378,7 +378,10 @@ internal class VoiceHistory(
 
     /** The change sequence is valid for the duration of [read]. */
     private fun <T> readNoteChanges(id: String, read: (Sequence<NoteChange>) -> T): T =
-        database.readableDatabase.rawQuery(
+        readNoteChanges(database.readableDatabase, id, read)
+
+    private fun <T> readNoteChanges(db: SQLiteDatabase, id: String, read: (Sequence<NoteChange>) -> T): T =
+        db.rawQuery(
             """SELECT sequence, group_id, at_ms, kind, offset, removed, inserted, gap_ms,
                       author_label, author_client, author_connection
                FROM note_changes WHERE note_id = ? ORDER BY sequence""",
@@ -398,10 +401,10 @@ internal class VoiceHistory(
 
     fun saveNote(
         editor: NoteEditor,
-        done: Boolean,
+        publishDraft: Boolean,
         atMillis: Long = editor.editedAtMillis ?: System.currentTimeMillis(),
         burstGapMillis: Long = burstGapMillis(),
-    ): Boolean {
+    ): NoteSaveResult {
         require(editor.text.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "This note exceeds the size limit." }
         require(editor.formatJson.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "This note's formatting exceeds the size limit." }
         require(burstGapMillis > 0)
@@ -410,51 +413,89 @@ internal class VoiceHistory(
             open()
             val db = database.writableDatabase
             // Update the document and append its edit in one transaction, even across database connections.
-            db.beginTransaction()
-            try {
-                val prior = queryNote("WHERE id = ?", arrayOf(editor.id))
-                if (prior?.trashedAtMillis != null) return@synchronized false
-                if (prior == null && (editor.text.isBlank() || editor.text == editor.unsavedSeed)) return@synchronized false
-                val draft = editor.draft && !done
-                val contentChanged = editor.text != prior?.text
-                if (prior != null && !contentChanged && prior.formatJson == editor.formatJson && draft == prior.draft) return@synchronized true
-                val values = ContentValues().apply {
-                    put("format_json", editor.formatJson)
-                    put("draft", draft)
-                    if (contentChanged) {
-                        put("text", editor.text)
-                        put("updated_at", atMillis)
-                        put("legacy_updated_at", false)
+            val result = db.stageTransaction {
+                val prior = queryNote(db, "WHERE id = ?", arrayOf(editor.id))
+                if (!editor.dirty && (!publishDraft || prior?.draft != true)) {
+                    return@stageTransaction NoteSaveResult()
+                }
+                if (!matchesObservation(db, editor.observed, prior)) {
+                    // Keep the formatting in a normal local draft. The existing cloud recovery
+                    // screen also offers the text when the original has an accepted revision.
+                    prior?.syncedRevision?.let { revision ->
+                        migrationStage?.recordPulledConflict(db, editor.id, revision, editor.text)
                     }
+                    val copy = editor.copy(id = UUID.randomUUID().toString(), startedAtMillis = atMillis)
+                    return@stageTransaction NoteSaveResult(
+                        writeNote(db, copy, prior = null, draft = true, atMillis, burstGapMillis),
+                        recovered = true,
+                    )
                 }
-                if (prior == null) {
-                    values.put("id", editor.id)
-                    values.put("started_at", editor.startedAtMillis)
-                    values.put("zone_id", editor.zoneId)
-                    db.insertOrThrow("text_logs", null, values)
-                } else {
-                    db.update("text_logs", values, "id = ?", arrayOf(editor.id))
+                if (prior == null && editor.text.isBlank()) return@stageTransaction NoteSaveResult()
+                val draft = (prior?.draft ?: editor.draft) && !publishDraft
+                val note = writeNote(db, editor, prior, draft, atMillis, burstGapMillis)
+                if (!draft) localOutbox(db)?.let { stage ->
+                    val changes = readNoteChanges(db, note.id) { it.toList() }
+                    stage.record(db, note.id, MigrationNote(note, changes), baseRevision = prior?.syncedRevision)
+                    outboxChanged = true
                 }
-                if (contentChanged) {
-                    val delta = TextDelta.between(prior?.text.orEmpty(), editor.text, editor.editOffset, editor.editRemovedCount)
-                    appendChange(db, editor.id, atMillis, burstGapMillis, delta)
-                }
-                if (!draft) {
-                    val stage = localOutbox(db)
-                    if (stage != null) {
-                        stage.record(db, editor.id, migrationNote(editor.id))
-                        outboxChanged = true
-                    }
-                }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+                NoteSaveResult(note)
             }
-            refresh()
-            true
+            if (result.note != null) refresh()
+            result
         }
-        if (outboxChanged) onMigrationOutboxChanged?.invoke(this)
+        if (outboxChanged) runCatching { onMigrationOutboxChanged?.invoke(this) }
+            .onFailure { Log.w("VoiceHistory", "Could not schedule saved note for sync", it) }
         return saved
+    }
+
+    private fun matchesObservation(db: SQLiteDatabase, observed: NoteBaseline?, prior: TextLog?): Boolean {
+        if (observed == null || prior == null) return observed == null && prior == null
+        if (prior.trashedAtMillis != null || observed.updatedAt != prior.updatedAtMillis ||
+            observed.text != prior.text || observed.formatJson != prior.formatJson
+        ) return false
+        if (observed.revision == prior.syncedRevision) return true
+        val from = observed.revision ?: return false
+        val to = prior.syncedRevision ?: return false
+        return migrationStage?.hasAcknowledgedRevisions(db, prior.id, from, to) == true
+    }
+
+    private fun writeNote(
+        db: SQLiteDatabase,
+        editor: NoteEditor,
+        prior: TextLog?,
+        draft: Boolean,
+        atMillis: Long,
+        burstGapMillis: Long,
+    ): TextLog {
+        val contentChanged = editor.text != prior?.text
+        val values = ContentValues().apply {
+            put("format_json", editor.formatJson)
+            put("draft", draft)
+            if (contentChanged) {
+                put("text", editor.text)
+                put("updated_at", atMillis)
+                put("legacy_updated_at", false)
+            }
+        }
+        if (prior == null) {
+            values.put("id", editor.id)
+            values.put("started_at", editor.startedAtMillis)
+            values.put("zone_id", editor.zoneId)
+            db.insertOrThrow("text_logs", null, values)
+        } else {
+            check(db.update("text_logs", values, "id = ?", arrayOf(editor.id)) == 1)
+        }
+        if (prior == null && editor.text.isEmpty()) {
+            insertChange(db, editor.id, NoteChange.baseline("", atMillis))
+        } else if (contentChanged) {
+            // A recovery draft has no prior text, so the original editor's native edit range does not apply.
+            val delta = TextDelta.between(
+                prior?.text.orEmpty(), editor.text, editor.editOffset.takeIf { prior != null },
+                editor.editRemovedCount.takeIf { prior != null },
+            )
+            appendChange(db, editor.id, atMillis, burstGapMillis, delta)
+        }
+        return checkNotNull(queryNote(db, "WHERE id = ?", arrayOf(editor.id)))
     }
 
     private fun appendChange(db: SQLiteDatabase, id: String, time: Long, gap: Long, delta: TextDelta) {
@@ -523,6 +564,7 @@ internal class VoiceHistory(
         open()
         val db = database.writableDatabase
         var applied = 0
+        var revisionChanged = false
         val gap = burstGapMillis()
         db.stageTransaction {
             for (change in page.changes) {
@@ -625,6 +667,7 @@ internal class VoiceHistory(
                             "id = ?",
                             arrayOf(change.noteId),
                         )
+                        revisionChanged = true
                     }
                 }
             }
@@ -632,7 +675,7 @@ internal class VoiceHistory(
                 stage.advanceCursor(db, expectedCursor, page.cursor)
             }
         }
-        if (applied > 0) refresh()
+        if (applied > 0 || revisionChanged) refresh()
         return applied
     }
 

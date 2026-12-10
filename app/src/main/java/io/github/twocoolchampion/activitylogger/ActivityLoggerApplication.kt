@@ -13,7 +13,6 @@ class ActivityLoggerApplication : Application() {
             onMigrationOutboxChanged = { history -> CloudSync.enqueueIfNeeded(this, history) },
         )
     }
-    internal val noteEditorSession = NoteEditorSession()
-    internal val noteAutosave by lazy { NoteAutosave(voiceHistory) }
+    internal val noteEditorSession by lazy { NoteEditorSession(voiceHistory, NoteAutosave(voiceHistory)) }
     internal val noteSharing = NoteSharing()
 }

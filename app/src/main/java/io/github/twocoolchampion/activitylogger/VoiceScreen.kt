@@ -97,7 +97,7 @@ internal fun VoiceScreen(
     notice: ScreenNotice?,
     onNewNote: (String?) -> Unit,
     onEditNote: (String) -> Unit,
-    onNoteChange: (String, String, Int?, Int?) -> Unit,
+    onNoteChange: (NoteEditor, String, String, Int?, Int?) -> Unit,
     loadHistory: suspend (String) -> List<NoteChange>,
     onFinishNote: () -> Unit,
     onMoveToTrash: (Set<String>) -> Unit,

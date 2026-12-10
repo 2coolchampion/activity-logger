@@ -62,8 +62,8 @@ class RestoreEligibilityTest {
     fun `active notes trash pending recordings and unrecognized files are distinct blockers`() {
         val active = NoteEditor.new().copy(text = "Current")
         val trashed = NoteEditor.new().copy(text = "In Trash")
-        history.saveNote(active, done = true)
-        history.saveNote(trashed, done = true)
+        history.saveFixtureNote(active, done = true)
+        history.saveFixtureNote(trashed, done = true)
         history.moveToTrash(trashed.id, 1_800_000_000_000L)
         val pending = history.begin("pending")
         val orphan = File(requireNotNull(pending.parentFile), "unrecognized.m4a").apply { writeBytes(byteArrayOf(4)) }
@@ -82,15 +82,15 @@ class RestoreEligibilityTest {
     fun `streamed status matches persisted fingerprints and reports later edits`() {
         val active = NoteEditor.new().copy(text = "a")
         val trashed = NoteEditor.new().copy(text = "In Trash")
-        history.saveNote(active, done = false, atMillis = 20)
-        history.saveNote(active.copy(text = "ab", formatJson = """[["b",0,1]]"""), done = true, atMillis = 30)
-        history.saveNote(trashed, done = true, atMillis = 40)
+        history.saveFixtureNote(active, done = false, atMillis = 20)
+        history.saveFixtureNote(active.copy(text = "ab", formatJson = """[["b",0,1]]"""), done = true, atMillis = 30)
+        history.saveFixtureNote(trashed, done = true, atMillis = 40)
         history.moveToTrash(trashed.id, 1_800_000_000_000L)
         val state = DriveBackupState(context)
         state.complete(BackupCommit("generation", 50), DriveBackupState.fingerprints(history.backupEntries()))
 
         assertEquals(0, state.journalStatus(history).pendingCount)
-        history.saveNote(active.copy(text = "ac"), done = true, atMillis = 60)
+        history.saveFixtureNote(active.copy(text = "ac"), done = true, atMillis = 60)
         assertEquals(1, state.journalStatus(history).pendingCount)
     }
 }

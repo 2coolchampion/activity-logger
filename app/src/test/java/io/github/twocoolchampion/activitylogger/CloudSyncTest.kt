@@ -53,7 +53,7 @@ class CloudSyncTest {
         assertEquals(CloudSyncOutcome.IDLE, CloudSync.syncNow(history) { error("Client should not be used while unconnected") })
 
         val note = NoteEditor("note-1", "Initial cloud note", 1_000L, "UTC", draft = false)
-        assertTrue(history.saveNote(note, done = true, atMillis = 2_000L))
+        assertTrue(history.saveFixtureNote(note, done = true, atMillis = 2_000L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
 
         // Unactivated private staging is explicit and must not auto-sync in the background.
@@ -66,7 +66,7 @@ class CloudSyncTest {
         stage.confirmActivation(checkpoint)
 
         val later = NoteEditor("note-2", "Saved while activation was pending", 3_000L, "UTC", draft = false)
-        assertTrue(history.saveNote(later, done = true, atMillis = 4_000L))
+        assertTrue(history.saveFixtureNote(later, done = true, atMillis = 4_000L))
         assertTrue(CloudSync.needsBackgroundWork(stage.status()))
 
         val cursor = "22222222-2222-4222-8222-222222222222"
@@ -97,14 +97,14 @@ class CloudSyncTest {
         val stage = checkNotNull(history.migrationStage)
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
-        assertTrue(history.saveNote(NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
         stage.acknowledge(checkNotNull(stage.nextBatch()))
         val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
         assertTrue(stage.recordVerification(checkpoint))
         stage.confirmActivation(checkpoint)
         stage.recordActivation(checkpoint, "22222222-2222-4222-8222-222222222222")
-        assertTrue(history.saveNote(NoteEditor("note-2", "Queued offline", 3_000L, "UTC", draft = false), done = true, atMillis = 4_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-2", "Queued offline", 3_000L, "UTC", draft = false), done = true, atMillis = 4_000L))
 
         val failingClient = FakeCloudSyncClient(
             connection = connection,
@@ -133,14 +133,14 @@ class CloudSyncTest {
         val stage = checkNotNull(history.migrationStage)
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
-        assertTrue(history.saveNote(NoteEditor("note-1", "Original", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-1", "Original", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
         stage.acknowledge(checkNotNull(stage.nextBatch()))
         val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
         assertTrue(stage.recordVerification(checkpoint))
         stage.confirmActivation(checkpoint)
         stage.recordActivation(checkpoint, "22222222-2222-4222-8222-222222222222")
-        assertTrue(history.saveNote(NoteEditor("note-2", "After removal", 3_000L, "UTC", draft = false), done = true, atMillis = 4_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-2", "After removal", 3_000L, "UTC", draft = false), done = true, atMillis = 4_000L))
 
         assertFalse(stage.recordDeviceRemovalIfRejected(MigrationStageRejected("stage_closed")))
         assertNull(stage.status()?.stopping)
@@ -169,8 +169,8 @@ class CloudSyncTest {
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         val initial = NoteEditor("original-id", "First draft", 1_000L, "Europe/Zagreb", draft = false)
-        assertTrue(history.saveNote(initial, done = true, atMillis = 2_000L))
-        assertTrue(history.saveNote(
+        assertTrue(history.saveFixtureNote(initial, done = true, atMillis = 2_000L))
+        assertTrue(history.saveFixtureNote(
             initial.copy(text = "First draft updated", formatJson = """[["b",0,5]]"""),
             done = true, atMillis = 5_000L,
         ))
@@ -236,7 +236,7 @@ class CloudSyncTest {
         assertFalse(checkNotNull(stage.status()).hasRecoveredEdits)
         assertTrue(stage.recoveredEdits().isEmpty())
 
-        assertTrue(history.saveNote(
+        assertTrue(history.saveFixtureNote(
             NoteEditor.from(restored).copy(text = "Edited after restore"),
             done = true, atMillis = 20_000L,
         ))
@@ -263,17 +263,17 @@ class CloudSyncTest {
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         // No callback before cloud sync staging starts.
-        assertTrue(history.saveNote(NoteEditor("pre-sync", "Local only", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("pre-sync", "Local only", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
         assertEquals(0, notifications)
 
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
 
         // Draft writes do not commit to the outbox.
-        assertTrue(history.saveNote(NoteEditor("draft-note", "Typing…", 3_000L, "UTC", draft = true), done = false, atMillis = 3_500L))
+        assertTrue(history.saveFixtureNote(NoteEditor("draft-note", "Typing…", 3_000L, "UTC", draft = true), done = false, atMillis = 3_500L))
         assertEquals(0, notifications)
 
         // Saving a finished note commits to the outbox and fires the callback.
-        assertTrue(history.saveNote(NoteEditor("saved-note", "Committed after stop", 4_000L, "UTC", draft = true), done = true, atMillis = 4_500L))
+        assertTrue(history.saveFixtureNote(NoteEditor("saved-note", "Committed after stop", 4_000L, "UTC", draft = true), done = true, atMillis = 4_500L))
         assertEquals(1, notifications)
 
         // Trash and restore commit to the outbox and fire the callback.
@@ -326,14 +326,14 @@ class CloudSyncTest {
         val history = freshCloudJournal("http-4xx-handling")
         val stage = checkNotNull(history.migrationStage)
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
-        assertTrue(history.saveNote(NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false), done = true, atMillis = 2_000L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
         stage.acknowledge(checkNotNull(stage.nextBatch()))
         val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
         assertTrue(stage.recordVerification(checkpoint))
         stage.confirmActivation(checkpoint)
         stage.recordActivation(checkpoint, "22222222-2222-4222-8222-222222222222")
-        assertTrue(history.saveNote(NoteEditor("note-2", "Pending note", 3_000L, "UTC", draft = false), done = true, atMillis = 4_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-2", "Pending note", 3_000L, "UTC", draft = false), done = true, atMillis = 4_000L))
 
         val unauthorizedClient = FakeCloudSyncClient(connection = connection, onSend = { _, _ ->
             throw migrationStageFailure(401, "unauthorized")
@@ -392,10 +392,10 @@ class CloudSyncTest {
     @Test
     fun `previewDisplayNotes sorts newest-first without altering canonical checkpoint order`() {
         val history = freshCloudJournal("preview-display-order")
-        assertTrue(history.saveNote(NoteEditor("note-b", "Oldest note", 1_000L, "UTC", draft = false), done = true, atMillis = 1_000L))
-        assertTrue(history.saveNote(NoteEditor("note-a", "Tied newer A", 2_000L, "UTC", draft = false), done = true, atMillis = 3_000L))
-        assertTrue(history.saveNote(NoteEditor("note-c", "Tied newer C", 2_000L, "UTC", draft = false), done = true, atMillis = 3_000L))
-        assertTrue(history.saveNote(NoteEditor("note-d", "Newest note", 4_000L, "UTC", draft = false), done = true, atMillis = 5_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-b", "Oldest note", 1_000L, "UTC", draft = false), done = true, atMillis = 1_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-a", "Tied newer A", 2_000L, "UTC", draft = false), done = true, atMillis = 3_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-c", "Tied newer C", 2_000L, "UTC", draft = false), done = true, atMillis = 3_000L))
+        assertTrue(history.saveFixtureNote(NoteEditor("note-d", "Newest note", 4_000L, "UTC", draft = false), done = true, atMillis = 5_000L))
 
         val preview = history.textMigrationCheckpoint().preview()
         val canonicalIds = preview.notes.map { it.log.id }
@@ -424,7 +424,7 @@ class CloudSyncTest {
         val stage = checkNotNull(history.migrationStage)
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
-        assertTrue(history.saveNote(NoteEditor("phone-1", "From phone", 1_000L, "UTC", draft = false), done = true, atMillis = 1_500L))
+        assertTrue(history.saveFixtureNote(NoteEditor("phone-1", "From phone", 1_000L, "UTC", draft = false), done = true, atMillis = 1_500L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
         stage.acknowledge(checkNotNull(stage.nextBatch()))
         val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
@@ -613,11 +613,11 @@ class CloudSyncTest {
 
         // 1. Start and type a note on Android with multiple detailed typing steps.
         val editor1 = NoteEditor("phone-note-5", "Walked", 1_000L, "Europe/Zagreb", draft = true)
-        assertTrue(history.saveNote(editor1, done = false, atMillis = 1_200L))
+        assertTrue(history.saveFixtureNote(editor1, done = false, atMillis = 1_200L))
         val editor2 = editor1.copy(text = "Walked to the park", editOffset = 6, editRemovedCount = 0)
-        assertTrue(history.saveNote(editor2, done = false, atMillis = 1_600L))
+        assertTrue(history.saveFixtureNote(editor2, done = false, atMillis = 1_600L))
         val editor3 = editor2.copy(text = "Walked to the park today.", editOffset = 18, editRemovedCount = 0)
-        assertTrue(history.saveNote(editor3, done = true, atMillis = 6_000L))
+        assertTrue(history.saveFixtureNote(editor3, done = true, atMillis = 6_000L))
 
         val beforeChanges = history.noteChanges("phone-note-5")
         assertEquals(3, beforeChanges.size)
@@ -714,7 +714,7 @@ class CloudSyncTest {
         )
 
         // 4. Subsequent Android edit carries baseRevision = 2, does not merge into agent group, and advances syncedRevision to 3.
-        assertTrue(history.saveNote(
+        assertTrue(history.saveFixtureNote(
             NoteEditor.from(updated).copy(text = updated.text + " Done."),
             done = true,
             atMillis = 20_500L,
@@ -748,7 +748,7 @@ class CloudSyncTest {
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         val initial = NoteEditor("conflict-note", "Shared baseline", 1_000L, "UTC", draft = false)
-        assertTrue(history.saveNote(initial, done = true, atMillis = 1_500L))
+        assertTrue(history.saveFixtureNote(initial, done = true, atMillis = 1_500L))
         history.startMigrationUpload(history.textMigrationCheckpoint().preview().checkpointId, connection, "11111111-1111-4111-8111-111111111111")
         stage.acknowledge(checkNotNull(stage.nextBatch()))
         val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
@@ -759,7 +759,7 @@ class CloudSyncTest {
         stage.recordActivation(checkpoint, startCursor)
 
         // Android edits offline while an agent concurrently moves the note to rev 2.
-        assertTrue(history.saveNote(
+        assertTrue(history.saveFixtureNote(
             initial.copy(text = "Android offline edit"),
             done = true,
             atMillis = 5_000L,
@@ -803,7 +803,7 @@ class CloudSyncTest {
         assertEquals(listOf("Android offline edit"), stage.recoveredEdits())
 
         // Case 2: Pull arrives while another local offline edit is still unsent in the outbox.
-        assertTrue(history.saveNote(
+        assertTrue(history.saveFixtureNote(
             NoteEditor.from(checkNotNull(history.getNote("conflict-note"))).copy(text = "Second unsent phone edit"),
             done = true,
             atMillis = 10_000L,
