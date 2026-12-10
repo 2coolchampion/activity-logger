@@ -199,7 +199,7 @@ open class MainActivity : ComponentActivity() {
                     },
                     onSettings = ::openAppSettings,
                     onFirstPhoneStaging =
-                        if (BuildConfig.ENABLE_CLOUD_SYNC && !recordFromWidget && !noteFromWidget)
+                        if (BuildConfig.ENABLE_CLOUD_SYNC)
                             ({
                                 startActivity(
                                     Intent(this@MainActivity, FirstPhoneStagingActivity::class.java)

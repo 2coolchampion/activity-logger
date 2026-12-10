@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
@@ -289,25 +291,31 @@ private fun JournalContent(
         gesturesEnabled = journalVisible && !selecting,
         drawerContent = {
             ModalDrawerSheet {
-                Text(
-                    "Activity Logger",
-                    Modifier.padding(20.dp),
-                    style = MaterialTheme.typography.titleLarge,
-                )
                 fun navigate(action: () -> Unit) {
                     scope.launch {
                         drawer.close()
                         action()
                     }
                 }
-                TextButton(onClick = { navigate(onBackup) }) { Text("Backup and restore") }
-                TextButton(onClick = { navigate(onAppearance) }) { Text("Appearance and previews") }
-                TextButton(onClick = { navigate { showTrash = true } }) { Text("Trash") }
-                TextButton(onClick = { navigate(onHistorySettings) }) { Text("Note history") }
-                if (onFirstPhoneStaging != null) {
-                    TextButton(onClick = { navigate(onFirstPhoneStaging) }) { Text("Cloud sync") }
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Activity Logger",
+                        Modifier.padding(20.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    TextButton(onClick = { navigate(onBackup) }) { Text("Backup and restore") }
+                    TextButton(onClick = { navigate(onAppearance) }) {
+                        Text("Appearance and previews")
+                    }
+                    TextButton(onClick = { navigate { showTrash = true } }) { Text("Trash") }
+                    TextButton(onClick = { navigate(onHistorySettings) }) { Text("Note history") }
+                    if (onFirstPhoneStaging != null) {
+                        TextButton(onClick = { navigate(onFirstPhoneStaging) }) {
+                            Text("Cloud sync")
+                        }
+                    }
+                    if (extras != null) Box(Modifier.padding(horizontal = 16.dp)) { extras() }
                 }
-                if (extras != null) Box(Modifier.padding(horizontal = 16.dp)) { extras() }
             }
         },
     ) {
