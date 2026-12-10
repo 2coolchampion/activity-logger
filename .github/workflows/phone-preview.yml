@@ -36,19 +36,33 @@ jobs:
           set -euo pipefail
           [[ "$PR" =~ ^[1-9][0-9]*$ && "$COMMIT" =~ ^[0-9a-f]{40}$ ]]
           pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
-          jq -e --arg sha "$COMMIT" --arg repo "$GITHUB_REPOSITORY" '
-            .state == "open" and .base.ref == "main" and
+          if ! jq -e --arg sha "$COMMIT" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and (.draft // false) == false and .base.ref == "main" and
             .head.repo.full_name == $repo and .head.sha == $sha
-          ' <<< "$pr" >/dev/null
-          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -X GET \
-            -f event=pull_request -f head_sha="$COMMIT" -F per_page=20)"
-          if ! jq -e --argjson pr "$PR" '
-            any(.workflow_runs[]; .conclusion == "success" and
-              any(.pull_requests[]; .number == $pr))
-          ' <<< "$runs" >/dev/null; then
-            echo "Wait for PR checks on this commit to pass."
+          ' <<< "$pr" >/dev/null; then
+            echo "PR #$PR must be open and ready for review, target main, and have $COMMIT as its head in $GITHUB_REPOSITORY."
             exit 1
           fi
+          runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -X GET \
+            -f event=pull_request -f head_sha="$COMMIT" -F per_page=20)"
+          run_ids="$(jq -r --arg sha "$COMMIT" --argjson pr "$PR" '
+            .workflow_runs[]
+            | select(.head_sha == $sha and .conclusion == "success" and
+                any(.pull_requests[]; .number == $pr))
+            | .id
+          ' <<< "$runs")"
+          for run_id in $run_ids; do
+            jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100")"
+            if jq -es '
+              def passed($name):
+                any(.[].jobs[]; .name == $name and .status == "completed" and .conclusion == "success");
+              passed("android") and passed("agent-access")
+            ' <<< "$jobs" >/dev/null; then
+              exit 0
+            fi
+          done
+          echo "No successful CI run for PR #$PR at $COMMIT has both android and agent-access completed successfully."
+          exit 1
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.commit }}
@@ -109,6 +123,18 @@ jobs:
             exit 1
           fi
           echo "code=$version_code" >> "$GITHUB_OUTPUT"
+      - name: Confirm the PR head before signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
+          jq -e --arg sha "$COMMIT" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and (.draft // false) == false and .base.ref == "main" and
+            .head.repo.full_name == $repo and .head.sha == $sha
+          ' <<< "$pr" >/dev/null
       - name: Sign and verify the phone APK
         env:
           KEYSTORE_B64: ${{ secrets.PHONE_PREVIEW_KEYSTORE_B64 }}
@@ -145,7 +171,7 @@ jobs:
           set -euo pipefail
           pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
           jq -e --arg sha "$COMMIT" --arg repo "$GITHUB_REPOSITORY" '
-            .state == "open" and .base.ref == "main" and
+            .state == "open" and (.draft // false) == false and .base.ref == "main" and
             .head.repo.full_name == $repo and .head.sha == $sha
           ' <<< "$pr" >/dev/null
 
