@@ -1,4 +1,4 @@
-export function acceptedWrites(events: string, source: 'activation' | 'old-phone' | 'replacement' = 'activation') {
+export function acceptedWrites(events: string, source: 'activation' | 'old-phone' = 'activation') {
   // The old staging client does not read a newer revision or send a base. Its
   // last accepted revision is the only one it could have edited. Record the
   // conflict so retries can resolve the batch without publishing stale text.
@@ -6,7 +6,7 @@ export function acceptedWrites(events: string, source: 'activation' | 'old-phone
     ? `CASE WHEN i.has_requested_base = 1 THEN i.requested_base ELSE (SELECT max(o.result_revision) FROM operations o
         WHERE o.journal = ?1 AND o.note_id = i.note_id AND o.accepted = 1
           AND (o.client = 'migration' OR (o.operation_kind = 'create' AND o.client LIKE 'agent:%'))) END`
-    : source === 'replacement' ? 'i.requested_base' : 'NULL';
+    : 'NULL';
   return `WITH incoming AS (${events}),
     versions AS (
       SELECT i.*, (SELECT max(o.result_revision) FROM operations o
@@ -20,7 +20,7 @@ export function acceptedWrites(events: string, source: 'activation' | 'old-phone
     INSERT INTO operations (journal, note_id, operation_id, client, base_revision, incoming_text,
       accepted, result_revision, result_text, cursor, operation_kind, created_at_ms, edited_at_ms,
       capture_zone, migration_first_batch, migration_last_batch, deleted_revision)
-    SELECT ?1, note_id, session_id || ':' || event_number, ${source === 'replacement' ? 'session_id' : "'migration'"}, expected,
+    SELECT ?1, note_id, session_id || ':' || event_number, 'migration', expected,
       coalesce(text, ''), accept,
       CASE WHEN accept THEN coalesce(previous, 0) + 1 ELSE coalesce(retired, previous) END,
       CASE WHEN accept THEN coalesce(text, '') END,

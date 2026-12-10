@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
-  "engines": { "node": ">=22" },
+  "engines": { "node": ">=22.18.0" },
   "scripts": {
-    "check": "node scripts/worker-types.mjs --check && tsc --noEmit && biome check && knip",
+    "check": "node scripts/worker-types.mjs --check && tsc --noEmit && biome check && knip && depcruise src --config .dependency-cruiser.cjs",
     "types:generate": "node scripts/worker-types.mjs",
     "test": "node --test test/*.test.mjs",
     "dev": "wrangler dev --local"
@@ -19,6 +19,7 @@
   "devDependencies": {
     "@biomejs/biome": "^2.6.10",
     "@modelcontextprotocol/client": "2.4.0",
+    "dependency-cruiser": "^18.9.1",
     "knip": "^6.55.0",
     "typescript": "5.9.3",
     "wrangler": "4.169.1"
