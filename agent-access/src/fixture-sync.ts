@@ -1,14 +1,13 @@
 import { z } from 'zod';
-import { fixtureJournal as journal, fixturePath as prefix, migrationNoteId } from './fixture-journal';
+import { readAcceptedChanges, readAcceptedSnapshot, tombstone } from './accepted-journal';
+import { fixtureJournal as journal, fixturePath as prefix } from './fixture-journal';
 import { readMigrationPayloads, type MigrationPayloadRef } from './migration-payload';
 
 interface FixtureEnv {
   SYNC: D1Database;
   FIXTURE_KEY_A?: string;
   FIXTURE_KEY_B?: string;
-  FIXTURE_SUPPORTED_SYNC_VERSIONS?: string;
   SYNCED_QUERY_FIXTURE?: string;
-  MIGRATION_ACTIVATION_FIXTURE?: true;
 }
 
 interface OutcomeRow extends MigrationPayloadRef {
@@ -27,22 +26,6 @@ interface OutcomeRow extends MigrationPayloadRef {
 
 const keyPattern = /^[a-f0-9]{64}$/;
 const uuid = z.uuid();
-interface FeedRow extends MigrationPayloadRef {
-  note_id: string;
-  revision: number;
-  text: string | null;
-  cursor: string;
-  operation_kind?: string | null;
-  created_at_ms?: number | null;
-  edited_at_ms?: number | null;
-  capture_zone?: string | null;
-  created_by_connection?: string | null;
-  created_by_client?: string | null;
-  created_by_label?: string | null;
-  accepted_at_ms?: number | null;
-  source_created_at_ms?: number | null;
-}
-
 const operationIdentity = { journalId: z.literal(journal), operationId: uuid, noteId: uuid };
 const operation = z.union([
   z.strictObject({
@@ -65,17 +48,7 @@ export default {
     if (url.pathname !== prefix && !url.pathname.startsWith(`${prefix}/`)) return error('not_found', 404);
     const client = authenticate(request, env);
     if (!client) return error('unauthorized', 401);
-    const supported = env.FIXTURE_SUPPORTED_SYNC_VERSIONS;
-    const version = request.headers.get('X-Fixture-Sync-Version') ?? '1';
-    if (supported !== undefined && !supported.split(',').map((item) => item.trim()).includes(version)) {
-      return error('update_required', 426);
-    }
     const path = url.pathname.slice(prefix.length);
-    const migration = Boolean(env.MIGRATION_ACTIVATION_FIXTURE);
-    if (migration && path !== '') {
-      if (request.method !== 'GET') return error('forbidden', 403);
-      if (!await migrationJournalActive(env.SYNC)) return error('not_found', 404);
-    }
     if (request.method === 'POST' && path === '/operations') {
       return write(request, env.SYNC, client, env.SYNCED_QUERY_FIXTURE === 'true');
     }
@@ -84,28 +57,22 @@ export default {
     }
     if (request.method === 'GET') {
       if (path === '') return json({ journal, client });
-      const response = await readJournal(path, url, env.SYNC, migration);
-      // Materializing notes can span multiple fragment reads. Recheck access after materialization
-      // so a rollback that fenced the journal in the meantime withholds the retained copy.
-      return migration && !await migrationJournalActive(env.SYNC) ? error('not_found', 404) : response;
+      return readJournal(path, url, env.SYNC);
     }
     return error('not_found', 404);
   },
 } satisfies ExportedHandler<FixtureEnv>;
 
-async function migrationJournalActive(db: D1Database) {
-  const state = await db.prepare('SELECT active FROM synced_fixture_journals WHERE journal = ?')
-    .bind(journal).first<{ active: number }>();
-  return state?.active === 1;
-}
-
-async function readJournal(path: string, url: URL, db: D1Database, migration: boolean) {
-  if (path === '/changes') return acceptedChangesPage(url, db, migration);
-  if (path === '/snapshot') return json(await readAcceptedSnapshot(db, migration));
+async function readJournal(path: string, url: URL, db: D1Database) {
+  if (path === '/changes') {
+    const page = await readAcceptedChanges(db, journal, url.searchParams, 'summary');
+    return page.error ? error(page.error, page.error === 'resync_required' ? 410 : 400) : json(page);
+  }
+  if (path === '/snapshot') return json(await readAcceptedSnapshot(db, journal, 'summary'));
   if (path.startsWith('/notes/')) {
     const id = path.slice(7);
-    if (migration ? migrationNoteId.test(id) : uuid.safeParse(id).success) {
-      const row = await db.prepare(current).bind(journal, migration ? id : id.toLowerCase()).first<OutcomeRow>();
+    if (uuid.safeParse(id).success) {
+      const row = await db.prepare(current).bind(journal, id.toLowerCase()).first<OutcomeRow>();
       if (row) {
         const payload = (await readMigrationPayloads(db, [row])).get(0);
         return json({ ...note(row), ...(payload ? { migration: payload } : {}) });
@@ -185,73 +152,6 @@ async function write(request: Request, db: D1Database, client: string, queryFixt
   return json({ kind: 'conflict', note: note(row), incomingText: row.incoming_text });
 }
 
-export async function acceptedChangesPage(url: URL, db: D1Database, migration: boolean, journalId = journal) {
-  const after = url.searchParams.get('after');
-  const limit = Number(url.searchParams.get('limit') ?? 25);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100) return error('invalid_limit', 400);
-  if (after !== null && !uuid.safeParse(after).success) return error('invalid_cursor', 400);
-  // Resolve the checkpoint and read the page in one SQLite statement so compaction
-  // can't remove changes while a reader is between those two steps.
-  const { results } = await db.prepare(`WITH floor AS (
-      SELECT sequence, cursor FROM fixture_feed_floor WHERE journal = ?1
-    ), checkpoint AS (
-      SELECT CASE WHEN ?2 IS NULL AND NOT EXISTS (SELECT 1 FROM floor) THEN 0
-        ELSE coalesce((SELECT sequence FROM fixture_feed WHERE journal = ?1 AND cursor = ?2),
-          (SELECT sequence FROM floor WHERE cursor = ?2)) END AS after_sequence
-    ), page AS (
-      SELECT * FROM fixture_feed WHERE journal = ?1 AND sequence > (SELECT after_sequence FROM checkpoint)
-      ORDER BY sequence LIMIT ?3
-    )
-    SELECT checkpoint.after_sequence, EXISTS (
-      SELECT 1 FROM operations WHERE journal = ?1 AND cursor = ?2 AND accepted = 1
-    ) AS known_cursor, page.*${migration
-      ? ', o.operation_id, o.operation_kind, o.migration_first_batch, o.migration_last_batch, o.created_at_ms, o.edited_at_ms, o.capture_zone, o.created_by_connection, o.created_by_client, o.created_by_label, o.accepted_at_ms, o.source_created_at_ms'
-      : ''}
-    FROM checkpoint LEFT JOIN page ON true
-    ${migration ? 'LEFT JOIN operations o ON o.sequence = page.sequence AND o.journal = page.journal' : ''}
-    ORDER BY page.sequence`)
-    .bind(journalId, after, limit + 1).all<FeedRow & { after_sequence: number | null; known_cursor: number }>();
-  const position = results[0];
-  if (!position) throw new Error('Fixture feed position is missing');
-  if (position.after_sequence === null) {
-    return after === null || position.known_cursor ? error('resync_required', 410) : error('invalid_cursor', 400);
-  }
-  const items = results.filter((row) => row.cursor !== null);
-  const page = items.slice(0, limit);
-  return json({
-    changes: await acceptedChanges(db, page),
-    cursor: page.at(-1)?.cursor ?? after,
-    more: items.length > limit,
-  });
-}
-
-export async function readAcceptedSnapshot(db: D1Database, migration: boolean, journalId = journal) {
-  // D1 batches are transactions. Notes, retired identities and the checkpoint
-  // describe the same journal state even if other clients write concurrently.
-  const [active, retired, checkpoint] = await db.batch<FeedRow>([
-    db.prepare(`WITH versions AS (
-      SELECT note_id, result_revision AS revision, result_text AS text,
-        ${migration
-          ? 'operation_id, operation_kind, migration_first_batch, migration_last_batch, created_at_ms, edited_at_ms, capture_zone, created_by_connection, created_by_client, created_by_label, accepted_at_ms, source_created_at_ms,'
-          : ''}
-        row_number() OVER (PARTITION BY note_id ORDER BY result_revision DESC) AS position
-      FROM operations AS o WHERE journal = ?1 AND accepted = 1 AND NOT EXISTS (
-        SELECT 1 FROM retired_notes WHERE journal = o.journal AND note_id = o.note_id
-      )
-    ) SELECT * FROM versions WHERE position = 1 ORDER BY note_id`).bind(journalId),
-    db.prepare('SELECT note_id, revision FROM retired_notes WHERE journal = ? ORDER BY note_id').bind(journalId),
-    db.prepare(`SELECT coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?1 ORDER BY sequence DESC LIMIT 1),
-      (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journalId),
-  ]);
-  const position = checkpoint?.results[0];
-  if (!active || !retired || !position) throw new Error('Fixture snapshot batch is incomplete');
-  return {
-    notes: await acceptedChanges(db, active.results),
-    retired: retired.results.map((row) => tombstone(row.note_id, row.revision)),
-    cursor: position.cursor,
-  };
-}
-
 async function compact(db: D1Database) {
   await db.batch([
     db.prepare(`INSERT INTO fixture_feed_floor (journal, sequence, cursor)
@@ -261,45 +161,6 @@ async function compact(db: D1Database) {
       AND sequence <= (SELECT sequence FROM fixture_feed_floor WHERE journal = ?1)`).bind(journal),
   ]);
   return json({ compacted: true });
-}
-
-async function acceptedChanges(db: D1Database, rows: FeedRow[]) {
-  const migrations = await readMigrationPayloads(db, rows);
-  return rows.map((row, index) => {
-    if (row.text === null) return tombstone(row.note_id, row.revision);
-    const migration = migrations.get(index);
-    const provenance = row.created_by_connection ? (
-      row.operation_kind === 'edit' ? {
-        connectionId: row.created_by_connection,
-        clientName: row.created_by_client ?? null,
-        label: row.created_by_label ?? null,
-        createdAtMs: row.created_at_ms ?? null,
-        editedAtMs: row.edited_at_ms ?? null,
-        sourceEditedAtMs: row.source_created_at_ms ?? null,
-        acceptedAtMs: row.accepted_at_ms ?? null,
-        captureZone: row.capture_zone ?? null,
-      } : {
-        connectionId: row.created_by_connection,
-        clientName: row.created_by_client ?? null,
-        label: row.created_by_label ?? null,
-        createdAtMs: row.created_at_ms ?? null,
-        sourceCreatedAtMs: row.source_created_at_ms ?? null,
-        acceptedAtMs: row.accepted_at_ms ?? null,
-        captureZone: row.capture_zone ?? null,
-      }
-    ) : undefined;
-    return {
-      noteId: row.note_id,
-      revision: row.revision,
-      text: row.text,
-      ...(migration ? { migration } : {}),
-      ...(provenance ? { provenance } : {}),
-    };
-  });
-}
-
-function tombstone(noteId: string, revision: number) {
-  return { noteId, revision, deleted: true };
 }
 
 function note(row: OutcomeRow) {

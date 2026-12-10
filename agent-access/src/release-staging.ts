@@ -1,8 +1,8 @@
 import { z } from 'zod';
+import { readAcceptedChanges, readAcceptedSnapshot } from './accepted-journal';
 import { encoder, matchesOwnerCode, ownerCodePattern as keyPattern, ownerId } from './owner-auth';
 import { ownerPage, readOwnerForm } from './owner-forms';
 import { checkpointSchema, digest, maxBodyBytes, parseBatch, parseJson, protocol, readStage } from './staging-protocol';
-import { acceptedChangesPage, readAcceptedSnapshot } from './fixture-sync';
 import { closeLegacyCopies } from './legacy-copy-cutover';
 import { activationState, promoteActivation, sameCheckpoint, sealActivation, selectActivation, type Activation } from './migration-activation';
 import { releaseSyncLifecycle } from './release-sync-lifecycle';
@@ -166,9 +166,12 @@ async function readActiveJournal(db: D1Database, bindings: Bindings, url: URL, a
     WHERE a.journal = ?1 AND a.session_id = ?2 AND a.active = 1 AND j.active = 1 AND a.original_phone_removed_at_ms IS NULL
   )`).bind(...bindings);
   if (!await available.first()) return error('not_found', 404);
-  const response = action === 'snapshot' ? reply(await readAcceptedSnapshot(db, true, journal))
-    : await acceptedChangesPage(url, db, true, journal);
-  return await available.first() ? response : error('not_found', 404);
+  const result = action === 'snapshot' ? await readAcceptedSnapshot(db, journal)
+    : await readAcceptedChanges(db, journal, url.searchParams);
+  // Fragment reads may span multiple batches. Recheck the fence after materialization.
+  if (!await available.first()) return error('not_found', 404);
+  if ('error' in result && result.error) return error(result.error, result.error === 'resync_required' ? 410 : 400);
+  return reply(result);
 }
 
 async function signIn(request: Request, url: URL, db: D1Database, journal: string, id: string, ownerCode: string, owner: string) {

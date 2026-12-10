@@ -1,7 +1,7 @@
 import { Temporal } from '@js-temporal/polyfill';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { migrationNoteId } from './fixture-journal';
+import { migrationNoteId } from './note-id';
 import {
   approvalPath, createSyncedNote, editSyncedNote, makeRequest, pageExecution, readExecution, startExecution,
   type Connection, type Scope, type SyncedJournal,

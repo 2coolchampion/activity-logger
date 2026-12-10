@@ -3,7 +3,6 @@ import { fixtureJournal, fixturePath } from './fixture-journal';
 import fixtureSync from './fixture-sync';
 
 interface Env extends AccessEnv, QueryFixtureEnv {
-  MIGRATION_ACTIVATION_FIXTURE?: true;
   FIXTURE_KEY_A?: string;
   FIXTURE_KEY_B?: string;
 }
