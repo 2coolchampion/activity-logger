@@ -115,7 +115,8 @@ async function writeLiveBatch(request: Request, db: D1Database, bindings: Bindin
     db.prepare(`SELECT ${sessionAuth} AS authorized, ${removed} AS removed, (${liveBatch}) AS active`).bind(...batchBindings),
     storedBatch(db, batchBindings, liveBatch),
   ]);
-  const access = gate.results[0] as { authorized: number; removed: number; active: number };
+  const access = gate?.results[0] as { authorized: number; removed: number; active: number } | undefined;
+  if (!access || !prior) throw new Error('Live batch access check is incomplete');
   if (!access.authorized) return error('unauthorized', 401);
   if (access.removed) return error('device_removed', 401);
   if (!access.active) return error('stage_closed', 409);
@@ -157,7 +158,7 @@ async function readLiveEvent(db: D1Database, session: string, batch: Batch) {
   const continued = previous && !previous.final;
   if (batch.sequence !== (previous?.sequence ?? 0) + (continued ? 0 : 1)) return null;
   if (continued) {
-    if (batch.noteId !== previous.noteId || batch.offset !== previous.offset + previous.part!.length ||
+    if (previous.part === null || batch.noteId !== previous.noteId || batch.offset !== previous.offset + previous.part.length ||
         batch.baseRevision !== previous.baseRevision) return null;
   } else if (batch.offset !== 0) return null;
   if (!batch.final) return {};
@@ -196,7 +197,8 @@ async function reconcile(request: Request, db: D1Database, bindings: Bindings) {
       .bind(...batchBindings),
     storedBatch(db, batchBindings, rolledBack),
   ]);
-  const outcome = finish.results[0] as { authorized: number; removed: number; through: number | null };
+  const outcome = finish?.results[0] as { authorized: number; removed: number; through: number | null } | undefined;
+  if (!outcome || !stored) throw new Error('Live batch reconciliation is incomplete');
   if (!outcome.authorized) return error('unauthorized', 401);
   if (outcome.removed) return error('device_removed', 401);
   if (outcome.through === null) return error('finish_conflict', 409);

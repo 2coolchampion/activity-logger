@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "files": {
+    "includes": ["src/**", "test/**", "!!**/worker-configuration*.d.ts", "!!**/.wrangler", "!**/node_modules"]
+  },
+  "formatter": { "enabled": false },
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "style": { "noNonNullAssertion": "error", "useTemplate": "off" },
+      "suspicious": { "noImportCycles": "error" },
+      "nursery": { "noFloatingPromises": "error" }
+    }
+  }
+}

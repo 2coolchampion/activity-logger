@@ -1,10 +1,10 @@
 import { z } from 'zod';
-import { escapeHtml, matchesOwnerCode, ownerId } from './owner-auth';
+import { escapeHtml, labelHasControlCharacters, matchesOwnerCode, ownerId } from './owner-auth';
 import { ownerPage, ownerProof, readOwnerForm } from './owner-forms';
 import { approvalWindowMs, grantPath, listGrants, renameGrant, revokeGrant, type SyncedJournal } from './synced-query-store';
 
 const grantId = z.uuid();
-const grantLabel = z.string().trim().min(1).max(120).refine((value) => !/[\x00-\x1f\x7f]/.test(value));
+const grantLabel = z.string().trim().min(1).max(120).refine((value) => !labelHasControlCharacters.test(value));
 
 export async function manageSyncedReadGrants(request: Request, url: URL, journal: SyncedJournal, code: string) {
   if (url.search) return page('<p>Page unavailable.</p>', 404);

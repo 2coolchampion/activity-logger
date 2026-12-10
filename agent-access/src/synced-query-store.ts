@@ -21,7 +21,7 @@ export type Connection = {
 };
 export type SyncedJournal = { db: D1Database; journal: string };
 
-export type CreatedSyncedNote = {
+type CreatedSyncedNote = {
   note_id: string;
   result_revision: number;
   cursor: string;
@@ -39,7 +39,7 @@ export type CreateSyncedNoteOutcome =
   | { status: 'inactive' }
   | { status: 'conflict' };
 
-export type EditedSyncedNote = {
+type EditedSyncedNote = {
   note_id: string;
   base_revision: number;
   result_revision: number;
@@ -131,7 +131,9 @@ export async function makeRequest(
         scope.zone, scope.fromDisplay, scope.toDisplay, Number(scope.wholeDays), now + approvalWindowMs, credentialExpiresAtMs, journal),
     db.prepare('SELECT status FROM synced_query_requests WHERE id = ?').bind(id),
   ]);
-  return { id, status: inserted.results[0].status };
+  const row = inserted?.results[0];
+  if (!row) throw new Error('Synced query request status is missing');
+  return { id, status: row.status };
 }
 
 const pendingRequest = `q.id = ?1 AND q.owner = ?2 AND q.dataset = '${dataset}' AND q.journal = ?4
@@ -170,6 +172,7 @@ export async function grantReadAccess({ db, journal }: SyncedJournal, owner: str
       WHERE ${pendingRequest} AND EXISTS (SELECT 1 FROM synced_read_grants g WHERE g.id = ?5 AND ${grantScope})`)
       .bind(requestId, owner, now, journal, id, now + approvalWindowMs),
   ]);
+  if (!inserted) throw new Error('Synced read grant insertion result is missing');
   return inserted.meta.changes === 1 ? expiresAt : null;
 }
 
@@ -241,6 +244,7 @@ export async function pageExecution(
       ORDER BY i.position LIMIT ?7`)
       .bind(...args, cursor ?? null, limit + 1),
   ]);
+  if (!request || !page) throw new Error('Synced query page batch is incomplete');
   return {
     request: request.results[0] as Pick<StoredQuery, 'status' | 'time_zone'> | undefined,
     items: page.results as (Item & { preview: string })[],
@@ -316,8 +320,9 @@ export async function createSyncedNote(
       .bind(journal, input.operationId),
   ]);
 
+  if (!selected) throw new Error('Synced note creation result is missing');
   const row = selected.results[0];
-  if (!row || row.journal_active !== 1) return { status: 'inactive' };
+  if (row?.journal_active !== 1) return { status: 'inactive' };
   if (
     row.client !== client ||
     row.operation_kind !== 'create' ||
@@ -441,8 +446,9 @@ export async function editSyncedNote(
       .bind(journal, input.operationId),
   ]);
 
+  if (!activeCheck || !selected) throw new Error('Synced note edit batch is incomplete');
   const active = activeCheck.results[0] as { journal_active: number } | undefined;
-  if (!active || active.journal_active !== 1) return { status: 'inactive' };
+  if (active?.journal_active !== 1) return { status: 'inactive' };
 
   const row = selected.results[0] as StoredEditRow | undefined;
   if (!row) return { status: 'not_found' };
@@ -462,26 +468,31 @@ export async function editSyncedNote(
     return { status: 'retired', note_id: row.note_id, deleted_revision: row.deleted_revision };
   }
 
+  if (row.result_revision === null) throw new Error('Synced note edit result revision is missing');
   if (row.accepted !== 1) {
     return {
       status: 'conflict',
       note_id: row.note_id,
-      current_revision: row.result_revision!,
+      current_revision: row.result_revision,
     };
   }
 
+  if (row.cursor === null || row.edited_at_ms === null || row.accepted_at_ms === null ||
+      row.created_by_connection === null || row.created_by_client === null) {
+    throw new Error('Accepted synced note edit metadata is incomplete');
+  }
   return {
     status: 'edited',
     note: {
       note_id: row.note_id,
-      base_revision: row.base_revision!,
-      result_revision: row.result_revision!,
-      cursor: row.cursor!,
-      edited_at_ms: row.edited_at_ms!,
-      accepted_at_ms: row.accepted_at_ms!,
+      base_revision: row.base_revision,
+      result_revision: row.result_revision,
+      cursor: row.cursor,
+      edited_at_ms: row.edited_at_ms,
+      accepted_at_ms: row.accepted_at_ms,
       source_created_at_ms: row.source_created_at_ms,
-      created_by_connection: row.created_by_connection!,
-      created_by_client: row.created_by_client!,
+      created_by_connection: row.created_by_connection,
+      created_by_client: row.created_by_client,
       created_by_label: row.created_by_label,
     },
   };

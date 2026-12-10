@@ -1,4 +1,5 @@
 export const ownerCodePattern = /^[a-f0-9]{64}$/;
+export const labelHasControlCharacters = /[\p{Cc}&&\p{ASCII}]/v;
 export const encoder = new TextEncoder();
 
 export function matchesOwnerCode(code: string, expected?: string) {
