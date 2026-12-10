@@ -21,7 +21,8 @@ export default {
     }
     if (path === '/test/upload-read' && request.method === 'GET') return Response.json(uploadRead);
     if (path === '/sharing/notes' && request.method === 'PUT' && request.headers.has('x-fixture-observe-upload')) {
-      const reader = request.body!.getReader();
+      if (!request.body) throw new Error('Expected a body to observe');
+      const reader = request.body.getReader();
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
           const part = await reader.read();

@@ -84,18 +84,18 @@ export function createSyncedQueryServer(
       annotations: { readOnlyHint: true, openWorldHint: false },
     }, async ({ execution_id, refs, include_metadata = false }) => {
       const notes = await readExecution(journal, owner, connection, execution_id, Date.now(), refs);
-      if (notes.size !== refs.length) return error('At least one reference is unavailable for this query.');
-      return result({
-        notes: refs.map((itemRef) => {
-          const item = notes.get(itemRef)!;
-          return {
-            ref: item.ref,
-            ...(canWrite ? { note_id: item.note_id, revision: item.result_revision } : {}),
-            text: item.text,
-            ...(include_metadata ? metadata(item) : {}),
-          };
-        }),
-      });
+      const orderedNotes = [];
+      for (const itemRef of refs) {
+        const item = notes.get(itemRef);
+        if (!item) return error('At least one reference is unavailable for this query.');
+        orderedNotes.push({
+          ref: item.ref,
+          ...(canWrite ? { note_id: item.note_id, revision: item.result_revision } : {}),
+          text: item.text,
+          ...(include_metadata ? metadata(item) : {}),
+        });
+      }
+      return result({ notes: orderedNotes });
     });
   }
 

@@ -2,12 +2,8 @@ import { createAccessWorker, type AccessEnv } from './access-worker';
 import { ownerCodePattern } from './owner-auth';
 import { releaseStage, releaseStagingPath } from './release-staging';
 
-interface Env extends AccessEnv {
-  RELEASE_SYNC_READS?: string;
-  RELEASE_SYNC_STAGING?: string;
-  RELEASE_SYNC_JOURNAL?: string;
-  RELEASE_SYNC?: D1Database;
-}
+// The local config uses this entry point without the release-only bindings.
+type Env = AccessEnv & Partial<Omit<DeployEnv, keyof AccessEnv>>;
 
 // Keep this list aligned with synced queries and accepted journal reads and writes.
 const requiredSchema = JSON.stringify({

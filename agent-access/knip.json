@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": ["test/*.test.mjs"],
+  "project": ["src/**/*.ts", "test/**/*.{mjs,ts}"],
+  "wrangler": {
+    "config": ["wrangler.jsonc", "wrangler.*.jsonc", "!wrangler*.deploy.jsonc"]
+  }
+}

@@ -84,8 +84,9 @@ export async function readStage(db: D1Database, session: string, through: number
       if (offset === 0) first = number;
       if (batch.part !== null) parts.push(batch.part);
       if (!batch.final) {
+        if (batch.part === null) return null;
         currentId = batch.noteId;
-        offset += batch.part!.length;
+        offset += batch.part.length;
         continue;
       }
       const payload = batch.part === null ? null : parts.join('');
@@ -99,10 +100,11 @@ export async function readStage(db: D1Database, session: string, through: number
     }
   }
   if (number !== through || currentId !== undefined) return null;
-  const lines = await Promise.all([...latest.keys()].sort().map(async (id) => {
-    const { payload } = latest.get(id)!;
-    return payload === null ? `deleted ${id}\n` : `note ${id} ${await digest(payload)}\n`;
-  }));
+  const lines = await Promise.all([...latest.entries()]
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+    .map(async ([id, { payload }]) =>
+      payload === null ? `deleted ${id}\n` : `note ${id} ${await digest(payload)}\n`,
+    ));
   return {
     generation: state.generation,
     notes: [...latest.values()].flatMap(({ note }) => note ? [note] : []),

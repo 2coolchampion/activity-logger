@@ -42,7 +42,8 @@ export async function manageShares(request: Request, url: URL, db: D1Database) {
   }
 
   if (request.method !== 'PUT') return new Response(null, { status: 405, headers });
-  if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  const [contentType] = (request.headers.get('Content-Type') ?? '').split(';');
+  if (contentType?.trim().toLowerCase() !== 'application/json') {
     return new Response('Expected JSON.', { status: 415, headers });
   }
   const body = await readBody(request);
@@ -64,7 +65,9 @@ export async function manageShares(request: Request, url: URL, db: D1Database) {
   ));
   // Check the legacy publication boundary in the same transaction as the writes.
   const [state] = await db.batch<{ suspended: number }>([legacyState(db), ...updates]);
-  if (state.results[0].suspended) return new Response(legacySharingSuspendedMessage, { status: 403, headers });
+  const visibility = state?.results[0];
+  if (!visibility) throw new Error('Legacy publication visibility is missing');
+  if (visibility.suspended) return new Response(legacySharingSuspendedMessage, { status: 403, headers });
   return new Response(null, { status: 204, headers });
 }
 

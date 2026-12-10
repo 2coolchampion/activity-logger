@@ -29,7 +29,11 @@ export async function* readMigrationBatchGroups<T>(
       db.prepare(`SELECT batch_number, ${projection} FROM staged_text_batches
         WHERE session_id = ? AND batch_number BETWEEN ? AND ? ORDER BY batch_number`).bind(session, first, last),
     ));
-    return group.map((window, index) => ({ ...window, rows: results[index].results }));
+    return group.map((window, index) => {
+      const result = results[index];
+      if (!result) throw new Error('Migration payload batch is incomplete');
+      return { ...window, rows: result.results };
+    });
   };
 
   let group: Window[] = [];
@@ -53,9 +57,11 @@ async function readPartRanges(db: D1Database, ranges: Range[]) {
   for await (const group of readMigrationBatchGroups<Row>(db, ranges, "json_extract(request_body, '$.part') AS part")) {
     for (const { index, first, last, rows } of group) {
       if (rows.length !== last - first + 1) throw new Error('Missing migration payload fragment');
+      const target = parts[index];
+      if (!target) throw new Error('Migration payload range is missing');
       for (const [offset, row] of rows.entries()) {
         if (row.batch_number !== first + offset || row.part === null) throw new Error('Invalid migration payload fragment');
-        parts[index].push(row.part);
+        target.push(row.part);
       }
     }
   }
@@ -64,6 +70,7 @@ async function readPartRanges(db: D1Database, ranges: Range[]) {
 
 export async function readMigrationParts(db: D1Database, session: string, first: number, last: number) {
   const [parts] = await readPartRanges(db, [{ session, first, last }]);
+  if (!parts) throw new Error('Migration payload range is missing');
   return parts;
 }
 
@@ -74,5 +81,9 @@ export async function readMigrationPayloads(db: D1Database, rows: MigrationPaylo
     }],
   );
   const parts = await readPartRanges(db, migrations);
-  return new Map(migrations.map((migration, index) => [migration.index, JSON.parse(parts[index].join(''))]));
+  return new Map(migrations.map((migration, index) => {
+    const fragments = parts[index];
+    if (!fragments) throw new Error('Migration payload range is missing');
+    return [migration.index, JSON.parse(fragments.join(''))];
+  }));
 }

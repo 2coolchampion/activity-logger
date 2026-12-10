@@ -5,7 +5,8 @@
   "private": true,
   "engines": { "node": ">=22" },
   "scripts": {
-    "check": "tsc --noEmit",
+    "check": "node scripts/worker-types.mjs --check && tsc --noEmit && biome check && knip",
+    "types:generate": "node scripts/worker-types.mjs",
     "test": "node --test test/*.test.mjs",
     "dev": "wrangler dev --local"
   },
@@ -16,8 +17,9 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "5.20261129.1",
+    "@biomejs/biome": "^2.6.10",
     "@modelcontextprotocol/client": "2.4.0",
+    "knip": "^6.55.0",
     "typescript": "5.9.3",
     "wrangler": "4.169.1"
   }

@@ -93,7 +93,7 @@ export default {
   },
 } satisfies ExportedHandler<FixtureEnv>;
 
-export async function migrationJournalActive(db: D1Database) {
+async function migrationJournalActive(db: D1Database) {
   const state = await db.prepare('SELECT active FROM synced_fixture_journals WHERE journal = ?')
     .bind(journal).first<{ active: number }>();
   return state?.active === 1;
@@ -166,7 +166,8 @@ async function write(request: Request, db: D1Database, client: string, queryFixt
         noteId === requestNoteId ? null : requestNoteId, suppliedTime, timestamp),
     db.prepare('SELECT * FROM operations WHERE journal = ? AND operation_id = ?').bind(journal, operationId),
   ]);
-  const row = outcome.results[0];
+  const row = outcome?.results[0];
+  if (!row) throw new Error('Fixture operation outcome is missing');
   if (row.client !== client || (row.request_note_id ?? row.note_id) !== requestNoteId || row.base_revision !== baseRevision ||
     row.incoming_text !== text || row.operation_kind !== kind || row.fixture_occurred_at_ms !== suppliedTime) {
     return error('operation_id_reused', 409);
@@ -175,9 +176,11 @@ async function write(request: Request, db: D1Database, client: string, queryFixt
     return json({ kind: 'deleted', tombstone: tombstone(noteId, row.deleted_revision), incomingText: row.incoming_text });
   }
   if (row.accepted) {
-    return row.operation_kind === 'delete'
-      ? json({ kind: 'accepted', tombstone: tombstone(noteId, row.result_revision!) })
-      : json({ kind: 'accepted', note: note(row) });
+    if (row.operation_kind === 'delete') {
+      if (row.result_revision === null) throw new Error('Accepted deletion revision is missing');
+      return json({ kind: 'accepted', tombstone: tombstone(noteId, row.result_revision) });
+    }
+    return json({ kind: 'accepted', note: note(row) });
   }
   return json({ kind: 'conflict', note: note(row), incomingText: row.incoming_text });
 }
@@ -209,6 +212,7 @@ export async function acceptedChangesPage(url: URL, db: D1Database, migration: b
     ORDER BY page.sequence`)
     .bind(journalId, after, limit + 1).all<FeedRow & { after_sequence: number | null; known_cursor: number }>();
   const position = results[0];
+  if (!position) throw new Error('Fixture feed position is missing');
   if (position.after_sequence === null) {
     return after === null || position.known_cursor ? error('resync_required', 410) : error('invalid_cursor', 400);
   }
@@ -239,10 +243,12 @@ export async function readAcceptedSnapshot(db: D1Database, migration: boolean, j
     db.prepare(`SELECT coalesce((SELECT cursor FROM fixture_feed WHERE journal = ?1 ORDER BY sequence DESC LIMIT 1),
       (SELECT cursor FROM fixture_feed_floor WHERE journal = ?1)) AS cursor`).bind(journalId),
   ]);
+  const position = checkpoint?.results[0];
+  if (!active || !retired || !position) throw new Error('Fixture snapshot batch is incomplete');
   return {
     notes: await acceptedChanges(db, active.results),
     retired: retired.results.map((row) => tombstone(row.note_id, row.revision)),
-    cursor: checkpoint.results[0].cursor,
+    cursor: position.cursor,
   };
 }
 

@@ -29,8 +29,8 @@ export async function releaseStage(request: Request, db: D1Database, notes: D1Da
   const url = new URL(request.url);
   const path = url.pathname.slice(releaseStagingPath.length);
   const owner = await ownerId(ownerCode);
-  const browser = /^\/browser\/([a-f0-9-]+)$/.exec(path);
-  if (browser && uuid.safeParse(browser[1]).success) return signIn(request, url, db, journal, browser[1], ownerCode, owner);
+  const browserId = /^\/browser\/([a-f0-9-]+)$/.exec(path)?.[1];
+  if (browserId && uuid.safeParse(browserId).success) return signIn(request, url, db, journal, browserId, ownerCode, owner);
 
   const bearer = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
   if (!bearer || bearer === ownerCode) return error('unauthorized', 401);
@@ -46,13 +46,12 @@ export async function releaseStage(request: Request, db: D1Database, notes: D1Da
     if (!pending) return error('journal_unavailable', 409);
     return reply({ requestId: id, journalId: journal, signInUrl: `${url.origin}${releaseStagingPath}/browser/${id}`, ...pending });
   }
-  const pending = /^\/requests\/([a-f0-9-]+)\/(redeem|cancel)$/.exec(path);
-  if (pending && uuid.safeParse(pending[1]).success && request.method === 'POST') {
-    const [, id, action] = pending;
+  const [, id, pendingAction] = /^\/requests\/([a-f0-9-]+)\/(redeem|cancel)$/.exec(path) ?? [];
+  if (id && request.method === 'POST' && uuid.safeParse(id).success) {
     const filter = `journal = ?1 AND id = ?2 AND attempt_hash = ?3 AND installation_id = ?4
       AND expires_at_ms > ${databaseNow}`;
     const input = await readJson(request);
-    if (action === 'cancel') {
+    if (pendingAction === 'cancel') {
       const body = installation.safeParse(input);
       if (!body.success) return error('invalid_request', 400);
       const attempt = `journal = ?1 AND id = ?2 AND attempt_hash = ?3 AND installation_id = ?4`;
@@ -72,7 +71,8 @@ export async function releaseStage(request: Request, db: D1Database, notes: D1Da
           WHEN EXISTS (SELECT 1 FROM release_stage_requests WHERE journal = ?1 AND id = ?2)
           THEN 'request_unavailable' ELSE 'cancelled' END AS state`).bind(...identifiers),
       ]);
-      const state = outcome.results[0].state;
+      const state = outcome?.results[0]?.state;
+      if (state === undefined) throw new Error('Stage cancellation outcome is missing');
       return state === 'cancelled' ? reply({ canceled: true }) : error(state, 409);
     }
     const body = redemption.safeParse(input);
@@ -87,9 +87,8 @@ export async function releaseStage(request: Request, db: D1Database, notes: D1Da
     return result.meta.changes ? reply({ journalId: journal, sessionId: id }) : error('invalid_approval', 409);
   }
 
-  const stage = /^\/sessions\/([a-f0-9-]+)(?:\/(batches|checkpoint|activation|snapshot|changes|live-batches|finish|cancel|rollback|reconcile))?$/.exec(path);
-  if (!stage || !uuid.safeParse(stage[1]).success) return error('not_found', 404);
-  const [, session, action] = stage;
+  const [, session, action] = /^\/sessions\/([a-f0-9-]+)(?:\/(batches|checkpoint|activation|snapshot|changes|live-batches|finish|cancel|rollback|reconcile))?$/.exec(path) ?? [];
+  if (!session || !uuid.safeParse(session).success) return error('not_found', 404);
   const bindings: Bindings = [journal, session, hash, owner];
   if (action === 'activation' || action === 'snapshot' || action === 'changes') {
     const permission = await db.prepare(`SELECT ${removed} AS removed WHERE ${authorized}`)
@@ -129,6 +128,7 @@ async function releaseActivationStatus(db: D1Database, bindings: Bindings) {
     db.prepare(`SELECT ${stageOpen} AS stage_open, ${removed} AS removed WHERE ${authorized}`).bind(...bindings),
     selectActivation(db, journal),
   ]);
+  if (!permission || !recorded) throw new Error('Stage activation status batch is incomplete');
   const rights = permission.results[0] as { stage_open: number; removed: number } | undefined;
   if (!rights) return error('unauthorized', 401);
   if (rights.removed) return error('device_removed', 401);
@@ -210,6 +210,7 @@ async function writeBatch(db: D1Database, request: Request, gate: string, bindin
     db.prepare(`SELECT request_body FROM staged_text_batches WHERE session_id = ?2 AND batch_number = ?5 AND ${gate}`)
       .bind(...bindings, batch.number),
   ]);
+  if (!result) throw new Error('Staged batch receipt result is missing');
   const stored = result.results[0];
   if (!stored) return error('unexpected_batch', 409);
   return stored.request_body === body ? reply({ acknowledged: batch.number }) : error('different_retry', 409);

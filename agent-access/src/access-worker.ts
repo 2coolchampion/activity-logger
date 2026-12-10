@@ -9,7 +9,7 @@ import OAuthProvider, {
 } from '@cloudflare/workers-oauth-provider';
 import { createMcpHandler } from '@modelcontextprotocol/server';
 import { createNotesServer } from './notes';
-import { escapeHtml, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
+import { escapeHtml, labelHasControlCharacters, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
 import { manageShares } from './sharing';
 import { reviewSyncedQuery } from './synced-approval';
 import { manageSyncedReadGrants } from './synced-grant-management';
@@ -18,14 +18,12 @@ import {
   approvalPath, grantPath, syncedScope, syncedWriteScope, type Connection, type SyncedJournal,
 } from './synced-query-store';
 
-export interface AccessEnv {
-  NOTES: D1Database;
-  OAUTH_KV: KVNamespace;
+// Secrets, local overrides, and the helper injected by OAuthProvider are not Wrangler bindings.
+export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'NOTES' | 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
   OAUTH_PROVIDER: OAuthHelpers;
-  PUBLIC_ORIGIN: string;
   OWNER_ACCESS_CODE?: string;
   ENABLE_DCR?: string;
-}
+};
 
 type SyncedAccess = SyncedJournal & { mode: 'release' | 'fixture' };
 
@@ -75,11 +73,12 @@ export function createAccessWorker<Env extends AccessEnv>(
       const sync = await resolveSync(env);
       const fixtureResponse = sync?.mode === 'fixture' && fixtureRoute?.(request, env, sync);
       if (fixtureResponse) return fixtureResponse;
+      const ownerCode = env.OWNER_ACCESS_CODE;
       if (sync && (url.pathname === grantPath || url.pathname.startsWith(approvalPath))) {
-        if (!ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) return new Response('Service unavailable.', { status: 503 });
+        if (!ownerCode || !ownerCodePattern.test(ownerCode)) return new Response('Service unavailable.', { status: 503 });
         return url.pathname === grantPath
-          ? manageSyncedReadGrants(request, url, sync, env.OWNER_ACCESS_CODE!)
-          : reviewSyncedQuery(request, url, sync, env.OWNER_ACCESS_CODE!);
+          ? manageSyncedReadGrants(request, url, sync, ownerCode)
+          : reviewSyncedQuery(request, url, sync, ownerCode);
       }
       if (url.pathname === '/sharing/notes' || url.pathname.startsWith('/sharing/notes/')) {
         const code = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
@@ -88,7 +87,8 @@ export function createAccessWorker<Env extends AccessEnv>(
         }
         return manageShares(request, url, env.NOTES);
       }
-      if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !ownerCodePattern.test(env.OWNER_ACCESS_CODE ?? '')) {
+      const configuredOwnerCode = ownerCode && ownerCodePattern.test(ownerCode) ? ownerCode : undefined;
+      if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !configuredOwnerCode) {
         return new Response('The owner access code has not been configured.', { status: 503 });
       }
 
@@ -97,12 +97,13 @@ export function createAccessWorker<Env extends AccessEnv>(
         apiHandler: {
           async fetch(req, bindings, context) {
             if (new URL(req.url).pathname !== '/mcp') return new Response('Not found.', { status: 404 });
+            if (!configuredOwnerCode) return new Response('The owner access code has not been configured.', { status: 503 });
             const { auth, props } = context as OAuthResourceContext<{
               connection?: Connection;
               syncedJournal?: string;
               credentialExpiresAtMs?: number;
             }>;
-            const owner = await ownerId(bindings.OWNER_ACCESS_CODE!);
+            const owner = await ownerId(configuredOwnerCode);
             if (auth.userId !== owner) {
               return new Response('This connection has expired. Sign in again.', {
                 status: 401,
@@ -115,16 +116,17 @@ export function createAccessWorker<Env extends AccessEnv>(
             const legacy = auth.scope.includes(readScope);
             const connection = props?.connection;
             const wrongReleaseJournal = sync?.mode === 'release' && props?.syncedJournal !== sync.journal;
-            if (synced && (legacy || !sync || !connection || wrongReleaseJournal)) {
+            const syncedServer = synced && !legacy && sync && connection && !wrongReleaseJournal
+              ? () => createSyncedQueryServer(sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null, {
+                canRead: syncedRead,
+                canWrite: syncedWrite,
+              })
+              : undefined;
+            if (synced && !syncedServer) {
               return insufficientScope(auth, [syncedWrite && !syncedRead ? syncedWriteScope : syncedScope]);
             }
             if (!synced && !legacy) return insufficientScope(auth, [readScope]);
-            const handler = createMcpHandler(() => synced
-              ? createSyncedQueryServer(sync!, url.origin, owner, connection!, props.credentialExpiresAtMs ?? null, {
-                  canRead: syncedRead,
-                  canWrite: syncedWrite,
-                })
-              : createNotesServer(bindings.NOTES), {
+            const handler = createMcpHandler(syncedServer ?? (() => createNotesServer(bindings.NOTES)), {
               maxRequestBodySize: syncedWrite ? 640 * 1024 : 64 * 1024,
             });
             return handler.fetch(req);
@@ -195,8 +197,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     }
 
     const code = form.get('code');
-    const expected = env.OWNER_ACCESS_CODE!;
-    if (form.get('decision') !== 'approve' || typeof code !== 'string' || !matchesOwnerCode(code, expected)) {
+    if (form.get('decision') !== 'approve' || typeof code !== 'string' || !matchesOwnerCode(code, env.OWNER_ACCESS_CODE)) {
       return new Response('Incorrect owner access code. Return to the sign-in page to retry.', {
         status: 403,
         headers: { 'Cache-Control': 'no-store' },
@@ -207,7 +208,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     let ownerLabel: string | null = null;
     if (typeof rawConnectionLabel === 'string' && rawConnectionLabel.trim().length > 0) {
       const trimmed = rawConnectionLabel.trim();
-      if (trimmed.length > 120 || /[\x00-\x1f\x7f]/.test(trimmed)) {
+      if (trimmed.length > 120 || labelHasControlCharacters.test(trimmed)) {
         return new Response('Enter a connection label of 1–120 characters.', {
           status: 400,
           headers: { 'Cache-Control': 'no-store' },
@@ -244,7 +245,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     }
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,
-      userId: await ownerId(expected),
+      userId: await ownerId(code),
       metadata: {},
       scope,
       props: synced ? { connection, ...(sync?.mode === 'release' ? { syncedJournal: sync.journal } : {}) } : {},

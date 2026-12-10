@@ -2,10 +2,8 @@ import { createAccessWorker, type AccessEnv } from './access-worker';
 import { fixtureJournal, fixturePath } from './fixture-journal';
 import fixtureSync from './fixture-sync';
 
-interface Env extends AccessEnv {
-  SYNCED_QUERY_FIXTURE?: string;
+interface Env extends AccessEnv, QueryFixtureEnv {
   MIGRATION_ACTIVATION_FIXTURE?: true;
-  SYNC?: D1Database;
   FIXTURE_KEY_A?: string;
   FIXTURE_KEY_B?: string;
 }
