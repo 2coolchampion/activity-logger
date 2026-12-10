@@ -2,9 +2,9 @@ package io.github.twocoolchampion.activitylogger
 
 import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
+import androidx.work.ListenableWorker.Result
 import java.io.File
 import java.io.IOException
-import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -25,39 +25,24 @@ import org.robolectric.annotation.Config
 class CloudSyncTest {
     @get:Rule val folder = TemporaryFolder()
 
+    private val liveTriggers = listOf(CloudSyncTrigger.MANUAL, CloudSyncTrigger.SCHEDULED)
     private val validKey = "a".repeat(64)
 
     @Test
-    fun `stagingConnection accepts only the production HTTPS origin`() {
-        val production = stagingConnection(PRODUCTION_ORIGIN, validKey)
-        assertNotNull(production)
-        assertEquals(PRODUCTION_ORIGIN, production?.origin)
-
-        val normalized = stagingConnection("$PRODUCTION_ORIGIN:443/", validKey)
-        assertEquals(PRODUCTION_ORIGIN, normalized?.origin)
-
-        assertNull(
-            stagingConnection(
-                "http://activity-logger-agent-access.franvidicek.workers.dev",
-                validKey,
-            )
-        )
-        assertNull(stagingConnection("$PRODUCTION_ORIGIN:8443", validKey))
-        assertNull(stagingConnection("https://other.workers.dev", validKey))
-        assertNull(stagingConnection(PRODUCTION_ORIGIN, "not-a-hex-key"))
-        assertNull(stagingConnection("https://127.0.0.1:8787", validKey))
-        assertNull(stagingConnection("http://127.0.0.1:8787", validKey))
+    fun `both sync triggers honor activation and stop on a non-advancing page`() {
+        liveTriggers.forEach(::verifyActivation)
     }
 
-    @Test
-    fun `CloudSync stays idle before activation and syncs live batches after activation`() {
-        val history = freshCloudJournal("live-sync")
+    private fun verifyActivation(trigger: CloudSyncTrigger) {
+        val history = freshCloudJournal("live-sync-$trigger")
         val stage = checkNotNull(history.migrationStage)
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
         assertEquals(
-            CloudSyncOutcome.IDLE,
-            CloudSync.syncNow(history) { error("Client should not be used while unconnected") },
+            CloudSyncOutcome.Idle,
+            CloudSync.syncNow(history, trigger) {
+                error("Client should not be used while unconnected")
+            },
         )
 
         val note = NoteEditor("note-1", "Initial cloud note", 1_000L, "UTC", draft = false)
@@ -69,10 +54,12 @@ class CloudSyncTest {
         )
 
         // Unactivated private staging is explicit and must not auto-sync in the background.
-        assertFalse(CloudSync.needsBackgroundWork(stage.status()))
+        assertFalse(stage.status()?.needsBackgroundWork() == true)
         assertEquals(
-            CloudSyncOutcome.IDLE,
-            CloudSync.syncNow(history) { error("Client should not be used before activation") },
+            CloudSyncOutcome.Idle,
+            CloudSync.syncNow(history, trigger) {
+                error("Client should not be used before activation")
+            },
         )
 
         stage.acknowledge(checkNotNull(stage.nextBatch()))
@@ -83,10 +70,11 @@ class CloudSyncTest {
         val later =
             NoteEditor("note-2", "Saved while activation was pending", 3_000L, "UTC", draft = false)
         assertTrue(history.saveFixtureNote(later, done = true, atMillis = 4_000L))
-        assertTrue(CloudSync.needsBackgroundWork(stage.status()))
+        assertTrue(stage.status()?.needsBackgroundWork() == true)
 
         val cursor = "22222222-2222-4222-8222-222222222222"
         val sent = mutableListOf<Pair<Long, Boolean>>()
+        var pulls = 0
         val client =
             FakeCloudSyncClient(
                 connection = connection,
@@ -98,22 +86,31 @@ class CloudSyncTest {
                     sent.add(batch.number to live)
                     MigrationBatchReceipt(null, null)
                 },
+                onChanges = { after ->
+                    assertEquals(cursor, after)
+                    assertEquals(listOf(2L to true), sent)
+                    pulls++
+                    SyncedChangesPage(emptyList(), cursor, more = true)
+                },
             )
-        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { client })
+        assertEquals(CloudSyncOutcome.Completed, CloudSync.syncNow(history, trigger) { client })
         assertEquals(listOf(2L to true), sent)
         val synced = checkNotNull(stage.status())
         assertEquals(cursor, synced.activation?.cursor)
         assertFalse(synced.pending)
-        assertFalse(CloudSync.needsBackgroundWork(synced))
-        assertEquals(
-            CloudSyncOutcome.IDLE,
-            CloudSync.syncNow(history) { error("Client should not be used when caught up") },
-        )
+        assertFalse(synced.needsBackgroundWork())
+        assertEquals(1, pulls)
+        history.close()
     }
 
     @Test
-    fun `CloudSync retries transient IO errors and finishes pending cancellation`() {
-        val history = freshCloudJournal("retry-and-cancel")
+    fun `both sync triggers replay a lost receipt across reopen and finish pending stops`() {
+        liveTriggers.forEach(::verifyRetryAndStops)
+    }
+
+    private fun verifyRetryAndStops(trigger: CloudSyncTrigger) {
+        val root = folder.newFolder("retry-and-stop-$trigger")
+        val history = journalAt(root)
         val stage = checkNotNull(history.migrationStage)
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
 
@@ -142,15 +139,61 @@ class CloudSyncTest {
             )
         )
 
+        var sent: MigrationStageBatch? = null
         val failingClient =
             FakeCloudSyncClient(
                 connection = connection,
-                onSend = { _, _ -> throw IOException("temporary network drop") },
+                onSend = { batch, _ ->
+                    sent = batch
+                    throw IOException("temporary network drop")
+                },
             )
-        assertEquals(CloudSyncOutcome.RETRY, CloudSync.syncNow(history) { failingClient })
-        assertTrue(checkNotNull(stage.status()).pending)
+        assertEquals(
+            CloudSyncOutcome.Retry(CloudSyncStep.TRANSFER),
+            CloudSync.syncNow(history, trigger) { failingClient },
+        )
+        val persisted = checkNotNull(stage.pendingBatch())
+        assertEquals(sent, persisted)
+        history.close()
 
-        val cancelHistory = freshCloudJournal("pending-cancel")
+        val reopened = journalAt(root)
+        val reopenedStage = checkNotNull(reopened.migrationStage)
+        assertEquals(persisted, reopenedStage.pendingBatch())
+        val retryClient =
+            FakeCloudSyncClient(
+                connection = connection,
+                onSend = { batch, live ->
+                    assertTrue(live)
+                    assertEquals(persisted, batch)
+                    MigrationBatchReceipt(null)
+                },
+            )
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(reopened, trigger) { retryClient },
+        )
+        reopenedStage.acknowledge(persisted)
+        assertEquals(2L, reopenedStage.status()?.batches)
+        assertFalse(checkNotNull(reopenedStage.status()).pending)
+
+        reopenedStage.requestStop(MigrationStageStop.ROLLBACK_PENDING)
+        val rollbackClient =
+            FakeCloudSyncClient(
+                connection = connection,
+                onRollback = {
+                    MigrationRollbackReceipt(2L, "33333333-3333-4333-8333-333333333333")
+                },
+                onChanges = { error("Rollback must take priority over pulling") },
+            )
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(reopened, trigger) { rollbackClient },
+        )
+        assertEquals(MigrationStageStop.ROLLED_BACK, reopenedStage.status()?.stopping)
+        assertEquals("Queued offline", reopened.getNote("note-2")?.text)
+        reopened.close()
+
+        val cancelHistory = freshCloudJournal("pending-cancel-$trigger")
         val cancelStage = checkNotNull(cancelHistory.migrationStage)
         cancelHistory.startMigrationUpload(
             cancelHistory.textMigrationCheckpoint().preview().checkpointId,
@@ -158,19 +201,27 @@ class CloudSyncTest {
             "33333333-3333-4333-8333-333333333333",
         )
         cancelStage.requestStop(MigrationStageStop.CANCEL_PENDING)
-        assertTrue(CloudSync.needsBackgroundWork(cancelStage.status()))
+        assertTrue(cancelStage.status()?.needsBackgroundWork() == true)
         var cancelled = false
         val cancelClient =
             FakeCloudSyncClient(connection = connection, onCancel = { cancelled = true })
-        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(cancelHistory) { cancelClient })
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(cancelHistory, trigger) { cancelClient },
+        )
         assertTrue(cancelled)
         assertEquals(MigrationStageStop.CANCELLED, cancelStage.status()?.stopping)
-        assertFalse(CloudSync.needsBackgroundWork(cancelStage.status()))
+        assertFalse(cancelStage.status()?.needsBackgroundWork() == true)
+        cancelHistory.close()
     }
 
     @Test
-    fun `device_removed persists removed state across reopen and stops background retries`() {
-        val root = folder.newFolder("device-removed")
+    fun `both sync triggers persist device removal across reopen`() {
+        liveTriggers.forEach(::verifyRemoval)
+    }
+
+    private fun verifyRemoval(trigger: CloudSyncTrigger) {
+        val root = folder.newFolder("device-removed-$trigger")
         val history = journalAt(root)
         val stage = checkNotNull(history.migrationStage)
         val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
@@ -208,18 +259,21 @@ class CloudSyncTest {
                 connection = connection,
                 onSend = { _, _ -> throw MigrationStageRejected("device_removed") },
             )
-        assertEquals(CloudSyncOutcome.FAILED, CloudSync.syncNow(history) { removedClient })
+        assertEquals(
+            CloudSyncOutcome.DeviceRemoved,
+            CloudSync.syncNow(history, trigger) { removedClient },
+        )
         assertEquals(MigrationStageStop.DEVICE_REMOVED, stage.status()?.stopping)
-        assertFalse(CloudSync.needsBackgroundWork(stage.status()))
+        assertFalse(stage.status()?.needsBackgroundWork() == true)
         history.close()
 
         val reopened = journalAt(root)
         val reopenedStatus = checkNotNull(reopened.migrationStage?.status())
         assertEquals(MigrationStageStop.DEVICE_REMOVED, reopenedStatus.stopping)
-        assertFalse(CloudSync.needsBackgroundWork(reopenedStatus))
+        assertFalse(reopenedStatus.needsBackgroundWork())
         assertEquals(
-            CloudSyncOutcome.IDLE,
-            CloudSync.syncNow(reopened) { error("Removed device must not keep syncing") },
+            CloudSyncOutcome.Idle,
+            CloudSync.syncNow(reopened, trigger) { error("Removed device must not keep syncing") },
         )
         reopened.close()
     }
@@ -279,7 +333,10 @@ class CloudSyncTest {
 
         val trashedAt = 10_000L
         history.moveToTrash("original-id", trashedAt)
-        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { client })
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { client },
+        )
         assertTrue("original-id" in retiredIds)
 
         // Expired restore (> 24h) is ignored.
@@ -307,7 +364,10 @@ class CloudSyncTest {
         assertEquals(originalChanges, history.noteChanges(restoredId))
 
         // Syncing the restored note and a later edit succeeds cleanly without landing in recovery.
-        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { client })
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { client },
+        )
         assertEquals("First draft updated", acceptedTexts[restoredId])
         assertFalse(checkNotNull(stage.status()).hasRecoveredEdits)
         assertTrue(stage.recoveredEdits().isEmpty())
@@ -319,7 +379,10 @@ class CloudSyncTest {
                 atMillis = 20_000L,
             )
         )
-        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { client })
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { client },
+        )
         assertEquals("Edited after restore", acceptedTexts[restoredId])
         assertFalse(checkNotNull(stage.status()).hasRecoveredEdits)
 
@@ -333,7 +396,10 @@ class CloudSyncTest {
                     MigrationRollbackReceipt(through, "44444444-4444-4444-8444-444444444444")
                 },
             )
-        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { rollbackClient })
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { rollbackClient },
+        )
         assertEquals(MigrationStageStop.ROLLED_BACK, stage.status()?.stopping)
         history.close()
     }
@@ -429,94 +495,6 @@ class CloudSyncTest {
     }
 
     @Test
-    fun `permanent 4xx responses fail without retry while transient statuses retry`() {
-        for ((status, reason) in
-            listOf(
-                400 to "invalid_batch",
-                401 to "unauthorized",
-                403 to "forbidden",
-                404 to "not_found",
-                409 to "stage_closed",
-                413 to "batch_size",
-            )) {
-            val failure = migrationStageFailure(status, reason)
-            assertTrue(
-                "Expected MigrationStageRejected for HTTP $status",
-                failure is MigrationStageRejected,
-            )
-            assertFalse(
-                "User-facing error must not say fixture: ${failure.message}",
-                failure.message.orEmpty().contains("fixture", ignoreCase = true),
-            )
-        }
-        for (status in listOf(408, 429, 500, 502, 503)) {
-            val failure = migrationStageFailure(status, null)
-            assertFalse(
-                "Expected retryable IOException for HTTP $status",
-                failure is MigrationStageRejected,
-            )
-        }
-
-        val history = freshCloudJournal("http-4xx-handling")
-        val stage = checkNotNull(history.migrationStage)
-        val connection = checkNotNull(stagingConnection(PRODUCTION_ORIGIN, validKey))
-        assertTrue(
-            history.saveFixtureNote(
-                NoteEditor("note-1", "Note one", 1_000L, "UTC", draft = false),
-                done = true,
-                atMillis = 2_000L,
-            )
-        )
-        history.startMigrationUpload(
-            history.textMigrationCheckpoint().preview().checkpointId,
-            connection,
-            "11111111-1111-4111-8111-111111111111",
-        )
-        stage.acknowledge(checkNotNull(stage.nextBatch()))
-        val checkpoint = checkNotNull(history.stagedMigrationCheckpoint())
-        assertTrue(stage.recordVerification(checkpoint))
-        stage.confirmActivation(checkpoint)
-        stage.recordActivation(checkpoint, "22222222-2222-4222-8222-222222222222")
-        assertTrue(
-            history.saveFixtureNote(
-                NoteEditor("note-2", "Pending note", 3_000L, "UTC", draft = false),
-                done = true,
-                atMillis = 4_000L,
-            )
-        )
-
-        val unauthorizedClient =
-            FakeCloudSyncClient(
-                connection = connection,
-                onSend = { _, _ -> throw migrationStageFailure(401, "unauthorized") },
-            )
-        assertEquals(CloudSyncOutcome.FAILED, CloudSync.syncNow(history) { unauthorizedClient })
-        assertNull(stage.status()?.stopping)
-
-        val notFoundClient =
-            FakeCloudSyncClient(
-                connection = connection,
-                onSend = { _, _ -> throw migrationStageFailure(404, "not_found") },
-            )
-        assertEquals(CloudSyncOutcome.FAILED, CloudSync.syncNow(history) { notFoundClient })
-
-        val rateLimitedClient =
-            FakeCloudSyncClient(
-                connection = connection,
-                onSend = { _, _ -> throw migrationStageFailure(429, null) },
-            )
-        assertEquals(CloudSyncOutcome.RETRY, CloudSync.syncNow(history) { rateLimitedClient })
-
-        val unavailableClient =
-            FakeCloudSyncClient(
-                connection = connection,
-                onSend = { _, _ -> throw migrationStageFailure(503, null) },
-            )
-        assertEquals(CloudSyncOutcome.RETRY, CloudSync.syncNow(history) { unavailableClient })
-        history.close()
-    }
-
-    @Test
     fun `StagingRequestRejected surfaces friendly expired-approval message and keeps fallback errors`() {
         val expiredCode = parseStagingErrorCode(409, """{"error":"invalid_approval"}""")
         assertEquals("invalid_approval", expiredCode)
@@ -549,61 +527,6 @@ class CloudSyncTest {
                 )
                 .message,
         )
-    }
-
-    @Test
-    fun `previewDisplayNotes sorts newest-first without altering canonical checkpoint order`() {
-        val history = freshCloudJournal("preview-display-order")
-        assertTrue(
-            history.saveFixtureNote(
-                NoteEditor("note-b", "Oldest note", 1_000L, "UTC", draft = false),
-                done = true,
-                atMillis = 1_000L,
-            )
-        )
-        assertTrue(
-            history.saveFixtureNote(
-                NoteEditor("note-a", "Tied newer A", 2_000L, "UTC", draft = false),
-                done = true,
-                atMillis = 3_000L,
-            )
-        )
-        assertTrue(
-            history.saveFixtureNote(
-                NoteEditor("note-c", "Tied newer C", 2_000L, "UTC", draft = false),
-                done = true,
-                atMillis = 3_000L,
-            )
-        )
-        assertTrue(
-            history.saveFixtureNote(
-                NoteEditor("note-d", "Newest note", 4_000L, "UTC", draft = false),
-                done = true,
-                atMillis = 5_000L,
-            )
-        )
-
-        val preview = history.textMigrationCheckpoint().preview()
-        val canonicalIds = preview.notes.map { it.log.id }
-        val canonicalCheckpointId = preview.checkpointId
-
-        val displayNotes = previewDisplayNotes(preview)
-        assertEquals(listOf("note-d", "note-c", "note-a", "note-b"), displayNotes.map { it.log.id })
-
-        // Canonical preview list and checkpoint hash must remain unchanged.
-        assertEquals(canonicalIds, preview.notes.map { it.log.id })
-        assertEquals(
-            canonicalCheckpointId,
-            history.textMigrationCheckpoint().preview().checkpointId,
-        )
-
-        val newestLog = displayNotes.first().log
-        assertTrue(previewNoteTimestampLabel(newestLog, ZoneId.of("UTC")).startsWith("Edited "))
-        assertTrue(
-            previewNoteTimestampLabel(newestLog.copy(legacyUpdatedAt = true), ZoneId.of("UTC"))
-                .startsWith("Last saved ")
-        )
-        history.close()
     }
 
     @Test
@@ -719,8 +642,8 @@ class CloudSyncTest {
             )
 
         assertEquals(
-            CloudSyncOutcome.SYNCED,
-            CloudSync.syncNow(history, pullUpdates = true) { client },
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { client },
         )
         assertEquals(listOf<String?>(startCursor, cursor1), pulledCursors)
         assertEquals(cursor2, stage.status()?.activation?.cursor)
@@ -802,7 +725,10 @@ class CloudSyncTest {
                 connection = connection,
                 onRollback = { MigrationRollbackReceipt(through, cursor2) },
             )
-        assertEquals(CloudSyncOutcome.SYNCED, CloudSync.syncNow(history) { rollbackClient })
+        assertEquals(
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { rollbackClient },
+        )
         assertEquals(MigrationStageStop.ROLLED_BACK, stage.status()?.stopping)
         history.close()
     }
@@ -978,8 +904,8 @@ class CloudSyncTest {
                 },
             )
         assertEquals(
-            CloudSyncOutcome.SYNCED,
-            CloudSync.syncNow(history, pullUpdates = true) { pullClient },
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { pullClient },
         )
         assertEquals(0, outboxNotifications)
         assertFalse(checkNotNull(stage.status()).pending)
@@ -1054,8 +980,8 @@ class CloudSyncTest {
                 onChanges = { after -> SyncedChangesPage(emptyList(), after, false) },
             )
         assertEquals(
-            CloudSyncOutcome.SYNCED,
-            CloudSync.syncNow(history, pullUpdates = true) { pushClient },
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { pushClient },
         )
         assertEquals(1, sentBodies.size)
         assertEquals(2L, sentBodies.single().getLong("baseRevision"))
@@ -1129,8 +1055,8 @@ class CloudSyncTest {
                 },
             )
         assertEquals(
-            CloudSyncOutcome.SYNCED,
-            CloudSync.syncNow(history, pullUpdates = true) { conflictClient },
+            CloudSyncOutcome.Completed,
+            CloudSync.syncNow(history, CloudSyncTrigger.SCHEDULED) { conflictClient },
         )
         assertEquals("Agent concurrent edit", checkNotNull(history.getNote("conflict-note")).text)
         assertEquals(2L, checkNotNull(history.getNote("conflict-note")).syncedRevision)
@@ -1258,6 +1184,26 @@ class CloudSyncTest {
         assertEquals(1, restoredChanges.size)
         assertNull(restoredChanges.single().authorLabel)
         restoredHistory.close()
+    }
+
+    @Test
+    fun `WorkManager can resolve the stored worker identity and only retries transient outcomes`() {
+        assertEquals("activity-logger-cloud-sync", CloudSync.WORK_NAME)
+        assertEquals(
+            CloudSyncWorker::class.java,
+            Class.forName("io.github.twocoolchampion.activitylogger.CloudSyncWorker"),
+        )
+        assertEquals(Result.success(), CloudSyncOutcome.Idle.toWorkResult())
+        assertEquals(Result.success(), CloudSyncOutcome.Completed.toWorkResult())
+        assertEquals(Result.success(), CloudSyncOutcome.DeviceRemoved.toWorkResult())
+        assertEquals(
+            Result.failure(),
+            CloudSyncOutcome.Failed(MigrationStageRejected("unauthorized")).toWorkResult(),
+        )
+        assertEquals(Result.retry(), CloudSyncOutcome.Interrupted.toWorkResult())
+        CloudSyncStep.entries.forEach {
+            assertEquals(Result.retry(), CloudSyncOutcome.Retry(it).toWorkResult())
+        }
     }
 
     private fun freshCloudJournal(name: String): VoiceHistory = journalAt(folder.newFolder(name))

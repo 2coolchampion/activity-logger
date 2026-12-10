@@ -1,6 +1,5 @@
 package io.github.twocoolchampion.activitylogger
 
-import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -23,10 +22,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -44,37 +41,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
-import kotlinx.coroutines.delay
 
 @Composable
 internal fun RecordingPanel(
     id: String,
-    running: RecordingStatus.Recording?,
     paused: RecordingStatus.Paused?,
     playing: PlaybackStatus?,
+    elapsed: Long,
+    levels: List<Float>,
     onPause: (String, Boolean) -> Unit,
     onPreview: (String) -> Unit,
     onSeek: (String, Long) -> Unit,
     onStop: (String) -> Unit,
     onDiscard: () -> Unit,
 ) {
-    var elapsed by
-        remember(id, running, paused) {
-            mutableLongStateOf(paused?.elapsedMillis ?: (running?.previousMillis ?: 0L))
-        }
-    val levels by RecordingService.amplitudes.collectAsStateWithLifecycle()
-    LaunchedEffect(running) {
-        if (running != null) {
-            while (true) {
-                elapsed =
-                    running.previousMillis +
-                        (SystemClock.elapsedRealtime() - running.startedAtElapsed).coerceAtLeast(0)
-                delay(200)
-            }
-        }
-    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
