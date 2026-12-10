@@ -13,7 +13,10 @@ import android.view.Gravity
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 
-/** Keep the Editable, its composing spans, and the native selection handles alive between recompositions. */
+/**
+ * Keep the Editable, its composing spans, and the native selection handles alive between
+ * recompositions.
+ */
 internal class NativeNoteField(context: Context) : EditText(context) {
     var onDocumentChange: (String, String, Int?, Int?) -> Unit = { _, _, _, _ -> }
     var onStyleSelection: (Set<NoteStyle>) -> Unit = {}
@@ -21,6 +24,7 @@ internal class NativeNoteField(context: Context) : EditText(context) {
     private var runs = emptyList<StyleRun>()
     var formatJson = ""
         private set
+
     private var typingStyles: Set<NoteStyle>? = null
     private var mutating = false
     private var binding = false
@@ -31,71 +35,107 @@ internal class NativeNoteField(context: Context) : EditText(context) {
     private var replacedText: String? = null
 
     init {
-        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
-            InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        inputType =
+            InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_NONE
         gravity = Gravity.TOP or Gravity.START
         background = null
         textSize = 18f
         val density = resources.displayMetrics.density
-        setPadding((10 * density).toInt(), (6 * density).toInt(), (10 * density).toInt(), (12 * density).toInt())
+        setPadding(
+            (10 * density).toInt(),
+            (6 * density).toInt(),
+            (10 * density).toInt(),
+            (12 * density).toInt(),
+        )
         isVerticalScrollBarEnabled = true
         setHorizontallyScrolling(false)
         contentDescription = "Note content"
-        // The journal restores note content. Saving large Editables again in the activity Bundle can exceed Binder limits.
+        // The journal restores note content. Saving large Editables again in the activity Bundle
+        // can exceed Binder limits.
         isSaveEnabled = false
-        filters = arrayOf(InputFilter { source, start, end, dest, dstart, dend ->
-            rejectedInput = false
-            val length = dest.length.toLong() - (dend - dstart) + (end - start)
-            if (binding || start == end || length * 3L <= MAX_NOTE_UTF8_BYTES) {
-                null
-            } else {
-                val bytes = if (length > MAX_NOTE_UTF8_BYTES) length else {
-                    (dest.substring(0, dstart) + source.subSequence(start, end) + dest.substring(dend)).toByteArray().size.toLong()
+        filters =
+            arrayOf(
+                InputFilter { source, start, end, dest, dstart, dend ->
+                    rejectedInput = false
+                    val length = dest.length.toLong() - (dend - dstart) + (end - start)
+                    if (binding || start == end || length * 3L <= MAX_NOTE_UTF8_BYTES) {
+                        null
+                    } else {
+                        val bytes =
+                            if (length > MAX_NOTE_UTF8_BYTES) length
+                            else {
+                                (dest.substring(0, dstart) +
+                                        source.subSequence(start, end) +
+                                        dest.substring(dend))
+                                    .toByteArray()
+                                    .size
+                                    .toLong()
+                            }
+                        if (bytes <= MAX_NOTE_UTF8_BYTES) null
+                        else {
+                            rejectedInput = true
+                            onLimitReached()
+                            dest.subSequence(dstart, dend)
+                        }
+                    }
                 }
-                if (bytes <= MAX_NOTE_UTF8_BYTES) null else {
-                    rejectedInput = true
-                    onLimitReached()
-                    dest.subSequence(dstart, dend)
+            )
+        addTextChangedListener(
+            object : TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence,
+                    start: Int,
+                    count: Int,
+                    after: Int,
+                ) {
+                    if (binding || rejectedInput) return
+                    mutating = true
+                    appliedStyles = typingStyles ?: characterStylesAt(start, count)
+                    editStart = start
+                    oldCount = count
+                    replacedText =
+                        if (count > 0 && after > 0 && runs.isNotEmpty())
+                            s.substring(start, start + count)
+                        else null
                 }
-            }
-        })
-        addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
-                if (binding || rejectedInput) return
-                mutating = true
-                appliedStyles = typingStyles ?: characterStylesAt(start, count)
-                editStart = start
-                oldCount = count
-                replacedText = if (count > 0 && after > 0 && runs.isNotEmpty()) s.substring(start, start + count) else null
-            }
 
-            override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
-                if (binding || rejectedInput) return
-                val oldPart = replacedText
-                if (oldPart == null) {
-                    runs = NoteFormatting.replace(runs, start, before, count, appliedStyles)
-                } else {
-                    // IMEs often replace the entire composing word to append just one letter.
-                    val newPart = s.substring(start, start + count)
-                    if (oldPart == newPart) return
-                    val change = TextDelta.between(oldPart, newPart, null, null)
-                    val at = start + change.offset
-                    val styles = typingStyles ?: characterStylesAt(at, change.removed.length)
-                    runs = NoteFormatting.replace(runs, at, change.removed.length, change.inserted.length, styles)
+                override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {
+                    if (binding || rejectedInput) return
+                    val oldPart = replacedText
+                    if (oldPart == null) {
+                        runs = NoteFormatting.replace(runs, start, before, count, appliedStyles)
+                    } else {
+                        // IMEs often replace the entire composing word to append just one letter.
+                        val newPart = s.substring(start, start + count)
+                        if (oldPart == newPart) return
+                        val change = TextDelta.between(oldPart, newPart, null, null)
+                        val at = start + change.offset
+                        val styles = typingStyles ?: characterStylesAt(at, change.removed.length)
+                        runs =
+                            NoteFormatting.replace(
+                                runs,
+                                at,
+                                change.removed.length,
+                                change.inserted.length,
+                                styles,
+                            )
+                    }
+                    alignHeadings(s)
                 }
-                alignHeadings(s)
-            }
 
-            override fun afterTextChanged(s: Editable) {
-                if (binding || rejectedInput) return
-                paintRuns(s)
-                formatJson = NoteFormatting.encode(runs)
-                mutating = false
-                onStyleSelection(activeStyles())
-                onDocumentChange(s.toString(), formatJson, editStart, oldCount)
+                override fun afterTextChanged(s: Editable) {
+                    if (binding || rejectedInput) return
+                    paintRuns(s)
+                    formatJson = NoteFormatting.encode(runs)
+                    mutating = false
+                    onStyleSelection(activeStyles())
+                    onDocumentChange(s.toString(), formatJson, editStart, oldCount)
+                }
             }
-        })
+        )
     }
 
     fun bindDocument(words: String, format: String) {
@@ -128,15 +168,19 @@ internal class NativeNoteField(context: Context) : EditText(context) {
     private val initialized = true
 
     override fun onTextContextMenuItem(id: Int): Boolean =
-        super.onTextContextMenuItem(if (id == android.R.id.paste) android.R.id.pasteAsPlainText else id)
+        super.onTextContextMenuItem(
+            if (id == android.R.id.paste) android.R.id.pasteAsPlainText else id
+        )
 
     private fun characterStylesAt(start: Int, count: Int): Set<NoteStyle> {
         val previous = if (count > 0 || start == 0) start else start - 1
         val paragraph = if (start > 0 && text[start - 1] == '\n') start else previous
-        return runs.filter {
-            val index = if (it.style.heading) paragraph else previous
-            index in it.start until it.end
-        }.mapTo(mutableSetOf()) { it.style }
+        return runs
+            .filter {
+                val index = if (it.style.heading) paragraph else previous
+                index in it.start until it.end
+            }
+            .mapTo(mutableSetOf()) { it.style }
     }
 
     fun activeStyles(): Set<NoteStyle> {
@@ -157,11 +201,19 @@ internal class NativeNoteField(context: Context) : EditText(context) {
             val breakAt = text.indexOf('\n', lastCharacter)
             val lineEnd = if (breakAt >= 0) breakAt + 1 else text.length
             runs = NoteFormatting.set(runs, headings, lineStart, lineEnd, style)
-            if (start == end) typingStyles = active.filterNot { it.heading }.toSet() + listOfNotNull(style)
+            if (start == end)
+                typingStyles = active.filterNot { it.heading }.toSet() + listOfNotNull(style)
         } else if (start == end) {
             typingStyles = if (style in active) active - style else active + style
         } else {
-            runs = NoteFormatting.set(runs, setOf(style), start, end, style.takeUnless { it in active })
+            runs =
+                NoteFormatting.set(
+                    runs,
+                    setOf(style),
+                    start,
+                    end,
+                    style.takeUnless { it in active },
+                )
         }
         paintRuns(text)
         val previous = formatJson
@@ -180,8 +232,10 @@ internal class NativeNoteField(context: Context) : EditText(context) {
             val next = s.indexOf('\n', line).let { if (it < 0) s.length else it + 1 }
             while (runIndex < styles.size && styles[runIndex].end <= line) runIndex++
             val run = styles.getOrNull(runIndex)
-            // The first character determines the surviving paragraph style when two lines are joined.
-            if (run != null && run.start <= line && line < run.end) aligned.add(StyleRun(run.style, line, next))
+            // The first character determines the surviving paragraph style when two lines are
+            // joined.
+            if (run != null && run.start <= line && line < run.end)
+                aligned.add(StyleRun(run.style, line, next))
             line = next
         }
         runs = NoteFormatting.normalize(aligned)
@@ -189,20 +243,34 @@ internal class NativeNoteField(context: Context) : EditText(context) {
 
     private fun paintRuns(buffer: Editable) {
         buffer.getSpans(0, buffer.length, NoteSpan::class.java).forEach(buffer::removeSpan)
-        for (run in runs) buffer.setSpan(NoteSpan(run.style), run.start, run.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        for (run in runs) buffer.setSpan(
+            NoteSpan(run.style),
+            run.start,
+            run.end,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+        )
     }
 
-    private companion object { val headings = setOf(NoteStyle.H1, NoteStyle.H2) }
+    private companion object {
+        val headings = setOf(NoteStyle.H1, NoteStyle.H2)
+    }
 }
 
 private class NoteSpan(private val kind: NoteStyle) : MetricAffectingSpan() {
     override fun updateDrawState(tp: TextPaint) = applyTo(tp)
+
     override fun updateMeasureState(tp: TextPaint) = applyTo(tp)
 
     private fun applyTo(paint: TextPaint) {
         when (kind) {
-            NoteStyle.H1 -> { paint.textSize *= 1.55f; makeStyle(paint, Typeface.BOLD) }
-            NoteStyle.H2 -> { paint.textSize *= 1.25f; makeStyle(paint, Typeface.BOLD) }
+            NoteStyle.H1 -> {
+                paint.textSize *= 1.55f
+                makeStyle(paint, Typeface.BOLD)
+            }
+            NoteStyle.H2 -> {
+                paint.textSize *= 1.25f
+                makeStyle(paint, Typeface.BOLD)
+            }
             NoteStyle.BOLD -> makeStyle(paint, Typeface.BOLD)
             NoteStyle.ITALIC -> makeStyle(paint, Typeface.ITALIC)
             NoteStyle.UNDERLINE -> paint.isUnderlineText = true
@@ -212,12 +280,13 @@ private class NoteSpan(private val kind: NoteStyle) : MetricAffectingSpan() {
 
     private fun makeStyle(paint: TextPaint, style: Int) {
         val combined = (paint.typeface?.style ?: Typeface.NORMAL) or style
-        val resolved = when (combined) {
-            Typeface.BOLD_ITALIC -> Typeface.BOLD_ITALIC
-            Typeface.BOLD -> Typeface.BOLD
-            Typeface.ITALIC -> Typeface.ITALIC
-            else -> Typeface.NORMAL
-        }
+        val resolved =
+            when (combined) {
+                Typeface.BOLD_ITALIC -> Typeface.BOLD_ITALIC
+                Typeface.BOLD -> Typeface.BOLD
+                Typeface.ITALIC -> Typeface.ITALIC
+                else -> Typeface.NORMAL
+            }
         paint.typeface = Typeface.create(paint.typeface, resolved)
     }
 }

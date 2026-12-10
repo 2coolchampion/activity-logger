@@ -13,7 +13,8 @@ class VoiceWaveformsTest {
 
     private val peaks = List(VoiceWaveforms.BAR_COUNT) { it.toFloat() / VoiceWaveforms.BAR_COUNT }
 
-    @Test fun capturedWaveformIsAvailableImmediatelyAndCanBeReadAfterRestart() = runBlocking {
+    @Test
+    fun capturedWaveformIsAvailableImmediatelyAndCanBeReadAfterRestart() = runBlocking {
         val recording = files.newFile("capture.m4a").apply { writeText("recording") }
         val directory = files.newFolder("cache")
         val cache = VoiceWaveforms(directory) { _, _ -> error("Unexpected audio decode") }
@@ -25,7 +26,8 @@ class VoiceWaveformsTest {
         assertEquals(peaks, restarted.load(recording, 1200))
     }
 
-    @Test fun oldRecordingIsDecodedOnceAndChangedSourceForcesANewWaveform() = runBlocking {
+    @Test
+    fun oldRecordingIsDecodedOnceAndChangedSourceForcesANewWaveform() = runBlocking {
         val recording = files.newFile("older.m4a").apply { writeText("first") }
         val directory = files.newFolder("cache")
         var decodes = 0
@@ -42,7 +44,8 @@ class VoiceWaveformsTest {
         assertEquals(2, decodes)
     }
 
-    @Test fun removingARecordingEvictsItsWaveformFromMemoryAndDisk() = runBlocking {
+    @Test
+    fun removingARecordingEvictsItsWaveformFromMemoryAndDisk() = runBlocking {
         val recording = files.newFile("remove.m4a").apply { writeText("recording") }
         val directory = files.newFolder("cache")
         val cache = VoiceWaveforms(directory) { _, _ -> error("Unexpected audio decode") }

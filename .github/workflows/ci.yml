@@ -56,7 +56,7 @@ jobs:
         with:
           packages: platforms;android-36 build-tools;36.0.0
           log-accepted-android-sdk-licenses: false
-      - run: ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+      - run: ./gradlew :app:ktfmtCheck :app:detekt :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
         env:
           ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR: "true"
 

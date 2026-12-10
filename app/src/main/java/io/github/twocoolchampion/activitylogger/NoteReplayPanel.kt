@@ -35,7 +35,8 @@ import java.time.format.FormatStyle
 
 @Composable
 internal fun NoteReplayPanel(changes: List<NoteChange>, zone: ZoneId) {
-    val date = remember(zone) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(zone) }
+    val date =
+        remember(zone) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(zone) }
     val time = remember(zone) { DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(zone) }
     val replay = remember(changes) { NoteReplay(changes) }
     var position by remember(replay) { mutableLongStateOf(0) }
@@ -63,7 +64,11 @@ internal fun NoteReplayPanel(changes: List<NoteChange>, zone: ZoneId) {
 
     val shown = frame
     if (shown == null) {
-        Text("This edit history could not be replayed.", Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error)
+        Text(
+            "This edit history could not be replayed.",
+            Modifier.padding(16.dp),
+            color = MaterialTheme.colorScheme.error,
+        )
         return
     }
     Column(Modifier.padding(horizontal = 16.dp)) {
@@ -85,52 +90,93 @@ internal fun NoteReplayPanel(changes: List<NoteChange>, zone: ZoneId) {
                 )
             }
             val instant = Instant.ofEpochMilli(change.atMillis)
-            Text("${date.format(instant)} · ${time.format(instant)}", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "${date.format(instant)} · ${time.format(instant)}",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         if (replay.durationMillis > 0) {
             Slider(
                 value = position.toFloat(),
-                onValueChange = { playing = false; seek(it.toLong()) },
+                onValueChange = {
+                    playing = false
+                    seek(it.toLong())
+                },
                 valueRange = 0f..replay.durationMillis.toFloat(),
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                TextButton(enabled = position > 0, onClick = { playing = false; seek(replay.previousPosition) }) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    enabled = position > 0,
+                    onClick = {
+                        playing = false
+                        seek(replay.previousPosition)
+                    },
+                ) {
                     Text("Previous")
                 }
-                Button(onClick = {
-                    if (playing) playing = false else {
-                        if (position == replay.durationMillis) seek(0)
-                        playing = true
+                Button(
+                    onClick = {
+                        if (playing) playing = false
+                        else {
+                            if (position == replay.durationMillis) seek(0)
+                            playing = true
+                        }
                     }
-                }) { Text(if (playing) "Pause" else "Play") }
-                TextButton(enabled = replay.nextPosition != null, onClick = {
-                    playing = false
-                    replay.nextPosition?.let(::seek)
-                }) { Text("Next") }
-            }
-            Text("Long pauses are shortened during playback.", style = MaterialTheme.typography.bodySmall)
-        }
-        val addedStyle = SpanStyle(color = MaterialTheme.colorScheme.onPrimaryContainer,
-            background = MaterialTheme.colorScheme.primaryContainer)
-        val removedStyle = SpanStyle(color = MaterialTheme.colorScheme.error, textDecoration = TextDecoration.LineThrough)
-        val text = remember(shown, addedStyle, removedStyle) {
-            buildAnnotatedString {
-                if (change == null || change.kind == "baseline") append(shown.text)
-                else {
-                    val end = change.offset + change.inserted.length
-                    append(shown.text, 0, change.offset)
-                    withStyle(removedStyle) { append(visibleWhitespace(change.removed, removed = true)) }
-                    withStyle(addedStyle) { append(visibleWhitespace(change.inserted, removed = false)) }
-                    append(shown.text, end, shown.text.length)
+                ) {
+                    Text(if (playing) "Pause" else "Play")
+                }
+                TextButton(
+                    enabled = replay.nextPosition != null,
+                    onClick = {
+                        playing = false
+                        replay.nextPosition?.let(::seek)
+                    },
+                ) {
+                    Text("Next")
                 }
             }
+            Text(
+                "Long pauses are shortened during playback.",
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
+        val addedStyle =
+            SpanStyle(
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                background = MaterialTheme.colorScheme.primaryContainer,
+            )
+        val removedStyle =
+            SpanStyle(
+                color = MaterialTheme.colorScheme.error,
+                textDecoration = TextDecoration.LineThrough,
+            )
+        val text =
+            remember(shown, addedStyle, removedStyle) {
+                buildAnnotatedString {
+                    if (change == null || change.kind == "baseline") append(shown.text)
+                    else {
+                        val end = change.offset + change.inserted.length
+                        append(shown.text, 0, change.offset)
+                        withStyle(removedStyle) {
+                            append(visibleWhitespace(change.removed, removed = true))
+                        }
+                        withStyle(addedStyle) {
+                            append(visibleWhitespace(change.inserted, removed = false))
+                        }
+                        append(shown.text, end, shown.text.length)
+                    }
+                }
+            }
         val scroll = rememberScrollState()
         var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
         LaunchedEffect(layout, change?.sequence) {
             val measured = layout ?: return@LaunchedEffect
-            if (change == null || measured.layoutInput.text != text || scroll.viewportSize <= 0) return@LaunchedEffect
+            if (change == null || measured.layoutInput.text != text || scroll.viewportSize <= 0)
+                return@LaunchedEffect
             val line = measured.getLineForOffset(change.offset)
             val top = measured.getLineTop(line).toInt()
             val bottom = measured.getLineBottom(line).toInt()
@@ -139,10 +185,14 @@ internal fun NoteReplayPanel(changes: List<NoteChange>, zone: ZoneId) {
             }
         }
         if (text.isEmpty()) Text("Empty note", Modifier.padding(vertical = 16.dp))
-        else Text(text, Modifier.verticalScroll(scroll).padding(bottom = 16.dp), onTextLayout = { layout = it })
+        else
+            Text(
+                text,
+                Modifier.verticalScroll(scroll).padding(bottom = 16.dp),
+                onTextLayout = { layout = it },
+            )
     }
 }
-
 
 private fun visibleWhitespace(text: String, removed: Boolean): String = buildString {
     for (character in text) when (character) {

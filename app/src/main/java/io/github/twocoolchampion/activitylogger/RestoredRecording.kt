@@ -9,14 +9,19 @@ import java.io.IOException
 
 /** Confirm the device can open the recording and decode PCM before committing the restore. */
 internal fun verifyRestoredRecording(file: File) {
-    val playable = try {
-        file.length() > 0 && decodesAudio(file)
-    } catch (error: Exception) {
-        if (error !is IOException && error !is IllegalArgumentException && error !is IllegalStateException) {
-            throw error
+    val playable =
+        try {
+            file.length() > 0 && decodesAudio(file)
+        } catch (error: Exception) {
+            if (
+                error !is IOException &&
+                    error !is IllegalArgumentException &&
+                    error !is IllegalStateException
+            ) {
+                throw error
+            }
+            throw UnplayableBackupRecording(error)
         }
-        throw UnplayableBackupRecording(error)
-    }
     if (!playable) throw UnplayableBackupRecording()
 }
 
@@ -27,9 +32,13 @@ private fun decodesAudio(file: File): Boolean {
     val source = MediaExtractor()
     try {
         source.setDataSource(file.absolutePath)
-        val track = (0 until source.trackCount).firstOrNull { index ->
-            source.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-        } ?: return false
+        val track =
+            (0 until source.trackCount).firstOrNull { index ->
+                source
+                    .getTrackFormat(index)
+                    .getString(MediaFormat.KEY_MIME)
+                    ?.startsWith("audio/") == true
+            } ?: return false
         val format = source.getTrackFormat(track)
         val mimeType = requireNotNull(format.getString(MediaFormat.KEY_MIME))
         source.selectTrack(track)
@@ -68,7 +77,8 @@ private fun decodesSample(source: MediaExtractor, decoder: MediaCodec): Boolean 
         val index = decoder.dequeueOutputBuffer(info, 10_000)
         if (index >= 0) {
             decoder.releaseOutputBuffer(index, false)
-            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) return true
+            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0)
+                return true
             if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return false
         }
     }

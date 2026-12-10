@@ -4,8 +4,6 @@ import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,22 +11,24 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -40,8 +40,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
-import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -60,14 +60,17 @@ internal fun RecordingPanel(
     onStop: (String) -> Unit,
     onDiscard: () -> Unit,
 ) {
-    var elapsed by remember(id, running, paused) {
-        mutableLongStateOf(paused?.elapsedMillis ?: (running?.previousMillis ?: 0L))
-    }
+    var elapsed by
+        remember(id, running, paused) {
+            mutableLongStateOf(paused?.elapsedMillis ?: (running?.previousMillis ?: 0L))
+        }
     val levels by RecordingService.amplitudes.collectAsStateWithLifecycle()
     LaunchedEffect(running) {
         if (running != null) {
             while (true) {
-                elapsed = running.previousMillis + (SystemClock.elapsedRealtime() - running.startedAtElapsed).coerceAtLeast(0)
+                elapsed =
+                    running.previousMillis +
+                        (SystemClock.elapsedRealtime() - running.startedAtElapsed).coerceAtLeast(0)
                 delay(200)
             }
         }
@@ -76,7 +79,10 @@ internal fun RecordingPanel(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(if (paused == null) "Recording" else "Paused", style = MaterialTheme.typography.titleMedium)
+        Text(
+            if (paused == null) "Recording" else "Paused",
+            style = MaterialTheme.typography.titleMedium,
+        )
         Text(durationLabel(elapsed), style = MaterialTheme.typography.headlineLarge)
         if (paused?.previewReady == true) {
             val length = playing?.durationMillis?.takeIf { it > 0 } ?: paused.elapsedMillis
@@ -86,7 +92,10 @@ internal fun RecordingPanel(
                 length = length,
                 onSeek = { onSeek(id, it) },
             )
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 PlayPauseButton(playing?.playing == true, "preview", onClick = { onPreview(id) })
                 Text("${durationLabel(playing?.positionMillis ?: 0L)} / ${durationLabel(length)}")
             }
@@ -117,33 +126,43 @@ internal fun Waveform(
     val axis = MaterialTheme.colorScheme.outlineVariant
     var dragging by remember(length) { mutableStateOf<Float?>(null) }
     val current = dragging ?: if (length > 0) (position.toFloat() / length).coerceIn(0f, 1f) else 1f
-    val seekable = if (onSeek != null && length > 0) {
-        val seek = androidx.compose.runtime.rememberUpdatedState(onSeek)
-        Modifier
-            .pointerInput(length) {
-                detectTapGestures { point ->
-                    seek.value((point.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f).times(length).toLong())
+    val seekable =
+        if (onSeek != null && length > 0) {
+            val seek = androidx.compose.runtime.rememberUpdatedState(onSeek)
+            Modifier.pointerInput(length) {
+                    detectTapGestures { point ->
+                        seek.value(
+                            (point.x / size.width.coerceAtLeast(1))
+                                .coerceIn(0f, 1f)
+                                .times(length)
+                                .toLong()
+                        )
+                    }
                 }
-            }
-            .pointerInput(length) {
-                detectHorizontalDragGestures(
-                    onDragStart = { point -> dragging = (point.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                    onDragCancel = { dragging = null },
-                    onDragEnd = {
-                        dragging?.let { seek.value((it * length).toLong()) }
-                        dragging = null
-                    },
-                ) { event, _ ->
-                    event.consume()
-                    dragging = (event.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                .pointerInput(length) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { point ->
+                            dragging = (point.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        },
+                        onDragCancel = { dragging = null },
+                        onDragEnd = {
+                            dragging?.let { seek.value((it * length).toLong()) }
+                            dragging = null
+                        },
+                    ) { event, _ ->
+                        event.consume()
+                        dragging = (event.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    }
                 }
-            }
-            .semantics {
-                contentDescription = timelineDescription
-                progressBarRangeInfo = ProgressBarRangeInfo(current, 0f..1f)
-                setProgress { seek.value((it.coerceIn(0f, 1f) * length).toLong()); true }
-            }
-    } else Modifier.semantics { contentDescription = "Live microphone level" }
+                .semantics {
+                    contentDescription = timelineDescription
+                    progressBarRangeInfo = ProgressBarRangeInfo(current, 0f..1f)
+                    setProgress {
+                        seek.value((it.coerceIn(0f, 1f) * length).toLong())
+                        true
+                    }
+                }
+        } else Modifier.semantics { contentDescription = "Live microphone level" }
     Canvas(Modifier.fillMaxWidth().height(height).then(seekable)) {
         val center = size.height / 2
         drawLine(axis, Offset(0f, center), Offset(size.width, center), 1.dp.toPx())
@@ -151,7 +170,12 @@ internal fun Waveform(
         peaks.forEachIndexed { index, sample ->
             val x = (index + 0.5f) * step
             val height = (sample.coerceIn(0f, 1f) * center * 0.9f).coerceAtLeast(1.dp.toPx())
-            drawLine(if (x / size.width <= current) active else idle, Offset(x, center - height), Offset(x, center + height), 2.dp.toPx())
+            drawLine(
+                if (x / size.width <= current) active else idle,
+                Offset(x, center - height),
+                Offset(x, center + height),
+                2.dp.toPx(),
+            )
         }
         if (length > 0) {
             val x = current * size.width
@@ -172,9 +196,10 @@ internal fun SavedRecordingWaveform(
     timelineDescription: String = "Playback timeline",
 ) {
     key(file) {
-        val peaks by produceState(waveforms.cached(file).orEmpty(), waveforms, file, sourceDuration) {
-            value = waveforms.load(file, sourceDuration)
-        }
+        val peaks by
+            produceState(waveforms.cached(file).orEmpty(), waveforms, file, sourceDuration) {
+                value = waveforms.load(file, sourceDuration)
+            }
         Waveform(peaks, position, length, onSeek, height, timelineDescription)
     }
 }
@@ -207,7 +232,10 @@ internal fun DetailedVoicePlayer(
 ) {
     Scaffold { insets ->
         Column(
-            Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.fillMaxSize()
+                .padding(insets)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -217,7 +245,14 @@ internal fun DetailedVoicePlayer(
             notice?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
             val progress = state?.takeIf { it.id == log.id } ?: PlaybackStatus(log.id)
             val length = progress.durationMillis.takeIf { it > 0 } ?: log.durationMillis
-            SavedRecordingWaveform(waveforms, file, log.durationMillis, progress.positionMillis, length, playback::seek)
+            SavedRecordingWaveform(
+                waveforms,
+                file,
+                log.durationMillis,
+                progress.positionMillis,
+                length,
+                playback::seek,
+            )
             PlayPauseButton(progress.playing, "recording", onToggle)
             PlaybackOptions(progress.copy(durationMillis = length), playback)
         }
@@ -230,26 +265,47 @@ private fun PlaybackOptions(state: PlaybackStatus, controls: VoicePlayback) {
     val length = state.durationMillis
     Column {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("${durationLabel(state.positionMillis)} / ${durationLabel(length)}", Modifier.weight(1f))
+            Text(
+                "${durationLabel(state.positionMillis)} / ${durationLabel(length)}",
+                Modifier.weight(1f),
+            )
             TextButton(
-                onClick = { controls.skip(-5_000) }, enabled = length > 0,
+                onClick = { controls.skip(-5_000) },
+                enabled = length > 0,
                 modifier = Modifier.semantics { contentDescription = "Skip back 5 seconds" },
-            ) { Text("−5s") }
+            ) {
+                Text("−5s")
+            }
             TextButton(
-                onClick = { controls.skip(5_000) }, enabled = length > 0,
+                onClick = { controls.skip(5_000) },
+                enabled = length > 0,
                 modifier = Modifier.semantics { contentDescription = "Skip forward 5 seconds" },
-            ) { Text("+5s") }
+            ) {
+                Text("+5s")
+            }
             TextButton(
                 onClick = { options = !options },
-                modifier = Modifier.semantics {
-                    contentDescription = if (options) "Hide playback options" else "Show playback options"
-                },
-            ) { Text(if (options) "⌃" else "⌄") }
+                modifier =
+                    Modifier.semantics {
+                        contentDescription =
+                            if (options) "Hide playback options" else "Show playback options"
+                    },
+            ) {
+                Text(if (options) "⌃" else "⌄")
+            }
         }
         if (options) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(state.loop, onClick = { controls.loop(!state.loop) }, label = { Text("Loop") })
-                FilterChip(state.skipSilence, onClick = { controls.skipSilence(!state.skipSilence) }, label = { Text("Skip silence") })
+                FilterChip(
+                    state.loop,
+                    onClick = { controls.loop(!state.loop) },
+                    label = { Text("Loop") },
+                )
+                FilterChip(
+                    state.skipSilence,
+                    onClick = { controls.skipSilence(!state.skipSilence) },
+                    label = { Text("Skip silence") },
+                )
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Speed", Modifier.weight(1f))

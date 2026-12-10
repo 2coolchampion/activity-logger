@@ -30,18 +30,29 @@ internal class NoteEditorSession(
         scope.launch {
             combine(history.feedVersion, editor) { _, snapshot -> snapshot }
                 .collectLatest { snapshot ->
-                    if (snapshot?.observed != null && !snapshot.dirty && lastWrite == null && !saving.value) {
-                        val current = try {
-                            withContext(Dispatchers.IO) { history.getNote(snapshot.id) }
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (error: Exception) {
-                            Log.w("NoteEditor", "Could not refresh the open note", error)
-                            return@collectLatest
-                        }
-                        if (editor.value === snapshot && lastWrite == null && !saving.value &&
-                            current != null && current.trashedAtMillis == null &&
-                            (NoteBaseline(current) != snapshot.observed || current.draft != snapshot.draft)
+                    if (
+                        snapshot?.observed != null &&
+                            !snapshot.dirty &&
+                            lastWrite == null &&
+                            !saving.value
+                    ) {
+                        val current =
+                            try {
+                                withContext(Dispatchers.IO) { history.getNote(snapshot.id) }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w("NoteEditor", "Could not refresh the open note", error)
+                                return@collectLatest
+                            }
+                        if (
+                            editor.value === snapshot &&
+                                lastWrite == null &&
+                                !saving.value &&
+                                current != null &&
+                                current.trashedAtMillis == null &&
+                                (NoteBaseline(current) != snapshot.observed ||
+                                    current.draft != snapshot.draft)
                         ) {
                             editor.value = NoteEditor.from(current)
                         }
@@ -56,7 +67,13 @@ internal class NoteEditorSession(
         editor.value = document
     }
 
-    fun change(displayed: NoteEditor, text: String, formatJson: String, offset: Int?, removedCount: Int?) {
+    fun change(
+        displayed: NoteEditor,
+        text: String,
+        formatJson: String,
+        offset: Int?,
+        removedCount: Int?,
+    ) {
         val current = editor.value ?: return
         if (saving.value || displayed.id != current.id) return
         val sameBinding = displayed.binding === current.binding
@@ -66,13 +83,15 @@ internal class NoteEditorSession(
             notice.value = ScreenNotice("This note has reached its 512 KB size limit.")
             return
         }
-        val updated = source.copy(
-            text = text,
-            formatJson = formatJson,
-            editedAtMillis = if (text != source.text) System.currentTimeMillis() else source.editedAtMillis,
-            editOffset = offset,
-            editRemovedCount = removedCount,
-        )
+        val updated =
+            source.copy(
+                text = text,
+                formatJson = formatJson,
+                editedAtMillis =
+                    if (text != source.text) System.currentTimeMillis() else source.editedAtMillis,
+                editOffset = offset,
+                editRemovedCount = removedCount,
+            )
         val write = autosave.submit(updated, lastWrite.takeIf { sameBinding })
         lastWrite = write
         editor.value = updated
@@ -121,19 +140,25 @@ internal class NoteEditorSession(
         val saved = result.note
         if (saved != null) {
             val target = if (saved.id == document.id) document else NoteEditor.from(saved)
-            editor.value = target.copy(
-                observed = NoteBaseline(saved),
-                draft = saved.draft,
-                text = document.text,
-                formatJson = document.formatJson,
-            )
+            editor.value =
+                target.copy(
+                    observed = NoteBaseline(saved),
+                    draft = saved.draft,
+                    text = document.text,
+                    formatJson = document.formatJson,
+                )
             editedDraft = saved.draft && !result.recovered
         }
-        notice.value = when {
-            result.failure != null -> ScreenNotice("Couldn’t save this edit. Your note is still open.")
-            result.recovered -> ScreenNotice("This note changed while it was open. Your edit was saved as a separate draft.")
-            else -> null
-        }
+        notice.value =
+            when {
+                result.failure != null ->
+                    ScreenNotice("Couldn’t save this edit. Your note is still open.")
+                result.recovered ->
+                    ScreenNotice(
+                        "This note changed while it was open. Your edit was saved as a separate draft."
+                    )
+                else -> null
+            }
     }
 
     private fun close() {

@@ -42,7 +42,9 @@ class NoteEditorNavigationTest {
         val session = app.noteEditorSession
         // Keep a real local outbox while the test drives pulls directly.
         seedSyncedNote(history, activated = false)
-        compose.runOnIdle { session.open(NoteEditor.from(checkNotNull(history.getNote(EDITOR_NOTE_ID)))) }
+        compose.runOnIdle {
+            session.open(NoteEditor.from(checkNotNull(history.getNote(EDITOR_NOTE_ID))))
+        }
         compose.onNodeWithText("Done").assertExists()
 
         val scenario = compose.activityRule.scenario

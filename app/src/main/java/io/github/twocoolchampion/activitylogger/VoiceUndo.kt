@@ -30,28 +30,43 @@ internal object VoiceUndo {
         val remaining = deadline(saved) - SystemClock.elapsedRealtime()
         if (remaining <= 0) return
 
-        val action = PendingIntent.getBroadcast(
-            context, 0, UndoVoiceLogReceiver.intent(context, saved.id, deadline(saved)), PendingIntent.FLAG_IMMUTABLE,
-        )
-        val open = PendingIntent.getActivity(
-            context, 0, Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
-        val notification = NotificationCompat.Builder(context, RecordingService.CHANNEL)
-            .setSmallIcon(R.drawable.ic_microphone)
-            .setContentTitle(if (saved.interrupted) "Interrupted recording saved" else "Voice log saved")
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .setTimeoutAfter(remaining)
-            .addAction(0, "Undo", action)
-            .build()
-        context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification)
+        val action =
+            PendingIntent.getBroadcast(
+                context,
+                0,
+                UndoVoiceLogReceiver.intent(context, saved.id, deadline(saved)),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+        val open =
+            PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+        val notification =
+            NotificationCompat.Builder(context, RecordingService.CHANNEL)
+                .setSmallIcon(R.drawable.ic_microphone)
+                .setContentTitle(
+                    if (saved.interrupted) "Interrupted recording saved" else "Voice log saved"
+                )
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setTimeoutAfter(remaining)
+                .addAction(0, "Undo", action)
+                .build()
+        context
+            .getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, notification)
     }
 
     @Synchronized
     fun consume(context: Context, id: String, expiresAt: Long) {
-        if (SystemClock.elapsedRealtime() >= expiresAt || latest.value?.id?.let { it != id } == true) return
+        if (
+            SystemClock.elapsedRealtime() >= expiresAt || latest.value?.id?.let { it != id } == true
+        )
+            return
         VoiceHistory.get(context).moveToTrash(id, System.currentTimeMillis())
         latest.value = null
         context.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)

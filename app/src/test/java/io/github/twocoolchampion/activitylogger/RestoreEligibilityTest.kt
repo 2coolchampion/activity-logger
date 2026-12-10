@@ -25,12 +25,13 @@ class RestoreEligibilityTest {
         assertTrue(history.journalSnapshot().isEmpty())
 
         var downloaded = false
-        val blocked = assertThrows(RestoreBlockedException::class.java) {
-            history.restoreFrom {
-                downloaded = true
-                error("Restore preparation should not run")
+        val blocked =
+            assertThrows(RestoreBlockedException::class.java) {
+                history.restoreFrom {
+                    downloaded = true
+                    error("Restore preparation should not run")
+                }
             }
-        }
         assertFalse(downloaded)
         val entry = blocked.eligibility.failedRecordings.single()
         assertEquals("empty", entry.id)
@@ -66,7 +67,10 @@ class RestoreEligibilityTest {
         history.saveFixtureNote(trashed, done = true)
         history.moveToTrash(trashed.id, 1_800_000_000_000L)
         val pending = history.begin("pending")
-        val orphan = File(requireNotNull(pending.parentFile), "unrecognized.m4a").apply { writeBytes(byteArrayOf(4)) }
+        val orphan =
+            File(requireNotNull(pending.parentFile), "unrecognized.m4a").apply {
+                writeBytes(byteArrayOf(4))
+            }
 
         val gate = history.restoreEligibility()
         assertEquals(1, gate.activeLogs)
@@ -83,11 +87,18 @@ class RestoreEligibilityTest {
         val active = NoteEditor.new().copy(text = "a")
         val trashed = NoteEditor.new().copy(text = "In Trash")
         history.saveFixtureNote(active, done = false, atMillis = 20)
-        history.saveFixtureNote(active.copy(text = "ab", formatJson = """[["b",0,1]]"""), done = true, atMillis = 30)
+        history.saveFixtureNote(
+            active.copy(text = "ab", formatJson = """[["b",0,1]]"""),
+            done = true,
+            atMillis = 30,
+        )
         history.saveFixtureNote(trashed, done = true, atMillis = 40)
         history.moveToTrash(trashed.id, 1_800_000_000_000L)
         val state = DriveBackupState(context)
-        state.complete(BackupCommit("generation", 50), DriveBackupState.fingerprints(history.backupEntries()))
+        state.complete(
+            BackupCommit("generation", 50),
+            DriveBackupState.fingerprints(history.backupEntries()),
+        )
 
         assertEquals(0, state.journalStatus(history).pendingCount)
         history.saveFixtureNote(active.copy(text = "ac"), done = true, atMillis = 60)

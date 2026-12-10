@@ -32,18 +32,20 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
     private val state = MutableStateFlow<PlaybackStatus?>(null)
     val status = state.asStateFlow()
     private var player: ExoPlayer? = null
-    private val tick = object : Runnable {
-        override fun run() {
-            val current = player ?: return
-            update(current)
-            handler.postDelayed(this, if (current.isPlaying) 100L else 300L)
+    private val tick =
+        object : Runnable {
+            override fun run() {
+                val current = player ?: return
+                update(current)
+                handler.postDelayed(this, if (current.isPlaying) 100L else 300L)
+            }
         }
-    }
 
     fun toggle(id: String, file: File) {
         val current = player
         if (current != null && state.value?.id == id) {
-            if (current.playWhenReady && current.playbackState != Player.STATE_ENDED) current.pause()
+            if (current.playWhenReady && current.playbackState != Player.STATE_ENDED)
+                current.pause()
             else {
                 if (current.playbackState == Player.STATE_ENDED) current.seekTo(0)
                 current.play()
@@ -61,18 +63,23 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
             player = opened
             state.value = PlaybackStatus(id, positionMillis = positionMillis, playing = autoplay)
             opened.setAudioAttributes(
-                AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+                    .build(),
                 true,
             )
-            opened.addListener(object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) {
-                    if (this@VoicePlayback.player === opened) update(opened)
-                }
+            opened.addListener(
+                object : Player.Listener {
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (this@VoicePlayback.player === opened) update(opened)
+                    }
 
-                override fun onPlayerError(error: PlaybackException) {
-                    if (player === opened) failed()
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (player === opened) failed()
+                    }
                 }
-            })
+            )
             opened.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)), positionMillis)
             opened.playWhenReady = autoplay
             opened.prepare()
@@ -101,7 +108,9 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
     }
 
     fun loop(enabled: Boolean) {
-        player?.apply { repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF }
+        player?.apply {
+            repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        }
     }
 
     fun skipSilence(enabled: Boolean) {
@@ -127,13 +136,14 @@ internal class VoicePlayback(context: Context, private val onFailure: (String) -
 
     private fun update(current: ExoPlayer) {
         val previous = state.value ?: return
-        state.value = previous.copy(
-            positionMillis = current.currentPosition.coerceAtLeast(0),
-            durationMillis = current.duration.coerceAtLeast(0),
-            playing = current.playWhenReady && current.playbackState != Player.STATE_ENDED,
-            loop = current.repeatMode == Player.REPEAT_MODE_ONE,
-            skipSilence = current.skipSilenceEnabled,
-            speed = current.playbackParameters.speed,
-        )
+        state.value =
+            previous.copy(
+                positionMillis = current.currentPosition.coerceAtLeast(0),
+                durationMillis = current.duration.coerceAtLeast(0),
+                playing = current.playWhenReady && current.playbackState != Player.STATE_ENDED,
+                loop = current.repeatMode == Player.REPEAT_MODE_ONE,
+                skipSilence = current.skipSilenceEnabled,
+                speed = current.playbackParameters.speed,
+            )
     }
 }

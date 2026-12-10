@@ -95,7 +95,9 @@ class FormattedNoteTest {
         reopened.bindDocument(field.text.toString(), field.formatJson)
         reopened.setSelection(1, 2)
         assertEquals(field.activeStyles(), reopened.activeStyles())
-        assertThrows(IllegalArgumentException::class.java) { NoteFormatting.validate(reopened.formatJson, "") }
+        assertThrows(IllegalArgumentException::class.java) {
+            NoteFormatting.validate(reopened.formatJson, "")
+        }
     }
 
     @Test

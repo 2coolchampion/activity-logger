@@ -51,9 +51,10 @@ import org.json.JSONObject
 
 class FirstPhoneStagingActivity : ComponentActivity() {
     private val setup by lazy {
-        ViewModelProvider(this, viewModelFactory {
-            initializer { FirstPhoneStaging(application) }
-        })[FirstPhoneStaging::class.java]
+        ViewModelProvider(
+            this,
+            viewModelFactory { initializer { FirstPhoneStaging(application) } },
+        )[FirstPhoneStaging::class.java]
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,113 +73,218 @@ class FirstPhoneStagingActivity : ComponentActivity() {
             val discarded = stage?.stopping == MigrationStageStop.CANCELLED
             val preview = setup.preview
             val previewNotes = remember(preview) { preview?.let(::previewDisplayNotes).orEmpty() }
-            val openSignIn: (String) -> Unit = { url -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            val openSignIn: (String) -> Unit = { url ->
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
             JournalTheme(JournalAppearance.SYSTEM) {
                 Scaffold { insets ->
-                    LazyColumn(Modifier.fillMaxSize().padding(insets).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyColumn(
+                        Modifier.fillMaxSize().padding(insets).padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
                         item {
                             JournalBackButton(onClick = ::finish)
                             Text("Cloud sync", style = MaterialTheme.typography.headlineSmall)
-                            Text("Your journal stays usable on this device. Recordings and Google Drive backups stay available.")
+                            Text(
+                                "Your journal stays usable on this device. Recordings and Google Drive backups stay available."
+                            )
                             setup.message?.let { Text(it) }
-                            if (discarded) Text("Private upload discarded. Saved notes are still on this device.")
+                            if (discarded)
+                                Text(
+                                    "Private upload discarded. Saved notes are still on this device."
+                                )
                             when {
-                                stage != null && !discarded -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val activation = stage.activation
-                                    val verified = stage.verified
-                                    val stopping = stage.stopping
-                                    when {
-                                        stopping == MigrationStageStop.ROLLED_BACK -> Text("Local use restored")
-                                        stopping == MigrationStageStop.DEVICE_REMOVED -> Text("Cloud access was removed. Saved notes are still on this device.")
-                                        stopping?.awaitsConfirmation == true -> {
-                                            Text(if (stopping == MigrationStageStop.CANCEL_PENDING) {
-                                                "Private upload discard pending"
-                                            } else "Return to local use pending")
-                                            Button(onClick = setup::retryStop, enabled = !setup.busy) { Text("Check cloud status") }
-                                        }
-                                        activation?.cursor != null -> {
-                                            Text("Journal activated")
-                                            if (stage.pending) {
-                                                Button(onClick = setup::syncPending, enabled = !setup.busy) { Text("Sync pending notes") }
-                                            } else {
-                                                Text("No saves waiting to sync.")
-                                                Button(onClick = setup::syncPending, enabled = !setup.busy) { Text("Check for updates") }
+                                stage != null && !discarded ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        val activation = stage.activation
+                                        val verified = stage.verified
+                                        val stopping = stage.stopping
+                                        when {
+                                            stopping == MigrationStageStop.ROLLED_BACK ->
+                                                Text("Local use restored")
+                                            stopping == MigrationStageStop.DEVICE_REMOVED ->
+                                                Text(
+                                                    "Cloud access was removed. Saved notes are still on this device."
+                                                )
+                                            stopping?.awaitsConfirmation == true -> {
+                                                Text(
+                                                    if (
+                                                        stopping ==
+                                                            MigrationStageStop.CANCEL_PENDING
+                                                    ) {
+                                                        "Private upload discard pending"
+                                                    } else "Return to local use pending"
+                                                )
+                                                Button(
+                                                    onClick = setup::retryStop,
+                                                    enabled = !setup.busy,
+                                                ) {
+                                                    Text("Check cloud status")
+                                                }
                                             }
-                                            TextButton(onClick = { stopReview = MigrationStageStop.ROLLBACK_PENDING }, enabled = !setup.busy) {
-                                                Text("Return to local use")
+                                            activation?.cursor != null -> {
+                                                Text("Journal activated")
+                                                if (stage.pending) {
+                                                    Button(
+                                                        onClick = setup::syncPending,
+                                                        enabled = !setup.busy,
+                                                    ) {
+                                                        Text("Sync pending notes")
+                                                    }
+                                                } else {
+                                                    Text("No saves waiting to sync.")
+                                                    Button(
+                                                        onClick = setup::syncPending,
+                                                        enabled = !setup.busy,
+                                                    ) {
+                                                        Text("Check for updates")
+                                                    }
+                                                }
+                                                TextButton(
+                                                    onClick = {
+                                                        stopReview =
+                                                            MigrationStageStop.ROLLBACK_PENDING
+                                                    },
+                                                    enabled = !setup.busy,
+                                                ) {
+                                                    Text("Return to local use")
+                                                }
+                                            }
+                                            activation != null -> {
+                                                Text("Activation pending")
+                                                Button(
+                                                    onClick = setup::checkActivation,
+                                                    enabled = !setup.busy,
+                                                ) {
+                                                    Text("Check activation")
+                                                }
+                                            }
+                                            verified != null && !stage.pending -> {
+                                                Text("Private upload verified")
+                                                Button(
+                                                    onClick = { activationReview = verified },
+                                                    enabled = !setup.busy,
+                                                ) {
+                                                    Text("Review activation")
+                                                }
+                                            }
+                                            else -> {
+                                                Text("Private upload pending")
+                                                Button(
+                                                    onClick = setup::upload,
+                                                    enabled = !setup.busy,
+                                                ) {
+                                                    Text("Resume private upload")
+                                                }
                                             }
                                         }
-                                        activation != null -> {
-                                            Text("Activation pending")
-                                            Button(onClick = setup::checkActivation, enabled = !setup.busy) { Text("Check activation") }
+                                        if (stopping == null && activation != null && stage.pending)
+                                            Text("Later saves are waiting to sync.")
+                                        if (activation == null && stopping == null) {
+                                            TextButton(
+                                                onClick = {
+                                                    stopReview = MigrationStageStop.CANCEL_PENDING
+                                                },
+                                                enabled = !setup.busy,
+                                            ) {
+                                                Text("Discard private upload")
+                                            }
                                         }
-                                        verified != null && !stage.pending -> {
-                                            Text("Private upload verified")
-                                            Button(onClick = { activationReview = verified }, enabled = !setup.busy) { Text("Review activation") }
+                                        if (stage.hasRecoveredEdits)
+                                            MigrationRecoveryButton(setup::recoveredEdits)
+                                    }
+                                attempt?.approval != null && preview != null ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            "Review ${preview.notes.size} saved notes for ${attempt.journalId}"
+                                        )
+                                        Text(
+                                            "Start uploads saved text, formatting and edit history, including text retained in earlier edits, to a private stage. Activation is a separate step."
+                                        )
+                                        Button(
+                                            onClick = setup::authorizeUpload,
+                                            enabled = !setup.busy,
+                                        ) {
+                                            Text("Start private upload")
                                         }
-                                        else -> {
-                                            Text("Private upload pending")
-                                            Button(onClick = setup::upload, enabled = !setup.busy) { Text("Resume private upload") }
+                                        TextButton(onClick = setup::cancel, enabled = !setup.busy) {
+                                            Text("Cancel setup")
                                         }
                                     }
-                                    if (stopping == null && activation != null && stage.pending) Text("Later saves are waiting to sync.")
-                                    if (activation == null && stopping == null) {
-                                        TextButton(onClick = { stopReview = MigrationStageStop.CANCEL_PENDING }, enabled = !setup.busy) {
-                                            Text("Discard private upload")
+                                attempt != null ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            onClick = {
+                                                if (attempt.approval != null) setup.refresh()
+                                                else openSignIn(attempt.signInUrl)
+                                            },
+                                            enabled = !setup.busy,
+                                        ) {
+                                            Text(
+                                                if (attempt.approval != null) "Refresh saved text"
+                                                else "Open owner sign-in"
+                                            )
+                                        }
+                                        TextButton(onClick = setup::cancel, enabled = !setup.busy) {
+                                            Text("Cancel setup")
                                         }
                                     }
-                                    if (stage.hasRecoveredEdits) MigrationRecoveryButton(setup::recoveredEdits)
-                                }
-                                attempt?.approval != null && preview != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Review ${preview.notes.size} saved notes for ${attempt.journalId}")
-                                    Text("Start uploads saved text, formatting and edit history, including text retained in earlier edits, to a private stage. Activation is a separate step.")
-                                    Button(onClick = setup::authorizeUpload, enabled = !setup.busy) { Text("Start private upload") }
-                                    TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
-                                }
-                                attempt != null -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = {
-                                        if (attempt.approval != null) setup.refresh() else openSignIn(attempt.signInUrl)
-                                    }, enabled = !setup.busy) {
-                                        Text(if (attempt.approval != null) "Refresh saved text" else "Open owner sign-in")
+                                else ->
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            "Sign in as owner to review your saved text notes before uploading them to a private stage."
+                                        )
+                                        Button(
+                                            onClick = {
+                                                setup.start(PRODUCTION_ORIGIN, openSignIn)
+                                            },
+                                            enabled = !setup.busy,
+                                        ) {
+                                            Text("Sign in as owner")
+                                        }
                                     }
-                                    TextButton(onClick = setup::cancel, enabled = !setup.busy) { Text("Cancel setup") }
-                                }
-                                else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Sign in as owner to review your saved text notes before uploading them to a private stage.")
-                                    Button(onClick = { setup.start(PRODUCTION_ORIGIN, openSignIn) }, enabled = !setup.busy) {
-                                        Text("Sign in as owner")
-                                    }
-                                }
                             }
                         }
-                        if ((stage == null || discarded) && preview != null) items(previewNotes, key = { it.log.id }) { note ->
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    previewNoteTimestampLabel(note.log),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    note.log.text.ifEmpty { "Cleared saved note" },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
+                        if ((stage == null || discarded) && preview != null)
+                            items(previewNotes, key = { it.log.id }) { note ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        previewNoteTimestampLabel(note.log),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        note.log.text.ifEmpty { "Cleared saved note" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                    )
+                                }
                             }
-                        }
                     }
                 }
                 activationReview?.let { checkpoint ->
                     AlertDialog(
                         onDismissRequest = { activationReview = null },
                         title = { Text("Activate verified journal?") },
-                        text = { Text("Activate this verified text, formatting and edit history for approved sync access. Separate selected copies will stop being shared and stay available for owner cleanup.") },
+                        text = {
+                            Text(
+                                "Activate this verified text, formatting and edit history for approved sync access. Separate selected copies will stop being shared and stay available for owner cleanup."
+                            )
+                        },
                         confirmButton = {
-                            TextButton(onClick = {
-                                activationReview = null
-                                setup.activate(checkpoint)
-                            }, enabled = !setup.busy) { Text("Activate journal") }
+                            TextButton(
+                                onClick = {
+                                    activationReview = null
+                                    setup.activate(checkpoint)
+                                },
+                                enabled = !setup.busy,
+                            ) {
+                                Text("Activate journal")
+                            }
                         },
                         dismissButton = {
-                            TextButton(onClick = { activationReview = null }) { Text("Keep private") }
+                            TextButton(onClick = { activationReview = null }) {
+                                Text("Keep private")
+                            }
                         },
                     )
                 }
@@ -186,20 +292,38 @@ class FirstPhoneStagingActivity : ComponentActivity() {
                     val rollback = action == MigrationStageStop.ROLLBACK_PENDING
                     AlertDialog(
                         onDismissRequest = { stopReview = null },
-                        title = { Text(if (rollback) "Return to local use?" else "Discard private upload?") },
-                        text = { Text(if (rollback) {
-                            "Turning off cloud sync permanently closes cloud access for this journal (primary-journal). It cannot be re-enabled from the app without resetting or reconfiguring RELEASE_SYNC_JOURNAL on Cloudflare. Pending saves will be checked, your local notes stay on this device, and the cloud copy is kept for separate disposal."
-                        } else {
-                            "Remove the private upload from the cloud. Your saved notes stay on this device."
-                        }) },
+                        title = {
+                            Text(
+                                if (rollback) "Return to local use?" else "Discard private upload?"
+                            )
+                        },
+                        text = {
+                            Text(
+                                if (rollback) {
+                                    "Turning off cloud sync permanently closes cloud access for this journal (primary-journal). It cannot be re-enabled from the app without resetting or reconfiguring RELEASE_SYNC_JOURNAL on Cloudflare. Pending saves will be checked, your local notes stay on this device, and the cloud copy is kept for separate disposal."
+                                } else {
+                                    "Remove the private upload from the cloud. Your saved notes stay on this device."
+                                }
+                            )
+                        },
                         confirmButton = {
-                            TextButton(onClick = {
-                                stopReview = null
-                                setup.stop(action)
-                            }, enabled = !setup.busy) { Text(if (rollback) "Confirm return to local use" else "Confirm discard") }
+                            TextButton(
+                                onClick = {
+                                    stopReview = null
+                                    setup.stop(action)
+                                },
+                                enabled = !setup.busy,
+                            ) {
+                                Text(
+                                    if (rollback) "Confirm return to local use"
+                                    else "Confirm discard"
+                                )
+                            }
                         },
                         dismissButton = {
-                            TextButton(onClick = { stopReview = null }) { Text("Keep current setup") }
+                            TextButton(onClick = { stopReview = null }) {
+                                Text("Keep current setup")
+                            }
                         },
                     )
                 }
@@ -220,15 +344,20 @@ class FirstPhoneStagingActivity : ComponentActivity() {
 
 internal class FirstPhoneStaging(application: Application) : AndroidViewModel(application) {
     private val history = (application as ActivityLoggerApplication).voiceHistory
-    private val store = application.getSharedPreferences("cloud-sync-setup", Application.MODE_PRIVATE)
+    private val store =
+        application.getSharedPreferences("cloud-sync-setup", Application.MODE_PRIVATE)
     var attempt by mutableStateOf<FirstPhoneAttempt?>(null)
         private set
+
     var stage by mutableStateOf<MigrationStageStatus?>(null)
         private set
+
     var preview by mutableStateOf<TextMigrationPreview?>(null)
         private set
+
     var message by mutableStateOf<String?>(null)
         private set
+
     var busy by mutableStateOf(false)
         private set
 
@@ -242,18 +371,26 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         }
         run {
             handleOpen(callback)
-            if (stage?.stopping?.awaitsConfirmation == true) reconcileStop() else reconcileActivation()
+            if (stage?.stopping?.awaitsConfirmation == true) reconcileStop()
+            else reconcileActivation()
         }
     }
 
     private fun handleOpen(callback: Uri?) {
         val saved = store.getString("attempt", null)?.let { FirstPhoneAttempt.read(JSONObject(it)) }
-        val next = if (saved != null && saved.credential == null && callback?.scheme == STAGING_CALLBACK &&
-            callback.host == "callback" && callback.getQueryParameter("requestId") == saved.requestId) {
-            val approval = callback.getQueryParameter("approval")
-            if (approval != null && stagingSecretPattern.matches(approval)) saved.copy(approval = approval).also(::persist)
-            else saved
-        } else saved
+        val next =
+            if (
+                saved != null &&
+                    saved.credential == null &&
+                    callback?.scheme == STAGING_CALLBACK &&
+                    callback.host == "callback" &&
+                    callback.getQueryParameter("requestId") == saved.requestId
+            ) {
+                val approval = callback.getQueryParameter("approval")
+                if (approval != null && stagingSecretPattern.matches(approval))
+                    saved.copy(approval = approval).also(::persist)
+                else saved
+            } else saved
         attempt = next
         refreshState()
     }
@@ -265,12 +402,15 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
     }
 
     fun start(origin: String, browser: (String) -> Unit) = run {
-        val connection = checkNotNull(stagingConnection(origin, newStagingSecret())) {
-            "Cloud sync origin is invalid."
-        }
-        val installationId = store.getString("installation", null) ?: UUID.randomUUID().toString().also {
-            check(store.edit().putString("installation", it).commit())
-        }
+        val connection =
+            checkNotNull(stagingConnection(origin, newStagingSecret())) {
+                "Cloud sync origin is invalid."
+            }
+        val installationId =
+            store.getString("installation", null)
+                ?: UUID.randomUUID().toString().also {
+                    check(store.edit().putString("installation", it).commit())
+                }
         val started = FirstPhoneStagingClient(connection).start(installationId)
         persist(started)
         attempt = started
@@ -281,7 +421,10 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         val current = checkNotNull(attempt)
         // If a committed confirmation is ambiguous, keep its credential until
         // setup can reconcile it, rather than losing the only path to resume.
-        val client = FirstPhoneStagingClient(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
+        val client =
+            FirstPhoneStagingClient(
+                checkNotNull(stagingConnection(current.origin, current.attemptSecret))
+            )
         client.cancel(current)
         clearAttempt()
         preview = null
@@ -290,10 +433,14 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
 
     fun authorizeUpload() = run {
         val checkpointId = checkNotNull(preview).checkpointId
-        val current = checkNotNull(attempt).let { it.copy(credential = it.credential ?: newStagingSecret()) }
+        val current =
+            checkNotNull(attempt).let { it.copy(credential = it.credential ?: newStagingSecret()) }
         persist(current)
         attempt = current
-        val client = FirstPhoneStagingClient(checkNotNull(stagingConnection(current.origin, current.attemptSecret)))
+        val client =
+            FirstPhoneStagingClient(
+                checkNotNull(stagingConnection(current.origin, current.attemptSecret))
+            )
         val connection = client.redeem(current)
         try {
             history.startMigrationUpload(checkpointId, connection, current.requestId)
@@ -371,9 +518,8 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         }
     }
 
-    suspend fun recoveredEdits(): List<String> = withContext(Dispatchers.IO) {
-        checkNotNull(history.migrationStage).recoveredEdits()
-    }
+    suspend fun recoveredEdits(): List<String> =
+        withContext(Dispatchers.IO) { checkNotNull(history.migrationStage).recoveredEdits() }
 
     private fun reconcileActivation() {
         synchronized(CloudSync.lock) {
@@ -381,22 +527,27 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
             val activation = outbox.status()?.activation ?: return
             if (activation.cursor != null) return
             val checkpoint = activation.checkpoint
-            val cursor = try {
-                outbox.client().reconcileActivation(checkpoint) { outbox.rejectActivation(checkpoint) }
-            } catch (failure: MigrationStageRejected) {
-                if (outbox.recordDeviceRemovalIfRejected(failure)) return
-                throw failure
-            } catch (_: IOException) {
-                message = "Activation response interrupted. Your saves remain on this device."
-                return
-            }
+            val cursor =
+                try {
+                    outbox.client().reconcileActivation(checkpoint) {
+                        outbox.rejectActivation(checkpoint)
+                    }
+                } catch (failure: MigrationStageRejected) {
+                    if (outbox.recordDeviceRemovalIfRejected(failure)) return
+                    throw failure
+                } catch (_: IOException) {
+                    message = "Activation response interrupted. Your saves remain on this device."
+                    return
+                }
             outbox.recordActivation(checkpoint, cursor)
         }
     }
 
     private suspend fun drain() {
         val outbox = checkNotNull(history.migrationStage)
-        check(outbox.status()?.activation == null) { "Activation has already been confirmed for this stage." }
+        check(outbox.status()?.activation == null) {
+            "Activation has already been confirmed for this stage."
+        }
         val client = outbox.client()
         outbox.clearVerification()
         while (true) {
@@ -424,9 +575,13 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
     private fun refreshState() {
         val status = checkNotNull(history.migrationStage).status()
         stage = status
-        preview = if ((status == null || status.stopping == MigrationStageStop.CANCELLED) && attempt?.approval != null) {
-            history.textMigrationCheckpoint().preview()
-        } else null
+        preview =
+            if (
+                (status == null || status.stopping == MigrationStageStop.CANCELLED) &&
+                    attempt?.approval != null
+            ) {
+                history.textMigrationCheckpoint().preview()
+            } else null
     }
 
     private fun persist(value: FirstPhoneAttempt) {
@@ -473,11 +628,13 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
 
 internal fun previewDisplayNotes(preview: TextMigrationPreview): List<MigrationNote> =
     preview.notes.sortedWith(
-        compareByDescending<MigrationNote> { it.log.updatedAtMillis }
-            .thenByDescending { it.log.id },
+        compareByDescending<MigrationNote> { it.log.updatedAtMillis }.thenByDescending { it.log.id }
     )
 
-internal fun previewNoteTimestampLabel(log: TextLog, zone: ZoneId = ZoneId.systemDefault()): String {
+internal fun previewNoteTimestampLabel(
+    log: TextLog,
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
     val date = feedDateFormat.format(Instant.ofEpochMilli(log.updatedAtMillis).atZone(zone))
     return if (log.legacyUpdatedAt) "Last saved $date" else "Edited $date"
 }
@@ -496,14 +653,21 @@ private fun MigrationRecoveryButton(readEdits: suspend () -> List<String>) {
         title = { Text("Recover unsynced text") },
         text = {
             Column {
-                Text("These saves are available here after the cloud accepted a different version or deleted the note.")
+                Text(
+                    "These saves are available here after the cloud accepted a different version or deleted the note."
+                )
                 LazyColumn(Modifier.heightIn(max = 280.dp)) {
                     items(edits) { text ->
                         Text(text)
-                        TextButton(onClick = {
-                            context.getSystemService(ClipboardManager::class.java)
-                                .setPrimaryClip(ClipData.newPlainText("Unsynced edit", text))
-                        }) { Text("Copy unsynced text") }
+                        TextButton(
+                            onClick = {
+                                context
+                                    .getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("Unsynced edit", text))
+                            }
+                        ) {
+                            Text("Copy unsynced text")
+                        }
                     }
                 }
             }

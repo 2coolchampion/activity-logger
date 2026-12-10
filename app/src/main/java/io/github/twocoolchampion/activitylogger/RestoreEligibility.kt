@@ -14,14 +14,27 @@ internal data class RestoreEligibility(
     val incompleteCleanup: Boolean,
     val unrecognizedFiles: Boolean,
 ) {
-    val reasons: List<String> get() = buildList {
-        if (activeLogs > 0) add("This journal has saved local entries ($activeLogs). Restore requires an empty journal.")
-        if (trashedLogs > 0) add("Trash still contains entries ($trashedLogs). Open Trash to review them.")
-        if (pendingRecordings > 0) add("A recording is in progress or awaiting recovery. Finish it before restoring.")
-        if (failedRecordings.isNotEmpty()) add("Review the failed recordings below before restoring.")
-        if (incompleteCleanup) add("Some deleted recording files still need cleanup. Restart Activity Logger and check again.")
-        if (unrecognizedFiles) add("The recordings folder contains files without matching journal entries. Restore is blocked to preserve those files.")
-    }
+    val reasons: List<String>
+        get() = buildList {
+            if (activeLogs > 0)
+                add(
+                    "This journal has saved local entries ($activeLogs). Restore requires an empty journal."
+                )
+            if (trashedLogs > 0)
+                add("Trash still contains entries ($trashedLogs). Open Trash to review them.")
+            if (pendingRecordings > 0)
+                add("A recording is in progress or awaiting recovery. Finish it before restoring.")
+            if (failedRecordings.isNotEmpty())
+                add("Review the failed recordings below before restoring.")
+            if (incompleteCleanup)
+                add(
+                    "Some deleted recording files still need cleanup. Restart Activity Logger and check again."
+                )
+            if (unrecognizedFiles)
+                add(
+                    "The recordings folder contains files without matching journal entries. Restore is blocked to preserve those files."
+                )
+        }
 
     fun requireEmpty() {
         if (reasons.isNotEmpty()) throw RestoreBlockedException(this)
@@ -29,4 +42,6 @@ internal data class RestoreEligibility(
 }
 
 internal class RestoreBlockedException(val eligibility: RestoreEligibility) :
-    IllegalStateException("Restore requires an empty journal. ${eligibility.reasons.joinToString(" ")}")
+    IllegalStateException(
+        "Restore requires an empty journal. ${eligibility.reasons.joinToString(" ")}"
+    )

@@ -29,7 +29,8 @@ import androidx.compose.ui.unit.dp
 
 internal const val DEFAULT_NOTE_DEBOUNCE_MS = 3_000L
 private const val DEBOUNCE_KEY = "pause_ms"
-private val pauseOptions = listOf(500L, 1_000L, 2_000L, DEFAULT_NOTE_DEBOUNCE_MS, 5_000L, 10_000L, 30_000L)
+private val pauseOptions =
+    listOf(500L, 1_000L, 2_000L, DEFAULT_NOTE_DEBOUNCE_MS, 5_000L, 10_000L, 30_000L)
 
 private fun historyPreferences(context: Context) =
     context.getSharedPreferences("note-history", Context.MODE_PRIVATE)
@@ -37,11 +38,12 @@ private fun historyPreferences(context: Context) =
 internal fun noteHistoryDebounceMillis(context: Context): Long =
     historyPreferences(context).getLong(DEBOUNCE_KEY, DEFAULT_NOTE_DEBOUNCE_MS)
 
-private fun pauseLabel(millis: Long): String = when (millis) {
-    500L -> "Half a second"
-    1_000L -> "1 second"
-    else -> "${millis / 1_000} seconds"
-}
+private fun pauseLabel(millis: Long): String =
+    when (millis) {
+        500L -> "Half a second"
+        1_000L -> "1 second"
+        else -> "${millis / 1_000} seconds"
+    }
 
 @Composable
 internal fun NoteHistorySettings() {
@@ -51,7 +53,10 @@ internal fun NoteHistorySettings() {
     var showChangelog by rememberSaveable { mutableStateOf(false) }
 
     Column {
-        Text("Start a new writing burst after a pause of", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "Start a new writing burst after a pause of",
+            style = MaterialTheme.typography.bodyMedium,
+        )
         Box(Modifier.padding(vertical = 8.dp)) {
             OutlinedButton(onClick = { choosingPause = true }) { Text(pauseLabel(pause)) }
             DropdownMenu(expanded = choosingPause, onDismissRequest = { choosingPause = false }) {
@@ -68,8 +73,10 @@ internal fun NoteHistorySettings() {
                 }
             }
         }
-        Text("Each text change keeps its own time. The interval groups future changes in the history view.",
-            style = MaterialTheme.typography.bodySmall)
+        Text(
+            "Each text change keeps its own time. The interval groups future changes in the history view.",
+            style = MaterialTheme.typography.bodySmall,
+        )
         TextButton(onClick = { showChangelog = true }) { Text("Database changelog") }
     }
 
@@ -79,10 +86,15 @@ internal fun NoteHistorySettings() {
 @Composable
 private fun DatabaseChangelog(onClose: () -> Unit) {
     val context = LocalContext.current
-    val sections = remember(context) {
-        context.assets.open("database-changelog.md").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            .trim().split("\n\n")
-    }
+    val sections =
+        remember(context) {
+            context.assets
+                .open("database-changelog.md")
+                .bufferedReader(Charsets.UTF_8)
+                .use { it.readText() }
+                .trim()
+                .split("\n\n")
+        }
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Database changelog") },
@@ -93,7 +105,9 @@ private fun DatabaseChangelog(onClose: () -> Unit) {
                         val heading = section.startsWith("## ")
                         Text(
                             text = section.removePrefix("## "),
-                            style = if (heading) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                            style =
+                                if (heading) MaterialTheme.typography.titleMedium
+                                else MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(bottom = 10.dp),
                         )
                     }
