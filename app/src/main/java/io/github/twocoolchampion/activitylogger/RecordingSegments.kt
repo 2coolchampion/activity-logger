@@ -30,7 +30,9 @@ internal class RecordingSegments(private val output: File) {
                 concatenate(parts, assembled)
             }
             RandomAccessFile(assembled, "rw").use { it.fd.sync() }
-            check(playable(assembled) && assembled.renameTo(output)) { "Could not assemble the saved recording." }
+            check(playable(assembled) && assembled.renameTo(output)) {
+                "Could not assemble the saved recording."
+            }
             return true
         } finally {
             assembled.delete()
@@ -46,14 +48,17 @@ internal class RecordingSegments(private val output: File) {
 
     fun cleanUp(): Boolean = directory.deleteRecursively()
 
-
-    private fun parts(): List<File> = directory.listFiles().orEmpty()
-        .filter { it.extension == "m4a" && it.nameWithoutExtension.toIntOrNull() != null }
-        .sortedBy { it.nameWithoutExtension.toInt() }
+    private fun parts(): List<File> =
+        directory
+            .listFiles()
+            .orEmpty()
+            .filter { it.extension == "m4a" && it.nameWithoutExtension.toIntOrNull() != null }
+            .sortedBy { it.nameWithoutExtension.toInt() }
 
     private fun audioTrack(extractor: MediaExtractor): Int =
         (0 until extractor.trackCount).firstOrNull {
-            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
+            extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") ==
+                true
         } ?: -1
 
     private fun playable(file: File): Boolean {
@@ -62,7 +67,8 @@ internal class RecordingSegments(private val output: File) {
         return try {
             extractor.setDataSource(file.absolutePath)
             val track = audioTrack(extractor)
-            if (track < 0) false else {
+            if (track < 0) false
+            else {
                 extractor.selectTrack(track)
                 extractor.sampleTime >= 0
             }
@@ -91,8 +97,13 @@ internal class RecordingSegments(private val output: File) {
                     check(track >= 0) { "Missing recording audio track." }
                     if (muxer == null) {
                         val format = extractor.getTrackFormat(track)
-                        sampleDuration = 1_024_000_000L / format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-                        muxer = MediaMuxer(destination.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                        sampleDuration =
+                            1_024_000_000L / format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        muxer =
+                            MediaMuxer(
+                                destination.absolutePath,
+                                MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4,
+                            )
                         outputTrack = muxer.addTrack(format)
                         muxer.start()
                     }
@@ -103,7 +114,8 @@ internal class RecordingSegments(private val output: File) {
                         buffer.clear()
                         val read = extractor.readSampleData(buffer, 0)
                         if (read <= 0) break
-                        val presentation = (offset + extractor.sampleTime - start).coerceAtLeast(nextSampleTime)
+                        val presentation =
+                            (offset + extractor.sampleTime - start).coerceAtLeast(nextSampleTime)
                         info.set(0, read, presentation, MediaCodec.BUFFER_FLAG_KEY_FRAME)
                         muxer.writeSampleData(outputTrack, buffer, info)
                         nextSampleTime = presentation + sampleDuration

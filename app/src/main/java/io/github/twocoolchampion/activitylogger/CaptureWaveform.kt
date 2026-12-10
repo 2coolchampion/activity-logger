@@ -21,7 +21,8 @@ internal class CaptureWaveform {
         val duration = durationMillis.coerceAtLeast(1L)
         val result = FloatArray(bars)
         peaks.forEachIndexed { index, peak ->
-            val target = ((index * intervalMillis * bars) / duration).toInt().coerceIn(result.indices)
+            val target =
+                ((index * intervalMillis * bars) / duration).toInt().coerceIn(result.indices)
             result[target] = maxOf(result[target], peak)
         }
         return result.toList()

@@ -23,30 +23,37 @@ internal class VoiceWaveforms(
     fun cached(file: File): List<Float>? = synchronized(memory) { memory[file] }
 
     suspend fun load(file: File, durationMillis: Long): List<Float> {
-        cached(file)?.let { return it }
+        cached(file)?.let {
+            return it
+        }
         return withContext(Dispatchers.IO) {
             // Only one background waveform decoder competes with the player.
             decodeLock.withLock {
-                cached(file)?.let { return@withLock it }
+                cached(file)?.let {
+                    return@withLock it
+                }
                 val source = file.source()
                 if (source.length <= 0) return@withLock emptyList()
                 val saved = read(file, source)
                 if (saved != null) {
                     return@withLock if (remember(file, saved, source)) saved else emptyList()
                 }
-                val peaks = try {
-                    decode(file, durationMillis)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: IOException) {
-                    emptyList()
-                } catch (_: IllegalArgumentException) {
-                    emptyList()
-                } catch (_: IllegalStateException) {
-                    emptyList()
-                }
+                val peaks =
+                    try {
+                        decode(file, durationMillis)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: IOException) {
+                        emptyList()
+                    } catch (_: IllegalArgumentException) {
+                        emptyList()
+                    } catch (_: IllegalStateException) {
+                        emptyList()
+                    }
                 if (file.source() != source) return@withLock emptyList()
-                cached(file)?.let { return@withLock it }
+                cached(file)?.let {
+                    return@withLock it
+                }
                 save(file, peaks)
                 peaks
             }
@@ -81,24 +88,25 @@ internal class VoiceWaveforms(
         sidecar(file).delete()
     }
 
-    private fun remember(file: File, peaks: List<Float>, source: Source): Boolean = synchronized(memory) {
-        if (file.source() != source) return false
-        memory[file] = peaks
-        if (memory.size > 96) {
-            val oldest = memory.entries.iterator()
-            oldest.next()
-            oldest.remove()
+    private fun remember(file: File, peaks: List<Float>, source: Source): Boolean =
+        synchronized(memory) {
+            if (file.source() != source) return false
+            memory[file] = peaks
+            if (memory.size > 96) {
+                val oldest = memory.entries.iterator()
+                oldest.next()
+                oldest.remove()
+            }
+            true
         }
-        true
-    }
 
     private fun read(file: File, source: Source): List<Float>? {
         return try {
             DataInputStream(sidecar(file).inputStream().buffered()).use { input ->
-                if (input.readLong() != source.length || input.readLong() != source.modified) return null
-                List(BAR_COUNT) { input.readFloat() }.takeIf { peaks ->
-                    peaks.all { it.isFinite() && it in 0f..1f }
-                }
+                if (input.readLong() != source.length || input.readLong() != source.modified)
+                    return null
+                List(BAR_COUNT) { input.readFloat() }
+                    .takeIf { peaks -> peaks.all { it.isFinite() && it in 0f..1f } }
             }
         } catch (_: IOException) {
             null
@@ -106,6 +114,7 @@ internal class VoiceWaveforms(
     }
 
     private fun File.source() = Source(length(), lastModified())
+
     private fun sidecar(file: File) = File(directory, "${file.name}.waveform")
 
     companion object {

@@ -1,0 +1,54 @@
+complexity:
+  ComplexCondition:
+    active: false
+  CyclomaticComplexMethod:
+    active: false
+  LargeClass:
+    active: false
+  LongMethod:
+    active: false
+  LongParameterList:
+    active: false
+  NestedBlockDepth:
+    active: false
+  TooManyFunctions:
+    active: false
+
+naming:
+  FunctionNaming:
+    ignoreAnnotated: ['Composable']
+
+style:
+  MagicNumber:
+    active: false
+  MaxLineLength:
+    active: false
+  ReturnCount:
+    active: false
+
+Compose:
+  active: true
+  ComposableAnnotationNaming:
+    active: false
+  ComposableParamOrder:
+    active: false
+  ModifierMissing:
+    active: false
+  ModifierNaming:
+    active: false
+  ModifierWithoutDefault:
+    active: false
+  PreviewAnnotationNaming:
+    active: false
+  ContentSlotReused:
+    active: true
+  LambdaParameterInRestartableEffect:
+    active: true
+  ModifierReused:
+    active: true
+  MutableParams:
+    active: true
+  RememberContentMissing:
+    active: true
+  RememberMissing:
+    active: true

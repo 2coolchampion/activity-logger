@@ -1,8 +1,8 @@
 package io.github.twocoolchampion.activitylogger
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -12,7 +12,8 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class DriveDestinationTest {
-    @Test fun newDestinationAndAccountResetOnlyTheirCurrentVerificationState() {
+    @Test
+    fun newDestinationAndAccountResetOnlyTheirCurrentVerificationState() {
         val context = RuntimeEnvironment.getApplication()
         val state = DriveBackupState(context)
         val first = DriveAccount("one", "First", "first@example.com")
@@ -39,7 +40,8 @@ class DriveDestinationTest {
         assertEquals(1, state.countChanged(mapOf("note" to "hash")))
     }
 
-    @Test fun meteredConsentExpiresWhenChangingAwayAndBackToADestination() {
+    @Test
+    fun meteredConsentExpiresWhenChangingAwayAndBackToADestination() {
         val state = DriveBackupState(RuntimeEnvironment.getApplication())
         val account = DriveAccount("one", "First", "first@example.com")
         state.connect(account)
@@ -57,8 +59,12 @@ class DriveDestinationTest {
         assertNotEquals(nextRevision, state.destinationRevision)
     }
 
-    @Test fun recognizesFolderLinksAndDoesNotAcceptOtherHosts() {
-        assertEquals("folder-ID_1", driveFolderId("https://drive.google.com/drive/u/0/folders/folder-ID_1?usp=sharing"))
+    @Test
+    fun recognizesFolderLinksAndDoesNotAcceptOtherHosts() {
+        assertEquals(
+            "folder-ID_1",
+            driveFolderId("https://drive.google.com/drive/u/0/folders/folder-ID_1?usp=sharing"),
+        )
         assertEquals("folder-ID_1", driveFolderId("https://drive.google.com/open?id=folder-ID_1"))
         assertNull(driveFolderId("https://drive.google.com.example.com/drive/folders/folder-ID_1"))
         assertNull(driveFolderId("https://drive.google.com/file/d/a-document/view"))

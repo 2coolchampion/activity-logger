@@ -15,9 +15,14 @@ internal class NoteReplay(private val changes: List<NoteChange>) {
         }
     }
 
-    val durationMillis: Long get() = positions.last()
-    val nextPosition: Long? get() = positions.getOrNull(applied)
-    val previousPosition: Long get() = positions.getOrNull(applied - 2) ?: 0
+    val durationMillis: Long
+        get() = positions.last()
+
+    val nextPosition: Long?
+        get() = positions.getOrNull(applied)
+
+    val previousPosition: Long
+        get() = positions.getOrNull(applied - 2) ?: 0
 
     fun seek(positionMillis: Long): NoteReplayFrame {
         val index = positions.binarySearch(positionMillis)

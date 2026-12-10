@@ -35,10 +35,7 @@ internal fun CaptureTools(onNote: (String?) -> Unit) {
     var editing by rememberSaveable { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "Quick note starters",
                 style = MaterialTheme.typography.titleMedium,
@@ -51,10 +48,7 @@ internal fun CaptureTools(onNote: (String?) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             starters.forEach { starter ->
-                OutlinedButton(
-                    onClick = { onNote(starter.text) },
-                    modifier = Modifier.weight(1f),
-                ) {
+                OutlinedButton(onClick = { onNote(starter.text) }, modifier = Modifier.weight(1f)) {
                     Text(starter.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
@@ -86,8 +80,11 @@ private fun EditNoteStarters(
     var firstText by rememberSaveable { mutableStateOf(first.text) }
     var secondName by rememberSaveable { mutableStateOf(second.name) }
     var secondText by rememberSaveable { mutableStateOf(second.text) }
-    val canSave = firstName.isNotBlank() && firstText.isNotBlank() &&
-        secondName.isNotBlank() && secondText.isNotBlank()
+    val canSave =
+        firstName.isNotBlank() &&
+            firstText.isNotBlank() &&
+            secondName.isNotBlank() &&
+            secondText.isNotBlank()
     AlertDialog(
         onDismissRequest = onCancel,
         title = { Text("Customize note starters") },
@@ -110,9 +107,16 @@ private fun EditNoteStarters(
             TextButton(
                 enabled = canSave,
                 onClick = {
-                    onSave(listOf(NoteStarter(firstName.trim(), firstText), NoteStarter(secondName.trim(), secondText)))
+                    onSave(
+                        listOf(
+                            NoteStarter(firstName.trim(), firstText),
+                            NoteStarter(secondName.trim(), secondText),
+                        )
+                    )
                 },
-            ) { Text("Save") }
+            ) {
+                Text("Save")
+            }
         },
         dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
     )
@@ -147,12 +151,13 @@ internal data class NoteStarter(val name: String, val text: String)
 internal class NoteStarterStore(context: Context) {
     private val preferences = context.getSharedPreferences("capture_starters", Context.MODE_PRIVATE)
 
-    fun load(): List<NoteStarter> = defaults.mapIndexed { index, starter ->
-        NoteStarter(
-            name = preferences.getString("name_$index", null) ?: starter.name,
-            text = preferences.getString("text_$index", null) ?: starter.text,
-        )
-    }
+    fun load(): List<NoteStarter> =
+        defaults.mapIndexed { index, starter ->
+            NoteStarter(
+                name = preferences.getString("name_$index", null) ?: starter.name,
+                text = preferences.getString("text_$index", null) ?: starter.text,
+            )
+        }
 
     fun save(starters: List<NoteStarter>) {
         val editor = preferences.edit()
@@ -163,9 +168,10 @@ internal class NoteStarterStore(context: Context) {
     }
 
     private companion object {
-        val defaults = listOf(
-            NoteStarter("Observation", "Observation:\n\nContext:\n"),
-            NoteStarter("Follow-up", "Next step:\n\nFollow up:\n"),
-        )
+        val defaults =
+            listOf(
+                NoteStarter("Observation", "Observation:\n\nContext:\n"),
+                NoteStarter("Follow-up", "Next step:\n\nFollow up:\n"),
+            )
     }
 }

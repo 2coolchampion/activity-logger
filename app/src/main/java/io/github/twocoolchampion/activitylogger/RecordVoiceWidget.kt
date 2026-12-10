@@ -35,9 +35,8 @@ private class RecordVoiceWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
             Row(
-                modifier = GlanceModifier.fillMaxSize()
-                    .background(Color(0xFF174E46))
-                    .cornerRadius(16.dp),
+                modifier =
+                    GlanceModifier.fillMaxSize().background(Color(0xFF174E46)).cornerRadius(16.dp)
             ) {
                 WidgetAction(
                     context.getString(R.string.record_voice),
@@ -62,12 +61,13 @@ private fun WidgetAction(label: String, intent: Intent, modifier: GlanceModifier
     ) {
         Text(
             label,
-            style = TextStyle(
-                color = ColorProvider(Color.White),
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-            ),
+            style =
+                TextStyle(
+                    color = ColorProvider(Color.White),
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                ),
             maxLines = 2,
         )
     }

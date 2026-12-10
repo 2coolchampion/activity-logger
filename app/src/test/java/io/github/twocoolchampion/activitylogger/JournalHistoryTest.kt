@@ -35,7 +35,12 @@ class JournalHistoryTest {
         assertEquals(draft.id, latest.id)
         assertEquals("Spent 20 minutes walking.", latest.text)
 
-        assertTrue(restarted.saveFixtureNote(NoteEditor.from(latest).copy(text = "Walked to the library."), done = true))
+        assertTrue(
+            restarted.saveFixtureNote(
+                NoteEditor.from(latest).copy(text = "Walked to the library."),
+                done = true,
+            )
+        )
         assertNull(restarted.latestDraft())
         val saved = restarted.journalSnapshot().single() as TextLog
         assertEquals(draft.id, saved.id)
@@ -107,13 +112,12 @@ class JournalHistoryTest {
                     zone_id TEXT NOT NULL, state TEXT NOT NULL,
                     duration INTEGER, trashed_at INTEGER
                 )
-                """.trimIndent(),
+                """
+                    .trimIndent()
             )
+            db.execSQL("INSERT INTO voice_logs VALUES ('legacy', 100, 'UTC', 'saved', 1234, NULL)")
             db.execSQL(
-                "INSERT INTO voice_logs VALUES ('legacy', 100, 'UTC', 'saved', 1234, NULL)",
-            )
-            db.execSQL(
-                "INSERT INTO voice_logs VALUES ('interrupted', 50, 'UTC', 'interrupted', 567, 101)",
+                "INSERT INTO voice_logs VALUES ('interrupted', 50, 'UTC', 'interrupted', 567, 101)"
             )
             db.version = 1
         }
@@ -138,7 +142,8 @@ class JournalHistoryTest {
     @Test
     fun `restore promotes the downloaded audio file and protects existing data`() {
         val bytes = byteArrayOf(7, 5, 2, 8)
-        val note = BackupLog("note", 200L, "UTC", text = "Before the meeting", updatedAtMillis = 204L)
+        val note =
+            BackupLog("note", 200L, "UTC", text = "Before the meeting", updatedAtMillis = 204L)
         val voice = BackupLog("voice", 100L, "UTC", durationMillis = 1000L)
         var originalFileKey: Any? = null
 
@@ -148,14 +153,20 @@ class JournalHistoryTest {
             StagedJournal(listOf(StagedLog(voice), stagedNote(stage, note)))
         }
 
-        val expected = listOf(note.copy(changes = listOf(NoteChange.baseline(note.text!!, note.updatedAtMillis))), voice)
+        val expected =
+            listOf(
+                note.copy(changes = listOf(NoteChange.baseline(note.text!!, note.updatedAtMillis))),
+                voice,
+            )
         val recording = history.audioFile(voice.id)
         assertEquals(expected, history.backupEntries())
         assertEquals(checkNotNull(originalFileKey), fileKey(recording))
         assertArrayEquals(bytes, recording.readBytes())
         assertFalse(restoreStage().exists())
         assertThrows(IllegalStateException::class.java) {
-            history.restoreFrom { throw AssertionError("The eligibility check must run before download") }
+            history.restoreFrom {
+                throw AssertionError("The eligibility check must run before download")
+            }
         }
         assertEquals(expected, history.backupEntries())
         assertArrayEquals(bytes, recording.readBytes())
@@ -167,14 +178,21 @@ class JournalHistoryTest {
         val voice = BackupLog("not-downloaded", 15, "UTC", durationMillis = 1000)
 
         assertThrows(IllegalStateException::class.java) {
-            history.restoreFrom { stage -> StagedJournal(listOf(stagedNote(stage, note), StagedLog(voice))) }
+            history.restoreFrom { stage ->
+                StagedJournal(listOf(stagedNote(stage, note), StagedLog(voice)))
+            }
         }
         assertTrue(history.journalSnapshot().isEmpty())
         assertFalse(history.audioFile(voice.id).exists())
         assertFalse(restoreStage().exists())
 
         history.restoreFrom { stage -> StagedJournal(listOf(stagedNote(stage, note))) }
-        assertEquals(listOf(note.copy(changes = listOf(NoteChange.baseline(note.text!!, note.updatedAtMillis)))), history.backupEntries())
+        assertEquals(
+            listOf(
+                note.copy(changes = listOf(NoteChange.baseline(note.text!!, note.updatedAtMillis)))
+            ),
+            history.backupEntries(),
+        )
     }
 
     @Test
@@ -184,10 +202,11 @@ class JournalHistoryTest {
         assertThrows(IOException::class.java) {
             history.restoreFrom { stage ->
                 File(stage, "recordings/voice.m4a").writeBytes(byteArrayOf(1, 2))
-                val missing = StagedLog(
-                    BackupLog("missing", 200L, "UTC"),
-                    StagedNote(null, null, File(stage, "missing-history.jsonl")),
-                )
+                val missing =
+                    StagedLog(
+                        BackupLog("missing", 200L, "UTC"),
+                        StagedNote(null, null, File(stage, "missing-history.jsonl")),
+                    )
                 StagedJournal(listOf(stagedNote(stage, good), StagedLog(voice), missing))
             }
         }
@@ -257,7 +276,11 @@ class JournalHistoryTest {
             assertThrows(IllegalStateException::class.java) {
                 history.restoreFrom { stage ->
                     File(stage, "recordings/voice.m4a").writeBytes(byteArrayOf(1, 2))
-                    assertTrue(worker.submit<Boolean> { history.saveFixtureNote(local, done = true) }.get(5, TimeUnit.SECONDS))
+                    assertTrue(
+                        worker
+                            .submit<Boolean> { history.saveFixtureNote(local, done = true) }
+                            .get(5, TimeUnit.SECONDS)
+                    )
                     StagedJournal(listOf(StagedLog(voice)))
                 }
             }
@@ -312,12 +335,20 @@ class JournalHistoryTest {
     private fun stagedNote(stage: File, note: BackupLog): StagedLog {
         val text = checkNotNull(note.text)
         val content = File(stage, "${note.id}.txt").apply { writeText(text) }
-        val changes = File(stage, "${note.id}.jsonl").apply {
-            writeText(NoteChange.baseline(text, note.updatedAtMillis).backupJson().toString() + "\n")
-        }
+        val changes =
+            File(stage, "${note.id}.jsonl").apply {
+                writeText(
+                    NoteChange.baseline(text, note.updatedAtMillis).backupJson().toString() + "\n"
+                )
+            }
         return StagedLog(
             note.copy(text = null),
-            StagedNote(content, formattingFile = null, historyFile = changes, legacyUpdatedAt = true),
+            StagedNote(
+                content,
+                formattingFile = null,
+                historyFile = changes,
+                legacyUpdatedAt = true,
+            ),
         )
     }
 

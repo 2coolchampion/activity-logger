@@ -45,22 +45,28 @@ internal object CloudSync {
     fun requestSoon(context: Context) {
         if (!autoSyncEnabled) return
         val work = WorkManager.getInstance(context.applicationContext)
-        val existing = runCatching {
-            work.getWorkInfosForUniqueWork(WORK_NAME).get(5, TimeUnit.SECONDS)
-        }.getOrNull().orEmpty()
-        if (existing.any { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount == 0 } ||
-            existing.any { it.state == WorkInfo.State.BLOCKED }
+        val existing =
+            runCatching { work.getWorkInfosForUniqueWork(WORK_NAME).get(5, TimeUnit.SECONDS) }
+                .getOrNull()
+                .orEmpty()
+        if (
+            existing.any { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount == 0 } ||
+                existing.any { it.state == WorkInfo.State.BLOCKED }
         ) {
             return
         }
-        val policy = if (existing.any { it.state == WorkInfo.State.RUNNING }) {
-            ExistingWorkPolicy.APPEND_OR_REPLACE
-        } else {
-            ExistingWorkPolicy.REPLACE
-        }
-        val request = OneTimeWorkRequest.Builder(CloudSyncWorker::class.java)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            .build()
+        val policy =
+            if (existing.any { it.state == WorkInfo.State.RUNNING }) {
+                ExistingWorkPolicy.APPEND_OR_REPLACE
+            } else {
+                ExistingWorkPolicy.REPLACE
+            }
+        val request =
+            OneTimeWorkRequest.Builder(CloudSyncWorker::class.java)
+                .setConstraints(
+                    Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
+                )
+                .build()
         work.enqueueUniqueWork(WORK_NAME, policy, request)
     }
 
@@ -73,7 +79,8 @@ internal object CloudSync {
         return synchronized(lock) {
             val outbox = history.migrationStage ?: return CloudSyncOutcome.IDLE
             val status = outbox.status() ?: return CloudSyncOutcome.IDLE
-            val canPull = pullUpdates && status.stopping == null && status.activation?.cursor != null
+            val canPull =
+                pullUpdates && status.stopping == null && status.activation?.cursor != null
             if (!needsBackgroundWork(status) && !canPull) return CloudSyncOutcome.IDLE
             if (!shouldContinue()) return CloudSyncOutcome.STOPPED
             try {
@@ -86,11 +93,18 @@ internal object CloudSync {
                 val client = clientFactory(outbox)
                 if (activation.cursor == null) {
                     val checkpoint = activation.checkpoint
-                    val cursor = client.reconcileActivation(checkpoint) { outbox.rejectActivation(checkpoint) }
+                    val cursor =
+                        client.reconcileActivation(checkpoint) {
+                            outbox.rejectActivation(checkpoint)
+                        }
                     outbox.recordActivation(checkpoint, cursor)
                 }
                 if (!shouldContinue()) return CloudSyncOutcome.STOPPED
-                outbox.sendPendingBatchesBlocking(client, live = true, shouldContinue = shouldContinue)
+                outbox.sendPendingBatchesBlocking(
+                    client,
+                    live = true,
+                    shouldContinue = shouldContinue,
+                )
                 if (!shouldContinue()) return CloudSyncOutcome.STOPPED
                 pullChangesBlocking(history, outbox, client, shouldContinue)
                 if (!shouldContinue()) CloudSyncOutcome.STOPPED else CloudSyncOutcome.SYNCED
@@ -125,16 +139,21 @@ internal object CloudSync {
 }
 
 /** WorkManager instantiates this worker by class name after process restart. */
-class CloudSyncWorker(context: Context, parameters: WorkerParameters) : Worker(context, parameters) {
+class CloudSyncWorker(context: Context, parameters: WorkerParameters) :
+    Worker(context, parameters) {
     override fun doWork(): Result {
         if (!CloudSync.autoSyncEnabled) return Result.success()
-        return when (CloudSync.syncNow(
-            VoiceHistory.get(applicationContext),
-            pullUpdates = true,
-            shouldContinue = { !isStopped },
-        )) {
-            CloudSyncOutcome.IDLE, CloudSyncOutcome.SYNCED -> Result.success()
-            CloudSyncOutcome.RETRY, CloudSyncOutcome.STOPPED -> Result.retry()
+        return when (
+            CloudSync.syncNow(
+                VoiceHistory.get(applicationContext),
+                pullUpdates = true,
+                shouldContinue = { !isStopped },
+            )
+        ) {
+            CloudSyncOutcome.IDLE,
+            CloudSyncOutcome.SYNCED -> Result.success()
+            CloudSyncOutcome.RETRY,
+            CloudSyncOutcome.STOPPED -> Result.retry()
             CloudSyncOutcome.FAILED -> Result.failure()
         }
     }

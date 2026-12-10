@@ -1,6 +1,8 @@
 package io.github.twocoolchampion.activitylogger
 
-/** Observe the prior row for fixtures that construct a sequence of saves without an editor session. */
+/**
+ * Observe the prior row for fixtures that construct a sequence of saves without an editor session.
+ */
 internal fun VoiceHistory.saveFixtureNote(
     editor: NoteEditor,
     done: Boolean,

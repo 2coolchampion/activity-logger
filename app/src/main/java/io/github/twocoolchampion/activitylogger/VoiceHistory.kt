@@ -66,12 +66,13 @@ internal class VoiceHistory(
     private val stagedRecordings = File(restoreStage, "recordings")
     private var restoreInProgress = false
     private val database = VoiceDatabase(context)
-    val migrationStage = if (enableCloudSync) {
-        MigrationStageStore {
-            open()
-            database.writableDatabase
-        }
-    } else null
+    val migrationStage =
+        if (enableCloudSync) {
+            MigrationStageStore {
+                open()
+                database.writableDatabase
+            }
+        } else null
     private var opened = false
     private val pendingRecovery = mutableSetOf<String>()
     val feedVersion = MutableStateFlow(0L)
@@ -89,9 +90,9 @@ internal class VoiceHistory(
             migrationStage?.initialize(database.writableDatabase)
             recoverRestore(database.writableDatabase)
             cleanDiscarded(database.writableDatabase)
-            database.writableDatabase.rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null).use { rows ->
-                while (rows.moveToNext()) pendingRecovery.add(rows.getString(0))
-            }
+            database.writableDatabase
+                .rawQuery("SELECT id FROM voice_logs WHERE state = 'pending'", null)
+                .use { rows -> while (rows.moveToNext()) pendingRecovery.add(rows.getString(0)) }
         }
         // A failure recovering one pending file should not hide the rest of history.
         pendingRecovery.removeAll { id ->
@@ -114,12 +115,16 @@ internal class VoiceHistory(
         if (!files.isDirectory && !files.mkdirs()) {
             throw IOException("Cannot create the recordings directory")
         }
-        database.writableDatabase.insertOrThrow("voice_logs", null, ContentValues().apply {
-            put("id", id)
-            put("started_at", System.currentTimeMillis())
-            put("zone_id", ZoneId.systemDefault().id)
-            put("state", "pending")
-        })
+        database.writableDatabase.insertOrThrow(
+            "voice_logs",
+            null,
+            ContentValues().apply {
+                put("id", id)
+                put("started_at", System.currentTimeMillis())
+                put("zone_id", ZoneId.systemDefault().id)
+                put("state", "pending")
+            },
+        )
         return audioFile(id)
     }
 
@@ -152,67 +157,114 @@ internal class VoiceHistory(
         moveToTrash(setOf(id), now)
     }
 
-    fun moveToTrash(ids: Set<String>, now: Long): Set<String> = changeTrash(
-        ids, ContentValues().apply { put("trashed_at", now) }, "trashed_at IS NULL", emptyArray(), restoring = false,
-    )
+    fun moveToTrash(ids: Set<String>, now: Long): Set<String> =
+        changeTrash(
+            ids,
+            ContentValues().apply { put("trashed_at", now) },
+            "trashed_at IS NULL",
+            emptyArray(),
+            restoring = false,
+        )
 
     fun restore(id: String, now: Long) {
         restore(setOf(id), now)
     }
 
-    fun restore(ids: Set<String>, now: Long): Set<String> = changeTrash(
-        ids, ContentValues().apply { putNull("trashed_at") }, "trashed_at > ?", arrayOf(trashCutoff(now).toString()), restoring = true,
-    )
+    fun restore(ids: Set<String>, now: Long): Set<String> =
+        changeTrash(
+            ids,
+            ContentValues().apply { putNull("trashed_at") },
+            "trashed_at > ?",
+            arrayOf(trashCutoff(now).toString()),
+            restoring = true,
+        )
 
     private fun changeTrash(
-        ids: Set<String>, values: ContentValues, condition: String, args: Array<String>, restoring: Boolean,
+        ids: Set<String>,
+        values: ContentValues,
+        condition: String,
+        args: Array<String>,
+        restoring: Boolean,
     ): Set<String> {
         var outboxChanged = false
-        val affected = synchronized(this) {
-            open()
-            val db = database.writableDatabase
-            val updated = mutableSetOf<String>()
-            db.beginTransaction()
-            try {
-                for (id in ids) {
-                    val selection = "id = ? AND $condition"
-                    val bindings = arrayOf(id, *args)
-                    val stage = localOutbox(db)
-                    val existingNote = queryNote("WHERE $selection", bindings)
-                    val savedNote = stage != null && existingNote?.draft == false
-                    val voice = db.update("voice_logs", values, "$selection AND state IN ('saved', 'interrupted')", bindings)
-                    if (restoring && enableCloudSync && savedNote && existingNote != null &&
-                        stage != null && stage.hasRecordedDeletion(db, id)
-                    ) {
-                        // Cloud sync permanently retires deleted note IDs. Restore under a fresh ID so
-                        // the restored note and future edits sync cleanly instead of colliding with the tombstone.
-                        val changes = readNoteChanges(id) { it.toList() }
-                        val restoredId = UUID.randomUUID().toString()
-                        val restored = existingNote.copy(id = restoredId, trashedAtMillis = null, syncedRevision = null)
-                        val removed = db.delete("text_logs", selection, bindings)
-                        if (removed > 0) {
-                            insertAcceptedText(db, MigrationNote(restored, changes), trashedAt = null)
-                            stage.record(db, restoredId, MigrationNote(restored, changes), baseRevision = null)
-                            outboxChanged = true
-                            updated.add(restoredId)
+        val affected =
+            synchronized(this) {
+                open()
+                val db = database.writableDatabase
+                val updated = mutableSetOf<String>()
+                db.beginTransaction()
+                try {
+                    for (id in ids) {
+                        val selection = "id = ? AND $condition"
+                        val bindings = arrayOf(id, *args)
+                        val stage = localOutbox(db)
+                        val existingNote = queryNote("WHERE $selection", bindings)
+                        val savedNote = stage != null && existingNote?.draft == false
+                        val voice =
+                            db.update(
+                                "voice_logs",
+                                values,
+                                "$selection AND state IN ('saved', 'interrupted')",
+                                bindings,
+                            )
+                        if (
+                            restoring &&
+                                enableCloudSync &&
+                                savedNote &&
+                                existingNote != null &&
+                                stage != null &&
+                                stage.hasRecordedDeletion(db, id)
+                        ) {
+                            // Cloud sync permanently retires deleted note IDs. Restore under a
+                            // fresh ID so
+                            // the restored note and future edits sync cleanly instead of colliding
+                            // with the tombstone.
+                            val changes = readNoteChanges(id) { it.toList() }
+                            val restoredId = UUID.randomUUID().toString()
+                            val restored =
+                                existingNote.copy(
+                                    id = restoredId,
+                                    trashedAtMillis = null,
+                                    syncedRevision = null,
+                                )
+                            val removed = db.delete("text_logs", selection, bindings)
+                            if (removed > 0) {
+                                insertAcceptedText(
+                                    db,
+                                    MigrationNote(restored, changes),
+                                    trashedAt = null,
+                                )
+                                stage.record(
+                                    db,
+                                    restoredId,
+                                    MigrationNote(restored, changes),
+                                    baseRevision = null,
+                                )
+                                outboxChanged = true
+                                updated.add(restoredId)
+                            }
+                            if (voice > 0) updated.add(id)
+                        } else {
+                            val note = db.update("text_logs", values, selection, bindings)
+                            if (note > 0 && savedNote) {
+                                stage?.record(
+                                    db,
+                                    id,
+                                    migrationNote(id),
+                                    baseRevision = existingNote?.syncedRevision,
+                                )
+                                outboxChanged = true
+                            }
+                            if (voice + note > 0) updated.add(id)
                         }
-                        if (voice > 0) updated.add(id)
-                    } else {
-                        val note = db.update("text_logs", values, selection, bindings)
-                        if (note > 0 && savedNote) {
-                            stage?.record(db, id, migrationNote(id), baseRevision = existingNote?.syncedRevision)
-                            outboxChanged = true
-                        }
-                        if (voice + note > 0) updated.add(id)
                     }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
                 }
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
+                refresh()
+                updated
             }
-            refresh()
-            updated
-        }
         if (outboxChanged) onMigrationOutboxChanged?.invoke(this)
         return affected
     }
@@ -220,10 +272,13 @@ internal class VoiceHistory(
     @Synchronized
     fun discardPending(id: String) {
         val db = database.writableDatabase
-        val marked = db.update(
-            "voice_logs", ContentValues().apply { put("state", "discarded") },
-            "id = ? AND state = 'pending'", arrayOf(id),
-        )
+        val marked =
+            db.update(
+                "voice_logs",
+                ContentValues().apply { put("state", "discarded") },
+                "id = ? AND state = 'pending'",
+                arrayOf(id),
+            )
         if (marked == 0) return
         pendingRecovery.remove(id)
         cleanDiscarded(db)
@@ -239,7 +294,10 @@ internal class VoiceHistory(
             for (id in ids) {
                 val args = arrayOf(id)
                 db.update(
-                    "voice_logs", state, "id = ? AND trashed_at IS NOT NULL AND state IN ('saved', 'interrupted')", args,
+                    "voice_logs",
+                    state,
+                    "id = ? AND trashed_at IS NOT NULL AND state IN ('saved', 'interrupted')",
+                    args,
                 )
                 db.delete("text_logs", "id = ? AND trashed_at IS NOT NULL", args)
             }
@@ -252,9 +310,10 @@ internal class VoiceHistory(
     }
 
     private fun cleanDiscarded(db: SQLiteDatabase) {
-        val discarded = db.rawQuery("SELECT id FROM voice_logs WHERE state = 'discarded'", null).use { rows ->
-            buildList { while (rows.moveToNext()) add(rows.getString(0)) }
-        }
+        val discarded =
+            db.rawQuery("SELECT id FROM voice_logs WHERE state = 'discarded'", null).use { rows ->
+                buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+            }
         for (id in discarded) {
             val audio = audioFile(id)
             val segmentsRemoved = RecordingSegments(audio).cleanUp()
@@ -263,7 +322,10 @@ internal class VoiceHistory(
             if (segmentsRemoved && audioRemoved) {
                 db.delete("voice_logs", "id = ? AND state = 'discarded'", arrayOf(id))
             } else {
-                Log.w("VoiceHistory", "Could not remove discarded recording files. Cleanup can retry on launch.")
+                Log.w(
+                    "VoiceHistory",
+                    "Could not remove discarded recording files. Cleanup can retry on launch.",
+                )
             }
         }
     }
@@ -278,13 +340,14 @@ internal class VoiceHistory(
         var active = 0
         var trashed = 0
         db.rawQuery(
-            "SELECT trashed_at IS NOT NULL, COUNT(*) FROM text_logs GROUP BY trashed_at IS NOT NULL",
-            null,
-        ).use { rows ->
-            while (rows.moveToNext()) {
-                if (rows.getInt(0) == 0) active = rows.getInt(1) else trashed = rows.getInt(1)
+                "SELECT trashed_at IS NOT NULL, COUNT(*) FROM text_logs GROUP BY trashed_at IS NOT NULL",
+                null,
+            )
+            .use { rows ->
+                while (rows.moveToNext()) {
+                    if (rows.getInt(0) == 0) active = rows.getInt(1) else trashed = rows.getInt(1)
+                }
             }
-        }
 
         val failed = mutableListOf<FailedRestoreRecording>()
         val unmatched = files.listFiles()?.toMutableSet()
@@ -298,9 +361,13 @@ internal class VoiceHistory(
                 unmatched?.remove(audio)
                 unmatched?.remove(segments.directory)
                 when (rows.getString(2)) {
-                    "saved", "interrupted" -> if (rows.isNull(3)) active++ else trashed++
+                    "saved",
+                    "interrupted" -> if (rows.isNull(3)) active++ else trashed++
                     "pending" -> pending++
-                    "failed" -> failed.add(FailedRestoreRecording(id, rows.getLong(1), segments.hasRetainedData()))
+                    "failed" ->
+                        failed.add(
+                            FailedRestoreRecording(id, rows.getLong(1), segments.hasRetainedData())
+                        )
                     else -> cleanup = true
                 }
             }
@@ -316,7 +383,10 @@ internal class VoiceHistory(
         )
     }
 
-    /** Called only after confirmation. A stale empty-row confirmation cannot authorize removing newly discovered audio. */
+    /**
+     * Called only after confirmation. A stale empty-row confirmation cannot authorize removing
+     * newly discovered audio.
+     */
     @Synchronized
     fun removeFailedRecording(recording: FailedRestoreRecording) {
         open()
@@ -326,22 +396,31 @@ internal class VoiceHistory(
             "This failed recording has audio files. Review it again before deleting."
         }
         val db = database.writableDatabase
-        val marked = db.update(
-            "voice_logs", ContentValues().apply { put("state", "discarded") },
-            "id = ? AND started_at = ? AND state = 'failed'", arrayOf(recording.id, recording.startedAtMillis.toString()),
-        )
+        val marked =
+            db.update(
+                "voice_logs",
+                ContentValues().apply { put("state", "discarded") },
+                "id = ? AND started_at = ? AND state = 'failed'",
+                arrayOf(recording.id, recording.startedAtMillis.toString()),
+            )
         check(marked == 1) { "This failed recording changed. Review it again before removing it." }
         cleanDiscarded(db)
         refresh()
-        val remaining = db.rawQuery("SELECT 1 FROM voice_logs WHERE id = ?", arrayOf(recording.id))
-            .use { it.moveToFirst() }
-        check(!remaining) { "Some recording files could not be deleted. Restart Activity Logger and check again." }
+        val remaining =
+            db.rawQuery("SELECT 1 FROM voice_logs WHERE id = ?", arrayOf(recording.id)).use {
+                it.moveToFirst()
+            }
+        check(!remaining) {
+            "Some recording files could not be deleted. Restart Activity Logger and check again."
+        }
     }
 
     @Synchronized
     fun latestDraft(): TextLog? {
         open()
-        return queryNote("WHERE draft = 1 AND trashed_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT 1")
+        return queryNote(
+            "WHERE draft = 1 AND trashed_at IS NULL ORDER BY updated_at DESC, id DESC LIMIT 1"
+        )
     }
 
     @Synchronized
@@ -353,22 +432,32 @@ internal class VoiceHistory(
     private fun queryNote(clause: String, args: Array<String>? = null): TextLog? =
         queryNote(database.readableDatabase, clause, args)
 
-    private fun queryNote(db: SQLiteDatabase, clause: String, args: Array<String>? = null): TextLog? =
+    private fun queryNote(
+        db: SQLiteDatabase,
+        clause: String,
+        args: Array<String>? = null,
+    ): TextLog? =
         db.rawQuery("SELECT $NOTE_COLUMNS FROM text_logs $clause", args).use { rows ->
             if (rows.moveToFirst()) rows.toNote() else null
         }
 
-    private fun Cursor.toNote() = TextLog(
-        id = getString(0), startedAtMillis = getLong(1), zoneId = getString(2),
-        trashedAtMillis = if (isNull(3)) null else getLong(3),
-        text = getString(4), updatedAtMillis = getLong(5), draft = getInt(6) != 0,
-        formatJson = getString(7), legacyUpdatedAt = getInt(8) != 0,
-        createdByLabel = if (isNull(9)) null else getString(9),
-        createdByClient = if (isNull(10)) null else getString(10),
-        createdByConnection = if (isNull(11)) null else getString(11),
-        acceptedAtMillis = if (isNull(12)) null else getLong(12),
-        syncedRevision = if (isNull(13)) null else getLong(13),
-    )
+    private fun Cursor.toNote() =
+        TextLog(
+            id = getString(0),
+            startedAtMillis = getLong(1),
+            zoneId = getString(2),
+            trashedAtMillis = if (isNull(3)) null else getLong(3),
+            text = getString(4),
+            updatedAtMillis = getLong(5),
+            draft = getInt(6) != 0,
+            formatJson = getString(7),
+            legacyUpdatedAt = getInt(8) != 0,
+            createdByLabel = if (isNull(9)) null else getString(9),
+            createdByClient = if (isNull(10)) null else getString(10),
+            createdByConnection = if (isNull(11)) null else getString(11),
+            acceptedAtMillis = if (isNull(12)) null else getLong(12),
+            syncedRevision = if (isNull(13)) null else getLong(13),
+        )
 
     @Synchronized
     fun noteChanges(id: String): List<NoteChange> {
@@ -380,24 +469,38 @@ internal class VoiceHistory(
     private fun <T> readNoteChanges(id: String, read: (Sequence<NoteChange>) -> T): T =
         readNoteChanges(database.readableDatabase, id, read)
 
-    private fun <T> readNoteChanges(db: SQLiteDatabase, id: String, read: (Sequence<NoteChange>) -> T): T =
+    private fun <T> readNoteChanges(
+        db: SQLiteDatabase,
+        id: String,
+        read: (Sequence<NoteChange>) -> T,
+    ): T =
         db.rawQuery(
-            """SELECT sequence, group_id, at_ms, kind, offset, removed, inserted, gap_ms,
+                """SELECT sequence, group_id, at_ms, kind, offset, removed, inserted, gap_ms,
                       author_label, author_client, author_connection
                FROM note_changes WHERE note_id = ? ORDER BY sequence""",
-            arrayOf(id),
-        ).use { rows ->
-            read(generateSequence {
-                if (!rows.moveToNext()) null else NoteChange(
-                    rows.getInt(0), rows.getInt(1), rows.getLong(2), rows.getString(3),
-                    rows.getInt(4), rows.getString(5), rows.getString(6),
-                    if (rows.isNull(7)) null else rows.getLong(7),
-                    if (rows.isNull(8)) null else rows.getString(8),
-                    if (rows.isNull(9)) null else rows.getString(9),
-                    if (rows.isNull(10)) null else rows.getString(10),
+                arrayOf(id),
+            )
+            .use { rows ->
+                read(
+                    generateSequence {
+                        if (!rows.moveToNext()) null
+                        else
+                            NoteChange(
+                                rows.getInt(0),
+                                rows.getInt(1),
+                                rows.getLong(2),
+                                rows.getString(3),
+                                rows.getInt(4),
+                                rows.getString(5),
+                                rows.getString(6),
+                                if (rows.isNull(7)) null else rows.getLong(7),
+                                if (rows.isNull(8)) null else rows.getString(8),
+                                if (rows.isNull(9)) null else rows.getString(9),
+                                if (rows.isNull(10)) null else rows.getString(10),
+                            )
+                    }
                 )
-            })
-        }
+            }
 
     fun saveNote(
         editor: NoteEditor,
@@ -405,54 +508,95 @@ internal class VoiceHistory(
         atMillis: Long = editor.editedAtMillis ?: System.currentTimeMillis(),
         burstGapMillis: Long = burstGapMillis(),
     ): NoteSaveResult {
-        require(editor.text.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "This note exceeds the size limit." }
-        require(editor.formatJson.toByteArray().size <= MAX_NOTE_UTF8_BYTES) { "This note's formatting exceeds the size limit." }
+        require(editor.text.toByteArray().size <= MAX_NOTE_UTF8_BYTES) {
+            "This note exceeds the size limit."
+        }
+        require(editor.formatJson.toByteArray().size <= MAX_NOTE_UTF8_BYTES) {
+            "This note's formatting exceeds the size limit."
+        }
         require(burstGapMillis > 0)
         var outboxChanged = false
-        val saved = synchronized(this) {
-            open()
-            val db = database.writableDatabase
-            // Update the document and append its edit in one transaction, even across database connections.
-            val result = db.stageTransaction {
-                val prior = queryNote(db, "WHERE id = ?", arrayOf(editor.id))
-                if (!editor.dirty && (!publishDraft || prior?.draft != true)) {
-                    return@stageTransaction NoteSaveResult()
-                }
-                if (!matchesObservation(db, editor.observed, prior)) {
-                    // Keep the formatting in a normal local draft. The existing cloud recovery
-                    // screen also offers the text when the original has an accepted revision.
-                    prior?.syncedRevision?.let { revision ->
-                        migrationStage?.recordPulledConflict(db, editor.id, revision, editor.text)
+        val saved =
+            synchronized(this) {
+                open()
+                val db = database.writableDatabase
+                // Update the document and append its edit in one transaction, even across database
+                // connections.
+                val result =
+                    db.stageTransaction {
+                        val prior = queryNote(db, "WHERE id = ?", arrayOf(editor.id))
+                        if (!editor.dirty && (!publishDraft || prior?.draft != true)) {
+                            return@stageTransaction NoteSaveResult()
+                        }
+                        if (!matchesObservation(db, editor.observed, prior)) {
+                            // Keep the formatting in a normal local draft. The existing cloud
+                            // recovery
+                            // screen also offers the text when the original has an accepted
+                            // revision.
+                            prior?.syncedRevision?.let { revision ->
+                                migrationStage?.recordPulledConflict(
+                                    db,
+                                    editor.id,
+                                    revision,
+                                    editor.text,
+                                )
+                            }
+                            val copy =
+                                editor.copy(
+                                    id = UUID.randomUUID().toString(),
+                                    startedAtMillis = atMillis,
+                                )
+                            return@stageTransaction NoteSaveResult(
+                                writeNote(
+                                    db,
+                                    copy,
+                                    prior = null,
+                                    draft = true,
+                                    atMillis,
+                                    burstGapMillis,
+                                ),
+                                recovered = true,
+                            )
+                        }
+                        if (prior == null && editor.text.isBlank())
+                            return@stageTransaction NoteSaveResult()
+                        val draft = (prior?.draft ?: editor.draft) && !publishDraft
+                        val note = writeNote(db, editor, prior, draft, atMillis, burstGapMillis)
+                        if (!draft)
+                            localOutbox(db)?.let { stage ->
+                                val changes = readNoteChanges(db, note.id) { it.toList() }
+                                stage.record(
+                                    db,
+                                    note.id,
+                                    MigrationNote(note, changes),
+                                    baseRevision = prior?.syncedRevision,
+                                )
+                                outboxChanged = true
+                            }
+                        NoteSaveResult(note)
                     }
-                    val copy = editor.copy(id = UUID.randomUUID().toString(), startedAtMillis = atMillis)
-                    return@stageTransaction NoteSaveResult(
-                        writeNote(db, copy, prior = null, draft = true, atMillis, burstGapMillis),
-                        recovered = true,
-                    )
-                }
-                if (prior == null && editor.text.isBlank()) return@stageTransaction NoteSaveResult()
-                val draft = (prior?.draft ?: editor.draft) && !publishDraft
-                val note = writeNote(db, editor, prior, draft, atMillis, burstGapMillis)
-                if (!draft) localOutbox(db)?.let { stage ->
-                    val changes = readNoteChanges(db, note.id) { it.toList() }
-                    stage.record(db, note.id, MigrationNote(note, changes), baseRevision = prior?.syncedRevision)
-                    outboxChanged = true
-                }
-                NoteSaveResult(note)
+                if (result.note != null) refresh()
+                result
             }
-            if (result.note != null) refresh()
-            result
-        }
-        if (outboxChanged) runCatching { onMigrationOutboxChanged?.invoke(this) }
-            .onFailure { Log.w("VoiceHistory", "Could not schedule saved note for sync", it) }
+        if (outboxChanged)
+            runCatching { onMigrationOutboxChanged?.invoke(this) }
+                .onFailure { Log.w("VoiceHistory", "Could not schedule saved note for sync", it) }
         return saved
     }
 
-    private fun matchesObservation(db: SQLiteDatabase, observed: NoteBaseline?, prior: TextLog?): Boolean {
+    private fun matchesObservation(
+        db: SQLiteDatabase,
+        observed: NoteBaseline?,
+        prior: TextLog?,
+    ): Boolean {
         if (observed == null || prior == null) return observed == null && prior == null
-        if (prior.trashedAtMillis != null || observed.updatedAt != prior.updatedAtMillis ||
-            observed.text != prior.text || observed.formatJson != prior.formatJson
-        ) return false
+        if (
+            prior.trashedAtMillis != null ||
+                observed.updatedAt != prior.updatedAtMillis ||
+                observed.text != prior.text ||
+                observed.formatJson != prior.formatJson
+        )
+            return false
         if (observed.revision == prior.syncedRevision) return true
         val from = observed.revision ?: return false
         val to = prior.syncedRevision ?: return false
@@ -468,15 +612,16 @@ internal class VoiceHistory(
         burstGapMillis: Long,
     ): TextLog {
         val contentChanged = editor.text != prior?.text
-        val values = ContentValues().apply {
-            put("format_json", editor.formatJson)
-            put("draft", draft)
-            if (contentChanged) {
-                put("text", editor.text)
-                put("updated_at", atMillis)
-                put("legacy_updated_at", false)
+        val values =
+            ContentValues().apply {
+                put("format_json", editor.formatJson)
+                put("draft", draft)
+                if (contentChanged) {
+                    put("text", editor.text)
+                    put("updated_at", atMillis)
+                    put("legacy_updated_at", false)
+                }
             }
-        }
         if (prior == null) {
             values.put("id", editor.id)
             values.put("started_at", editor.startedAtMillis)
@@ -488,32 +633,53 @@ internal class VoiceHistory(
         if (prior == null && editor.text.isEmpty()) {
             insertChange(db, editor.id, NoteChange.baseline("", atMillis))
         } else if (contentChanged) {
-            // A recovery draft has no prior text, so the original editor's native edit range does not apply.
-            val delta = TextDelta.between(
-                prior?.text.orEmpty(), editor.text, editor.editOffset.takeIf { prior != null },
-                editor.editRemovedCount.takeIf { prior != null },
-            )
+            // A recovery draft has no prior text, so the original editor's native edit range does
+            // not apply.
+            val delta =
+                TextDelta.between(
+                    prior?.text.orEmpty(),
+                    editor.text,
+                    editor.editOffset.takeIf { prior != null },
+                    editor.editRemovedCount.takeIf { prior != null },
+                )
             appendChange(db, editor.id, atMillis, burstGapMillis, delta)
         }
         return checkNotNull(queryNote(db, "WHERE id = ?", arrayOf(editor.id)))
     }
 
-    private fun appendChange(db: SQLiteDatabase, id: String, time: Long, gap: Long, delta: TextDelta) {
-        val change = db.rawQuery(
-            """SELECT sequence, group_id, kind, at_ms, author_connection, author_client, author_label
+    private fun appendChange(
+        db: SQLiteDatabase,
+        id: String,
+        time: Long,
+        gap: Long,
+        delta: TextDelta,
+    ) {
+        val change =
+            db.rawQuery(
+                    """SELECT sequence, group_id, kind, at_ms, author_connection, author_client, author_label
                FROM note_changes WHERE note_id = ? ORDER BY sequence DESC LIMIT 1""",
-            arrayOf(id),
-        ).use { last ->
-            val exists = last.moveToFirst()
-            val sequence = if (exists) last.getInt(0) + 1 else 1
-            val lastIsLocal = exists && last.isNull(4) && last.isNull(5) && last.isNull(6)
-            val continuesGroup = lastIsLocal && delta.kind == last.getString(2) &&
-                time >= last.getLong(3) && time - last.getLong(3) < gap
-            NoteChange(
-                sequence, if (continuesGroup) last.getInt(1) else sequence, time,
-                delta.kind, delta.offset, delta.removed, delta.inserted, gap,
-            )
-        }
+                    arrayOf(id),
+                )
+                .use { last ->
+                    val exists = last.moveToFirst()
+                    val sequence = if (exists) last.getInt(0) + 1 else 1
+                    val lastIsLocal = exists && last.isNull(4) && last.isNull(5) && last.isNull(6)
+                    val continuesGroup =
+                        lastIsLocal &&
+                            delta.kind == last.getString(2) &&
+                            time >= last.getLong(3) &&
+                            time - last.getLong(3) < gap
+                    NoteChange(
+                        sequence,
+                        if (continuesGroup) last.getInt(1) else sequence,
+                        time,
+                        delta.kind,
+                        delta.offset,
+                        delta.removed,
+                        delta.inserted,
+                        gap,
+                    )
+                }
         insertChange(db, id, change)
     }
 
@@ -521,40 +687,52 @@ internal class VoiceHistory(
         migrationStage?.takeIf { it.active(db) }
 
     private fun insertChange(db: SQLiteDatabase, id: String, change: NoteChange) {
-        db.insertOrThrow("note_changes", null, ContentValues().apply {
-            put("note_id", id)
-            put("sequence", change.sequence)
-            put("group_id", change.groupId)
-            put("at_ms", change.atMillis)
-            put("kind", change.kind)
-            put("offset", change.offset)
-            put("removed", change.removed)
-            put("inserted", change.inserted)
-            put("gap_ms", change.gapMillis)
-            put("author_label", change.authorLabel)
-            put("author_client", change.authorClient)
-            put("author_connection", change.authorConnection)
-        })
+        db.insertOrThrow(
+            "note_changes",
+            null,
+            ContentValues().apply {
+                put("note_id", id)
+                put("sequence", change.sequence)
+                put("group_id", change.groupId)
+                put("at_ms", change.atMillis)
+                put("kind", change.kind)
+                put("offset", change.offset)
+                put("removed", change.removed)
+                put("inserted", change.inserted)
+                put("gap_ms", change.gapMillis)
+                put("author_label", change.authorLabel)
+                put("author_client", change.authorClient)
+                put("author_connection", change.authorConnection)
+            },
+        )
     }
 
-    private fun insertAcceptedText(db: SQLiteDatabase, note: MigrationNote, trashedAt: Long? = null) {
+    private fun insertAcceptedText(
+        db: SQLiteDatabase,
+        note: MigrationNote,
+        trashedAt: Long? = null,
+    ) {
         val log = note.log
-        db.insertOrThrow("text_logs", null, ContentValues().apply {
-            put("id", log.id)
-            put("started_at", log.startedAtMillis)
-            put("zone_id", log.zoneId)
-            put("text", log.text)
-            put("updated_at", log.updatedAtMillis)
-            put("trashed_at", trashedAt)
-            put("draft", false)
-            put("format_json", log.formatJson)
-            put("legacy_updated_at", log.legacyUpdatedAt)
-            put("created_by_label", log.createdByLabel)
-            put("created_by_client", log.createdByClient)
-            put("created_by_connection", log.createdByConnection)
-            put("accepted_at_ms", log.acceptedAtMillis)
-            put("synced_revision", log.syncedRevision)
-        })
+        db.insertOrThrow(
+            "text_logs",
+            null,
+            ContentValues().apply {
+                put("id", log.id)
+                put("started_at", log.startedAtMillis)
+                put("zone_id", log.zoneId)
+                put("text", log.text)
+                put("updated_at", log.updatedAtMillis)
+                put("trashed_at", trashedAt)
+                put("draft", false)
+                put("format_json", log.formatJson)
+                put("legacy_updated_at", log.legacyUpdatedAt)
+                put("created_by_label", log.createdByLabel)
+                put("created_by_client", log.createdByClient)
+                put("created_by_connection", log.createdByConnection)
+                put("accepted_at_ms", log.acceptedAtMillis)
+                put("synced_revision", log.syncedRevision)
+            },
+        )
         note.changes.forEach { insertChange(db, log.id, it) }
     }
 
@@ -570,32 +748,49 @@ internal class VoiceHistory(
             for (change in page.changes) {
                 val text = change.text
                 val provenance = change.provenance
-                if (change.deleted || text == null || provenance == null || change.hasMigrationPayload) continue
-                if (!SAFE_ID.matches(change.noteId) || text.toByteArray().size > MAX_NOTE_UTF8_BYTES) continue
+                if (
+                    change.deleted ||
+                        text == null ||
+                        provenance == null ||
+                        change.hasMigrationPayload
+                )
+                    continue
+                if (
+                    !SAFE_ID.matches(change.noteId) || text.toByteArray().size > MAX_NOTE_UTF8_BYTES
+                )
+                    continue
                 val existing = queryNote(db, "WHERE id = ?", arrayOf(change.noteId))
                 if (existing == null) {
                     if (stage.hasRecordedDeletion(db, change.noteId)) continue
-                    val createdAtMillis = (provenance.createdAtMillis
-                        ?: provenance.sourceCreatedAtMillis
-                        ?: provenance.acceptedAtMillis
-                        ?: System.currentTimeMillis()).coerceAtLeast(0L)
-                    val zoneId = provenance.captureZone?.takeIf { runCatching { ZoneId.of(it) }.isSuccess } ?: "UTC"
-                    db.insertOrThrow("text_logs", null, ContentValues().apply {
-                        put("id", change.noteId)
-                        put("started_at", createdAtMillis)
-                        put("zone_id", zoneId)
-                        putNull("trashed_at")
-                        put("text", text)
-                        put("updated_at", createdAtMillis)
-                        put("draft", false)
-                        put("format_json", "")
-                        put("legacy_updated_at", false)
-                        put("created_by_label", provenance.label)
-                        put("created_by_client", provenance.clientName)
-                        put("created_by_connection", provenance.connectionId)
-                        put("accepted_at_ms", provenance.acceptedAtMillis)
-                        put("synced_revision", change.revision)
-                    })
+                    val createdAtMillis =
+                        (provenance.createdAtMillis
+                                ?: provenance.sourceCreatedAtMillis
+                                ?: provenance.acceptedAtMillis
+                                ?: System.currentTimeMillis())
+                            .coerceAtLeast(0L)
+                    val zoneId =
+                        provenance.captureZone?.takeIf { runCatching { ZoneId.of(it) }.isSuccess }
+                            ?: "UTC"
+                    db.insertOrThrow(
+                        "text_logs",
+                        null,
+                        ContentValues().apply {
+                            put("id", change.noteId)
+                            put("started_at", createdAtMillis)
+                            put("zone_id", zoneId)
+                            putNull("trashed_at")
+                            put("text", text)
+                            put("updated_at", createdAtMillis)
+                            put("draft", false)
+                            put("format_json", "")
+                            put("legacy_updated_at", false)
+                            put("created_by_label", provenance.label)
+                            put("created_by_client", provenance.clientName)
+                            put("created_by_connection", provenance.connectionId)
+                            put("accepted_at_ms", provenance.acceptedAtMillis)
+                            put("synced_revision", change.revision)
+                        },
+                    )
                     insertChange(
                         db,
                         change.noteId,
@@ -616,14 +811,25 @@ internal class VoiceHistory(
                     applied++
                 } else {
                     if (existing.trashedAtMillis != null) continue
-                    if (existing.syncedRevision != null && change.revision <= existing.syncedRevision) continue
+                    if (
+                        existing.syncedRevision != null &&
+                            change.revision <= existing.syncedRevision
+                    )
+                        continue
                     if (stage.hasPendingEvent(db, change.noteId) && existing.text != text) {
-                        stage.recordPulledConflict(db, change.noteId, change.revision, existing.text)
+                        stage.recordPulledConflict(
+                            db,
+                            change.noteId,
+                            change.revision,
+                            existing.text,
+                        )
                     }
-                    val editedAtMillis = (provenance.editedAtMillis
-                        ?: provenance.sourceEditedAtMillis
-                        ?: provenance.acceptedAtMillis
-                        ?: System.currentTimeMillis()).coerceAtLeast(0L)
+                    val editedAtMillis =
+                        (provenance.editedAtMillis
+                                ?: provenance.sourceEditedAtMillis
+                                ?: provenance.acceptedAtMillis
+                                ?: System.currentTimeMillis())
+                            .coerceAtLeast(0L)
                     if (existing.text != text) {
                         db.update(
                             "text_logs",
@@ -637,10 +843,12 @@ internal class VoiceHistory(
                             "id = ?",
                             arrayOf(change.noteId),
                         )
-                        val nextSequence = db.rawQuery(
-                            "SELECT coalesce(max(sequence), 0) FROM note_changes WHERE note_id = ?",
-                            arrayOf(change.noteId),
-                        ).use { rows -> if (rows.moveToFirst()) rows.getInt(0) + 1 else 1 }
+                        val nextSequence =
+                            db.rawQuery(
+                                    "SELECT coalesce(max(sequence), 0) FROM note_changes WHERE note_id = ?",
+                                    arrayOf(change.noteId),
+                                )
+                                .use { rows -> if (rows.moveToFirst()) rows.getInt(0) + 1 else 1 }
                         val delta = TextDelta.between(existing.text, text, null, null)
                         insertChange(
                             db,
@@ -681,10 +889,12 @@ internal class VoiceHistory(
 
     @Synchronized
     fun backupEntries(): List<BackupLog> =
-        journalSnapshot().filter { it.trashedAtMillis == null }.map { entry ->
-            val log = entry.toBackupLog()
-            if (entry is TextLog) log.copy(changes = noteChanges(entry.id)) else log
-        }
+        journalSnapshot()
+            .filter { it.trashedAtMillis == null }
+            .map { entry ->
+                val log = entry.toBackupLog()
+                if (entry is TextLog) log.copy(changes = noteChanges(entry.id)) else log
+            }
 
     @Synchronized
     fun textMigrationCheckpoint(): TextMigrationCheckpoint {
@@ -702,13 +912,19 @@ internal class VoiceHistory(
     }
 
     @Synchronized
-    fun startMigrationUpload(checkpointId: String, connection: CloudSyncConnection, sessionId: String? = null) {
+    fun startMigrationUpload(
+        checkpointId: String,
+        connection: CloudSyncConnection,
+        sessionId: String? = null,
+    ) {
         val stage = checkNotNull(migrationStage)
         open()
         val db = database.writableDatabase
         db.stageTransaction {
             val snapshot = TextMigrationCheckpoint(migrationNotes(db)).preview()
-            check(snapshot.checkpointId == checkpointId) { "Refresh the preview before uploading changed text." }
+            check(snapshot.checkpointId == checkpointId) {
+                "Refresh the preview before uploading changed text."
+            }
             if (sessionId == null) stage.start(db, connection, snapshot.notes)
             else stage.start(db, connection, snapshot.notes, sessionId)
         }
@@ -719,7 +935,9 @@ internal class VoiceHistory(
         val stage = checkNotNull(migrationStage)
         open()
         val db = database.writableDatabase
-        return db.stageTransaction { stage.checkpoint(db) { TextMigrationCheckpoint(migrationNotes(db)).preview().notes } }
+        return db.stageTransaction {
+            stage.checkpoint(db) { TextMigrationCheckpoint(migrationNotes(db)).preview().notes }
+        }
     }
 
     @Synchronized
@@ -727,54 +945,82 @@ internal class VoiceHistory(
         val stage = checkNotNull(migrationStage)
         open()
         val db = database.writableDatabase
-        db.stageTransaction { stage.completeRollback(db, receipt, TextMigrationCheckpoint(migrationNotes(db)).preview().notes) }
-    }
-
-    private fun migrationNotes(db: SQLiteDatabase): List<MigrationNote> = db.rawQuery(
-        "SELECT $NOTE_COLUMNS FROM text_logs WHERE draft = 0 AND trashed_at IS NULL ORDER BY id", null,
-    ).use { rows ->
-        buildList {
-            while (rows.moveToNext()) add(migrationNote(rows.toNote()))
+        db.stageTransaction {
+            stage.completeRollback(
+                db,
+                receipt,
+                TextMigrationCheckpoint(migrationNotes(db)).preview().notes,
+            )
         }
     }
 
-    private fun migrationNote(id: String): MigrationNote? = queryNote("WHERE id = ?", arrayOf(id))
-        ?.takeUnless { it.draft || it.trashedAtMillis != null }?.let(::migrationNote)
+    private fun migrationNotes(db: SQLiteDatabase): List<MigrationNote> =
+        db.rawQuery(
+                "SELECT $NOTE_COLUMNS FROM text_logs WHERE draft = 0 AND trashed_at IS NULL ORDER BY id",
+                null,
+            )
+            .use { rows ->
+                buildList { while (rows.moveToNext()) add(migrationNote(rows.toNote())) }
+            }
 
-    private fun migrationNote(note: TextLog) = MigrationNote(note, readNoteChanges(note.id) { it.toList() })
+    private fun migrationNote(id: String): MigrationNote? =
+        queryNote("WHERE id = ?", arrayOf(id))
+            ?.takeUnless { it.draft || it.trashedAtMillis != null }
+            ?.let(::migrationNote)
+
+    private fun migrationNote(note: TextLog) =
+        MigrationNote(note, readNoteChanges(note.id) { it.toList() })
 
     @Synchronized
-    fun backupFingerprints(fingerprint: (BackupLog, Sequence<NoteChange>) -> String): Map<String, String> {
+    fun backupFingerprints(
+        fingerprint: (BackupLog, Sequence<NoteChange>) -> String
+    ): Map<String, String> {
         open()
         return buildMap {
             for (entry in voiceSnapshot()) {
-                if (entry.trashedAtMillis == null) put(entry.id, fingerprint(entry.toBackupLog(), emptySequence()))
+                if (entry.trashedAtMillis == null)
+                    put(entry.id, fingerprint(entry.toBackupLog(), emptySequence()))
             }
-            database.readableDatabase.rawQuery(
-                "SELECT $NOTE_COLUMNS FROM text_logs WHERE trashed_at IS NULL", null,
-            ).use { rows ->
-                while (rows.moveToNext()) {
-                    val entry = rows.toNote()
-                    put(entry.id, readNoteChanges(entry.id) { fingerprint(entry.toBackupLog(), it) })
+            database.readableDatabase
+                .rawQuery("SELECT $NOTE_COLUMNS FROM text_logs WHERE trashed_at IS NULL", null)
+                .use { rows ->
+                    while (rows.moveToNext()) {
+                        val entry = rows.toNote()
+                        put(
+                            entry.id,
+                            readNoteChanges(entry.id) { fingerprint(entry.toBackupLog(), it) },
+                        )
+                    }
                 }
-            }
         }
     }
 
-    private fun JournalEntry.toBackupLog(): BackupLog = when (this) {
-        is VoiceLog -> BackupLog(
-            id = id, startedAtMillis = startedAtMillis, zoneId = zoneId,
-            durationMillis = durationMillis, interrupted = interrupted,
-        )
-        is TextLog -> BackupLog(
-            id = id, startedAtMillis = startedAtMillis, zoneId = zoneId,
-            text = text, updatedAtMillis = updatedAtMillis, formatJson = formatJson, draft = draft,
-        )
-    }
+    private fun JournalEntry.toBackupLog(): BackupLog =
+        when (this) {
+            is VoiceLog ->
+                BackupLog(
+                    id = id,
+                    startedAtMillis = startedAtMillis,
+                    zoneId = zoneId,
+                    durationMillis = durationMillis,
+                    interrupted = interrupted,
+                )
+            is TextLog ->
+                BackupLog(
+                    id = id,
+                    startedAtMillis = startedAtMillis,
+                    zoneId = zoneId,
+                    text = text,
+                    updatedAtMillis = updatedAtMillis,
+                    formatJson = formatJson,
+                    draft = draft,
+                )
+        }
 
     /**
-     * Downloads run outside the journal monitor. [activateWith] runs the commit callback synchronously
-     * and can guard it with the caller's Drive lock. The Drive lock is acquired before the journal monitor.
+     * Downloads run outside the journal monitor. [activateWith] runs the commit callback
+     * synchronously and can guard it with the caller's Drive lock. The Drive lock is acquired
+     * before the journal monitor.
      */
     fun restoreFrom(
         activateWith: (() -> Unit) -> Unit = { it() },
@@ -810,16 +1056,24 @@ internal class VoiceHistory(
                 "The backup has invalid or duplicate log identifiers."
             }
             if (entry.note == null) {
-                require(log.durationMillis != null && log.durationMillis > 0) { "A recording has invalid metadata." }
+                require(log.durationMillis != null && log.durationMillis > 0) {
+                    "A recording has invalid metadata."
+                }
                 expected.add("${log.id}.m4a")
             } else {
                 require(log.durationMillis == null) { "A note has invalid metadata." }
             }
         }
-        val recordings = requireNotNull(stagedRecordings.listFiles()) { "The staged recordings are unavailable." }
-        check(recordings.size == expected.size && recordings.all {
-            it.name in expected && it.isFile && it.length() > 0
-        }) { "The staged recordings do not match the backup." }
+        val recordings =
+            requireNotNull(stagedRecordings.listFiles()) {
+                "The staged recordings are unavailable."
+            }
+        check(
+            recordings.size == expected.size &&
+                recordings.all { it.name in expected && it.isFile && it.length() > 0 }
+        ) {
+            "The staged recordings do not match the backup."
+        }
         for (file in recordings) {
             RandomAccessFile(file, "rw").use { it.fd.sync() }
         }
@@ -857,9 +1111,13 @@ internal class VoiceHistory(
                         }
                     }
                     markRestorePromotion()
-                    if (files.exists()) check(files.delete()) { "The recordings directory is in use." }
-                    check(stagedRecordings.renameTo(files)) { "Could not activate the restored recordings." }
-                    // Persist the rename in both directories before SQLite commits the recording rows.
+                    if (files.exists())
+                        check(files.delete()) { "The recordings directory is in use." }
+                    check(stagedRecordings.renameTo(files)) {
+                        "Could not activate the restored recordings."
+                    }
+                    // Persist the rename in both directories before SQLite commits the recording
+                    // rows.
                     syncRestoreDirectory(restoreStage)
                     syncRestoreDirectory(context.filesDir)
                     db.setTransactionSuccessful()
@@ -867,7 +1125,8 @@ internal class VoiceHistory(
                     db.endTransaction()
                 }
             } catch (failure: Throwable) {
-                // Roll back a promoted folder before releasing the monitor and letting capture resume.
+                // Roll back a promoted folder before releasing the monitor and letting capture
+                // resume.
                 try {
                     recoverRestore(db)
                 } catch (cleanup: Throwable) {
@@ -892,11 +1151,12 @@ internal class VoiceHistory(
 
     private fun insertRestoredLog(db: SQLiteDatabase, entry: StagedLog) {
         val log = entry.metadata
-        val values = ContentValues().apply {
-            put("id", log.id)
-            put("started_at", log.startedAtMillis)
-            put("zone_id", log.zoneId)
-        }
+        val values =
+            ContentValues().apply {
+                put("id", log.id)
+                put("started_at", log.startedAtMillis)
+                put("zone_id", log.zoneId)
+            }
         val note = entry.note
         if (note == null) {
             values.put("duration", log.durationMillis)
@@ -918,27 +1178,38 @@ internal class VoiceHistory(
     }
 
     private fun hasLocalRows(db: SQLiteDatabase): Boolean =
-        db.rawQuery("SELECT EXISTS(SELECT 1 FROM voice_logs) OR EXISTS(SELECT 1 FROM text_logs)", null)
+        db.rawQuery(
+                "SELECT EXISTS(SELECT 1 FROM voice_logs) OR EXISTS(SELECT 1 FROM text_logs)",
+                null,
+            )
             .use { it.moveToFirst() && it.getInt(0) != 0 }
 
     private fun recoverRestore(db: SQLiteDatabase) {
         if (!restoreStage.exists()) return
         val journalMarker = File(files, RESTORE_PROMOTION_MARKER)
         val pendingMarker = File(restoreStage, RESTORE_PROMOTION_MARKER)
-        if (!stagedRecordings.exists() && pendingMarker.length() == 36L &&
-            journalMarker.length() == 36L && pendingMarker.readText() == journalMarker.readText()
+        if (
+            !stagedRecordings.exists() &&
+                pendingMarker.length() == 36L &&
+                journalMarker.length() == 36L &&
+                pendingMarker.readText() == journalMarker.readText()
         ) {
             if (hasLocalRows(db)) {
                 check(journalMarker.delete()) { "Could not clear the recording restore marker." }
                 syncRestoreDirectory(files)
             } else {
-                check(files.renameTo(stagedRecordings)) { "Could not roll back the interrupted restore." }
+                check(files.renameTo(stagedRecordings)) {
+                    "Could not roll back the interrupted restore."
+                }
                 syncRestoreDirectory(restoreStage)
                 syncRestoreDirectory(context.filesDir)
             }
         }
-        // Unmarked local recordings are preserved, including ambiguous staging left by older builds.
-        check(restoreStage.deleteRecursively()) { "Could not clear the completed restore staging area." }
+        // Unmarked local recordings are preserved, including ambiguous staging left by older
+        // builds.
+        check(restoreStage.deleteRecursively()) {
+            "Could not clear the completed restore staging area."
+        }
     }
 
     fun audioFile(id: String): File = File(files, "$id.m4a")
@@ -952,20 +1223,22 @@ internal class VoiceHistory(
             // Keep the pending row recoverable until the finished audio has been flushed.
             RandomAccessFile(file, "rw").use { it.fd.sync() }
         }
-        val state = when {
-            duration == null -> "failed"
-            interrupted -> "interrupted"
-            else -> "saved"
-        }
-        val affected = database.writableDatabase.update(
-            "voice_logs",
-            ContentValues().apply {
-                put("state", state)
-                if (duration != null) put("duration", duration)
-            },
-            "id = ? AND state = 'pending'",
-            arrayOf(id),
-        )
+        val state =
+            when {
+                duration == null -> "failed"
+                interrupted -> "interrupted"
+                else -> "saved"
+            }
+        val affected =
+            database.writableDatabase.update(
+                "voice_logs",
+                ContentValues().apply {
+                    put("state", state)
+                    if (duration != null) put("duration", duration)
+                },
+                "id = ? AND state = 'pending'",
+                arrayOf(id),
+            )
         if (affected == 1 && duration != null) segments.cleanUp()
         return affected == 1 && duration != null
     }
@@ -977,38 +1250,46 @@ internal class VoiceHistory(
     @Synchronized
     fun voiceSnapshot(): List<VoiceLog> {
         open()
-        return database.readableDatabase.rawQuery(
-            """
+        return database.readableDatabase
+            .rawQuery(
+                """
             SELECT id, started_at, duration, zone_id, state, trashed_at
             FROM voice_logs
             WHERE state IN ('saved', 'interrupted')
             ORDER BY started_at DESC, id DESC
-            """.trimIndent(),
-            null,
-        ).use { rows ->
-            buildList {
-                while (rows.moveToNext()) {
-                    add(VoiceLog(
-                        id = rows.getString(0),
-                        startedAtMillis = rows.getLong(1),
-                        durationMillis = rows.getLong(2),
-                        zoneId = rows.getString(3),
-                        interrupted = rows.getString(4) == "interrupted",
-                        trashedAtMillis = if (rows.isNull(5)) null else rows.getLong(5),
-                    ))
+            """
+                    .trimIndent(),
+                null,
+            )
+            .use { rows ->
+                buildList {
+                    while (rows.moveToNext()) {
+                        add(
+                            VoiceLog(
+                                id = rows.getString(0),
+                                startedAtMillis = rows.getLong(1),
+                                durationMillis = rows.getLong(2),
+                                zoneId = rows.getString(3),
+                                interrupted = rows.getString(4) == "interrupted",
+                                trashedAtMillis = if (rows.isNull(5)) null else rows.getLong(5),
+                            )
+                        )
+                    }
                 }
             }
-        }
     }
 
     @Synchronized
     fun journalSnapshot(): List<JournalEntry> {
         open()
-        val textLogs = database.readableDatabase.rawQuery("SELECT $NOTE_COLUMNS FROM text_logs", null).use { rows ->
-            buildList { while (rows.moveToNext()) add(rows.toNote()) }
-        }
-        return (voiceSnapshot() + textLogs)
-            .sortedWith(compareByDescending<JournalEntry> { it.startedAtMillis }.thenByDescending { it.id })
+        val textLogs =
+            database.readableDatabase.rawQuery("SELECT $NOTE_COLUMNS FROM text_logs", null).use {
+                rows ->
+                buildList { while (rows.moveToNext()) add(rows.toNote()) }
+            }
+        return (voiceSnapshot() + textLogs).sortedWith(
+            compareByDescending<JournalEntry> { it.startedAtMillis }.thenByDescending { it.id }
+        )
     }
 
     private fun audioDuration(file: File): Long? {
@@ -1016,14 +1297,20 @@ internal class VoiceHistory(
         val extractor = MediaExtractor()
         return try {
             extractor.setDataSource(file.absolutePath)
-            val track = (0 until extractor.trackCount).firstOrNull { index ->
-                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return null
+            val track =
+                (0 until extractor.trackCount).firstOrNull { index ->
+                    extractor
+                        .getTrackFormat(index)
+                        .getString(MediaFormat.KEY_MIME)
+                        ?.startsWith("audio/") == true
+                } ?: return null
             val format = extractor.getTrackFormat(track)
             if (!format.containsKey(MediaFormat.KEY_DURATION)) return null
             extractor.selectTrack(track)
             val durationMicros = format.getLong(MediaFormat.KEY_DURATION)
-            if (durationMicros > 0 && extractor.readSampleData(ByteBuffer.allocate(16_384), 0) > 0) {
+            if (
+                durationMicros > 0 && extractor.readSampleData(ByteBuffer.allocate(16_384), 0) > 0
+            ) {
                 (durationMicros / 1_000).coerceAtLeast(1)
             } else {
                 null
@@ -1037,7 +1324,8 @@ internal class VoiceHistory(
         }
     }
 
-    private class VoiceDatabase(context: Context) : SQLiteOpenHelper(context, "activity-logger.db", null, 5) {
+    private class VoiceDatabase(context: Context) :
+        SQLiteOpenHelper(context, "activity-logger.db", null, 5) {
         override fun onConfigure(db: SQLiteDatabase) {
             db.setForeignKeyConstraintsEnabled(true)
         }
@@ -1053,7 +1341,8 @@ internal class VoiceHistory(
                     duration INTEGER,
                     trashed_at INTEGER
                 )
-                """.trimIndent(),
+                """
+                    .trimIndent()
             )
             createTextTable(db)
             upgradeNoteHistory(db)
@@ -1087,7 +1376,9 @@ internal class VoiceHistory(
 
         private fun upgradeNoteHistory(db: SQLiteDatabase) {
             db.execSQL("ALTER TABLE text_logs ADD COLUMN format_json TEXT NOT NULL DEFAULT ''")
-            db.execSQL("ALTER TABLE text_logs ADD COLUMN legacy_updated_at INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                "ALTER TABLE text_logs ADD COLUMN legacy_updated_at INTEGER NOT NULL DEFAULT 0"
+            )
             db.execSQL(
                 """
                 CREATE TABLE note_changes (
@@ -1102,12 +1393,13 @@ internal class VoiceHistory(
                     gap_ms INTEGER,
                     PRIMARY KEY (note_id, sequence)
                 )
-                """.trimIndent(),
+                """
+                    .trimIndent()
             )
             db.execSQL("UPDATE text_logs SET legacy_updated_at = 1")
             db.execSQL(
                 """INSERT INTO note_changes(note_id, sequence, group_id, at_ms, kind, offset, removed, inserted, gap_ms)
-                   SELECT id, 1, 1, updated_at, 'baseline', 0, '', text, NULL FROM text_logs""",
+                   SELECT id, 1, 1, updated_at, 'baseline', 0, '', text, NULL FROM text_logs"""
             )
             createFeedIndexes(db)
         }
@@ -1124,14 +1416,16 @@ internal class VoiceHistory(
                     updated_at INTEGER NOT NULL,
                     draft INTEGER NOT NULL
                 )
-                """.trimIndent(),
+                """
+                    .trimIndent()
             )
         }
     }
 
     companion object {
         private const val RESTORE_PROMOTION_MARKER = ".restore-promotion"
-        private const val NOTE_COLUMNS = "id, started_at, zone_id, trashed_at, text, updated_at, draft, format_json, legacy_updated_at, created_by_label, created_by_client, created_by_connection, accepted_at_ms, synced_revision"
+        private const val NOTE_COLUMNS =
+            "id, started_at, zone_id, trashed_at, text, updated_at, draft, format_json, legacy_updated_at, created_by_label, created_by_client, created_by_connection, accepted_at_ms, synced_revision"
         private val SAFE_ID = Regex("[A-Za-z0-9_-]{1,128}")
         const val TRASH_WINDOW_MILLIS = 24 * 60 * 60 * 1_000L
 

@@ -20,17 +20,25 @@ class UpgradeRecoveryTest {
         val file = context.getDatabasePath("activity-logger.db")
         file.parentFile!!.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
-            db.execSQL("""
+            db.execSQL(
+                """
                 CREATE TABLE voice_logs (
                     id TEXT PRIMARY KEY NOT NULL, started_at INTEGER NOT NULL, zone_id TEXT NOT NULL,
                     state TEXT NOT NULL, duration INTEGER, trashed_at INTEGER)
-            """.trimIndent())
-            db.execSQL("""
+            """
+                    .trimIndent()
+            )
+            db.execSQL(
+                """
                 CREATE TABLE text_logs (
                     id TEXT PRIMARY KEY NOT NULL, started_at INTEGER NOT NULL, zone_id TEXT NOT NULL,
                     trashed_at INTEGER, text TEXT NOT NULL, updated_at INTEGER NOT NULL, draft INTEGER NOT NULL)
-            """.trimIndent())
-            db.execSQL("INSERT INTO text_logs VALUES ('legacy', 10, 'UTC', NULL, 'Earlier writing', 51, 1)")
+            """
+                    .trimIndent()
+            )
+            db.execSQL(
+                "INSERT INTO text_logs VALUES ('legacy', 10, 'UTC', NULL, 'Earlier writing', 51, 1)"
+            )
             db.version = 2
             // Force a schema error during the upgrade on this disposable database.
             db.execSQL("CREATE TABLE note_changes (test_marker INTEGER)")

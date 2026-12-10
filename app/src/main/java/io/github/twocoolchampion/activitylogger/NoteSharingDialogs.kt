@@ -48,10 +48,11 @@ internal fun ShareNotesDialog(
     val scope = rememberCoroutineScope()
     LaunchedEffect(ids) {
         error = sharingError {
-            notes = withContext(Dispatchers.IO) {
-                ids.mapNotNull { history.getNote(it) }
-                    .filter { it.trashedAtMillis == null && !it.draft && it.text.isNotBlank() }
-            }
+            notes =
+                withContext(Dispatchers.IO) {
+                    ids.mapNotNull { history.getNote(it) }
+                        .filter { it.trashedAtMillis == null && !it.draft && it.text.isNotBlank() }
+                }
         }
     }
     val selected = notes.orEmpty()
@@ -62,18 +63,33 @@ internal fun ShareNotesDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     notes == null && error == null -> Text("Reading selected notes…")
-                    notes != null && selected.isEmpty() -> Text("Select a finished text note with content to share.")
+                    notes != null && selected.isEmpty() ->
+                        Text("Select a finished text note with content to share.")
                     selected.isNotEmpty() -> {
-                        Text("Publish the current text of ${selected.size} ${if (selected.size == 1) "note" else "notes"}. Share again to publish later edits.")
-                        Text("Use Shared notes in the menu to stop sharing.", style = MaterialTheme.typography.bodySmall)
-                        if (selected.size < ids.size) Text("Finish drafts and add text before sharing them.")
-                        LazyColumn(Modifier.heightIn(max = 144.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            "Publish the current text of ${selected.size} ${if (selected.size == 1) "note" else "notes"}. Share again to publish later edits."
+                        )
+                        Text(
+                            "Use Shared notes in the menu to stop sharing.",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        if (selected.size < ids.size)
+                            Text("Finish drafts and add text before sharing them.")
+                        LazyColumn(
+                            Modifier.heightIn(max = 144.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             items(selected, key = { it.id }) { note ->
-                                Text(note.text.take(160), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.bodySmall)
+                                Text(
+                                    note.text.take(160),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
                             }
                         }
-                        if (sharing.ownerCode.isEmpty() || error != null) OwnerCodeField(code, !working) { code = it }
+                        if (sharing.ownerCode.isEmpty() || error != null)
+                            OwnerCodeField(code, !working) { code = it }
                     }
                 }
                 error?.let { SharingError(it) }
@@ -82,7 +98,8 @@ internal fun ShareNotesDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !working && selected.isNotEmpty() && ownerCodePattern.matches(code.trim()),
+                enabled =
+                    !working && selected.isNotEmpty() && ownerCodePattern.matches(code.trim()),
                 onClick = {
                     working = true
                     scope.launch {
@@ -91,7 +108,9 @@ internal fun ShareNotesDialog(
                         if (error == null) onShared(selected.size)
                     }
                 },
-            ) { Text("Share") }
+            ) {
+                Text("Share")
+            }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !working) { Text("Cancel") } },
     )
@@ -126,36 +145,60 @@ internal fun SharedNotesDialog(sharing: NoteSharing, onDismiss: () -> Unit) {
                 Text("Stop sharing to remove a note from agent access.")
                 if (!loaded || sharing.ownerCode.isEmpty()) {
                     OwnerCodeField(code, !working) { code = it }
-                    TextButton(enabled = !working && ownerCodePattern.matches(code.trim()), onClick = {
-                        scope.launch { load() }
-                    }) { Text("Show shared notes") }
-                }
-                if (loaded && notes.isEmpty()) Text("No shared notes.")
-                if (notes.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 288.dp)) {
-                    items(notes, key = { it.id }) { note ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(note.preview, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                Text(feedDateFormat.format(Instant.ofEpochMilli(note.createdAtMillis).atZone(ZoneId.systemDefault())),
-                                    style = MaterialTheme.typography.bodySmall)
-                            }
-                            TextButton(enabled = !working && sharing.ownerCode.isNotEmpty(), onClick = {
-                                working = true
-                                scope.launch {
-                                    error = sharingError {
-                                        sharing.remove(note.id, code.trim())
-                                        notes = notes.filterNot { it.id == note.id }
-                                    }
-                                    working = false
-                                }
-                            }) { Text("Stop sharing") }
-                        }
+                    TextButton(
+                        enabled = !working && ownerCodePattern.matches(code.trim()),
+                        onClick = { scope.launch { load() } },
+                    ) {
+                        Text("Show shared notes")
                     }
                 }
+                if (loaded && notes.isEmpty()) Text("No shared notes.")
+                if (notes.isNotEmpty())
+                    LazyColumn(Modifier.heightIn(max = 288.dp)) {
+                        items(notes, key = { it.id }) { note ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        note.preview,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        feedDateFormat.format(
+                                            Instant.ofEpochMilli(note.createdAtMillis)
+                                                .atZone(ZoneId.systemDefault())
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                                TextButton(
+                                    enabled = !working && sharing.ownerCode.isNotEmpty(),
+                                    onClick = {
+                                        working = true
+                                        scope.launch {
+                                            error = sharingError {
+                                                sharing.remove(note.id, code.trim())
+                                                notes = notes.filterNot { it.id == note.id }
+                                            }
+                                            working = false
+                                        }
+                                    },
+                                ) {
+                                    Text("Stop sharing")
+                                }
+                            }
+                        }
+                    }
                 next?.let { after ->
-                    TextButton(enabled = !working && sharing.ownerCode.isNotEmpty(), onClick = {
-                        scope.launch { load(after) }
-                    }) { Text("Load more") }
+                    TextButton(
+                        enabled = !working && sharing.ownerCode.isNotEmpty(),
+                        onClick = { scope.launch { load(after) } },
+                    ) {
+                        Text("Load more")
+                    }
                 }
                 if (working) Text("Working…")
                 error?.let { SharingError(it) }
@@ -167,9 +210,16 @@ internal fun SharedNotesDialog(sharing: NoteSharing, onDismiss: () -> Unit) {
 
 @Composable
 private fun OwnerCodeField(code: String, enabled: Boolean, onChange: (String) -> Unit) {
-    OutlinedTextField(code, onChange, Modifier.fillMaxWidth(), enabled = enabled, singleLine = true,
-        label = { Text("Owner access code") }, visualTransformation = PasswordVisualTransformation(),
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+    OutlinedTextField(
+        code,
+        onChange,
+        Modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = true,
+        label = { Text("Owner access code") },
+        visualTransformation = PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+    )
 }
 
 @Composable
@@ -177,13 +227,14 @@ private fun SharingError(message: String) {
     Text(message, color = MaterialTheme.colorScheme.error)
 }
 
-private suspend fun sharingError(action: suspend () -> Unit): String? = try {
-    action()
-    null
-} catch (error: CancellationException) {
-    throw error
-} catch (error: NoteSharingFailure) {
-    error.message
-} catch (_: Exception) {
-    "Couldn’t complete note sharing. Try again."
-}
+private suspend fun sharingError(action: suspend () -> Unit): String? =
+    try {
+        action()
+        null
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: NoteSharingFailure) {
+        error.message
+    } catch (_: Exception) {
+        "Couldn’t complete note sharing. Try again."
+    }

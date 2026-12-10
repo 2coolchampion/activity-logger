@@ -9,7 +9,9 @@ internal data class NoteBaseline(
     val text: String,
     val formatJson: String,
 ) {
-    constructor(note: TextLog) : this(note.syncedRevision, note.updatedAtMillis, note.text, note.formatJson)
+    constructor(
+        note: TextLog
+    ) : this(note.syncedRevision, note.updatedAtMillis, note.text, note.formatJson)
 }
 
 internal data class NoteEditor(
@@ -26,22 +28,33 @@ internal data class NoteEditor(
     val createdByLabel: String? = null,
     val createdByClient: String? = null,
     val observed: NoteBaseline? = null,
-    // A refresh starts a new binding. Until the view rebinds, input still belongs to the older version.
+    // A refresh starts a new binding. Until the view rebinds, input still belongs to the older
+    // version.
     val binding: Any = Any(),
 ) {
     val dirty: Boolean
-        get() = text != (observed?.text ?: unsavedSeed.orEmpty()) || formatJson != observed?.formatJson.orEmpty()
+        get() =
+            text != (observed?.text ?: unsavedSeed.orEmpty()) ||
+                formatJson != observed?.formatJson.orEmpty()
 
     companion object {
         fun new(text: String = "") =
             NoteEditor(
-                UUID.randomUUID().toString(), text, System.currentTimeMillis(), ZoneId.systemDefault().id, true,
+                UUID.randomUUID().toString(),
+                text,
+                System.currentTimeMillis(),
+                ZoneId.systemDefault().id,
+                true,
                 unsavedSeed = text.takeIf { it.isNotEmpty() },
             )
 
         fun from(note: TextLog) =
             NoteEditor(
-                note.id, note.text, note.startedAtMillis, note.zoneId, note.draft,
+                note.id,
+                note.text,
+                note.startedAtMillis,
+                note.zoneId,
+                note.draft,
                 formatJson = note.formatJson,
                 createdByLabel = note.createdByLabel,
                 createdByClient = note.createdByClient,

@@ -3,7 +3,10 @@ package io.github.twocoolchampion.activitylogger
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
-internal suspend fun MigrationStageStore.sendPendingBatches(client: MigrationStageClient, live: Boolean) {
+internal suspend fun MigrationStageStore.sendPendingBatches(
+    client: MigrationStageClient,
+    live: Boolean,
+) {
     while (true) {
         currentCoroutineContext().ensureActive()
         val batch = nextBatch() ?: return
@@ -26,8 +29,9 @@ internal fun MigrationStageStore.sendPendingBatchesBlocking(
     }
 }
 
-internal fun MigrationStageStore.recordDeviceRemovalIfRejected(failure: MigrationStageRejected): Boolean =
-    failure.reason == "device_removed" && recordDeviceRemoval()
+internal fun MigrationStageStore.recordDeviceRemovalIfRejected(
+    failure: MigrationStageRejected
+): Boolean = failure.reason == "device_removed" && recordDeviceRemoval()
 
 internal fun VoiceHistory.finishMigration(
     action: MigrationStageStop,
@@ -42,7 +46,9 @@ internal fun VoiceHistory.finishMigration(
         MigrationStageStop.ROLLBACK_PENDING -> {
             val rollback = client.rollback()
             stage.pendingBatch()?.let { batch ->
-                client.reconcile(batch)?.let { stage.acknowledge(batch, it.deletedRevision, it.conflictRevision) }
+                client.reconcile(batch)?.let {
+                    stage.acknowledge(batch, it.deletedRevision, it.conflictRevision)
+                }
             }
             completeMigrationRollback(rollback)
         }
