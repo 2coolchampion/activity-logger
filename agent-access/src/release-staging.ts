@@ -3,7 +3,6 @@ import { readAcceptedChanges, readAcceptedSnapshot } from './accepted-journal';
 import { encoder, matchesOwnerCode, ownerCodePattern as keyPattern, ownerId } from './owner-auth';
 import { ownerPage, readOwnerForm } from './owner-forms';
 import { checkpointSchema, digest, maxBodyBytes, parseBatch, parseJson, protocol, readStage } from './staging-protocol';
-import { closeLegacyCopies } from './legacy-copy-cutover';
 import { activationState, promoteActivation, sameCheckpoint, sealActivation, selectActivation, type Activation } from './migration-activation';
 import { releaseSyncLifecycle } from './release-sync-lifecycle';
 
@@ -25,7 +24,7 @@ const removed = `EXISTS (SELECT 1 FROM migration_fixture_activation
   WHERE journal = ?1 AND session_id = ?2 AND original_phone_removed_at_ms IS NOT NULL)`;
 type Bindings = readonly [journal: string, session: string, credentialHash: string, owner: string];
 
-export async function releaseStage(request: Request, db: D1Database, notes: D1Database, journal: string, ownerCode: string) {
+export async function releaseStage(request: Request, db: D1Database, journal: string, ownerCode: string) {
   const url = new URL(request.url);
   const path = url.pathname.slice(releaseStagingPath.length);
   const owner = await ownerId(ownerCode);
@@ -99,7 +98,7 @@ export async function releaseStage(request: Request, db: D1Database, notes: D1Da
       return readActiveJournal(db, bindings, url, action);
     }
     if (action === 'activation' && request.method === 'GET') return releaseActivationStatus(db, bindings);
-    if (action === 'activation' && request.method === 'POST') return activate(db, notes, request, bindings);
+    if (action === 'activation' && request.method === 'POST') return activate(db, request, bindings);
     return error('not_found', 404);
   }
   if (action && action !== 'batches' && action !== 'checkpoint') {
@@ -136,7 +135,7 @@ async function releaseActivationStatus(db: D1Database, bindings: Bindings) {
   return reply(activationState((recorded.results[0] as Activation | undefined) ?? null, session));
 }
 
-async function activate(db: D1Database, notes: D1Database, request: Request, bindings: Bindings) {
+async function activate(db: D1Database, request: Request, bindings: Bindings) {
   const [journal, session, credentialHash, owner] = bindings;
   const checked = checkpointSchema.safeParse(await readJson(request, 512));
   if (!checked.success) return error('invalid_checkpoint', 400);
@@ -151,9 +150,8 @@ async function activate(db: D1Database, notes: D1Database, request: Request, bin
   }
   if (intent.session_id !== session || !sameCheckpoint(expected, intent)) return error('activation_conflict', 409);
   if (!intent.active) {
-    // The seal survives an interrupted NOTES fence or journal promotion. A retry
-    // resumes the same confirmation, and GET never advances a prepared intent.
-    if (!await closeLegacyCopies(notes)) return error('legacy_fence_unavailable', 503);
+    // A retry resumes the same sealed confirmation after interrupted promotion.
+    // GET never advances a prepared intent.
     await promoteActivation(db, journal, session);
   }
   return releaseActivationStatus(db, bindings);

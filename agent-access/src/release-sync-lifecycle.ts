@@ -87,7 +87,7 @@ async function cancel(db: D1Database, bindings: Bindings) {
 
 async function rollback(db: D1Database, bindings: Bindings) {
   // The receipt and the read/write fence commit together. The accepted data and
-  // the existing fence in NOTES are retained for deliberate owner cleanup.
+  // its history are retained for deliberate owner cleanup.
   const results = await db.batch<Finish>([
     db.prepare(`INSERT INTO migration_fixture_finishes (session_id, state, through_batch, cursor)
       SELECT ?2, 'rolled_back', coalesce((SELECT max(batch_number) FROM staged_text_batches WHERE session_id = ?2), 0),

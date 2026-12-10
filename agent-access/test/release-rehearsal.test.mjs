@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
 import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -15,62 +16,65 @@ const exampleApproval = '/owner/synced-query/10000000-0000-4000-8000-00000000002
 const releaseJournal = 'release-rehearsal-journal';
 const releaseConfig = 'wrangler.release-rehearsal.jsonc';
 
-test('a release flag with no journal binding leaves the selected-copy service available', { timeout: 60000 }, async (t) => {
+test('a release flag with no journal binding leaves agent access closed', { timeout: 60000 }, async (t) => {
   const worker = await createRehearsal(t, 'wrangler.jsonc');
   await worker.start({ RELEASE_SYNC_READS: 'true', RELEASE_SYNC_JOURNAL: releaseJournal });
-  await assertLegacyDiscovery(worker);
-  const registration = await registerClient(worker.origin);
-  const client = await authorize(t, worker, registration, legacyScope);
-  await assertLegacyNotes(client);
-  await assertFixtureRoutesClosed(worker);
+  await assertUnavailable(worker);
+  await assertSelectedCopiesRetired(worker);
 });
 
-test('local release routing preserves existing copies and authorizes only the configured active journal', { timeout: 120000 }, async (t) => {
+test('local release routing retires selected copies and authorizes only the configured journal', { timeout: 120000 }, async (t) => {
   const worker = await createRehearsal(t, releaseConfig);
-  await worker.start();
-  await assertLegacyDiscovery(worker);
+  await worker.start({}, 'test/fixtures/retired-oauth-worker.ts');
   const registration = await registerClient(worker.origin);
-  const legacy = await authorize(t, worker, registration, legacyScope);
-  await assertLegacyNotes(legacy);
+  const historical = await historicalTokens(worker, registration);
+  assert.equal((await fetchMcp(worker, historical.access_token)).status, 200);
+
+  await worker.start();
+  await assertUnavailable(worker);
+  await assertMcpRejected(worker, historical.access_token);
+  await assertSelectedCopiesRetired(worker);
 
   await migrateBeforeProvenance(worker.dir);
-  await worker.start();
-  await assertLegacyDiscovery(worker);
-  await assertLegacyNotes(legacy);
-
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', 'fixtures/release-rehearsal.sql');
-  await t.test('a provisioned pre-0011 journal still serves only selected-copy tools', async () => {
+  await t.test('a provisioned pre-0011 journal fails closed', async () => {
     await worker.start();
-    await assertLegacyDiscovery(worker);
-    const { tools } = await legacy.client.listTools();
-    assert.deepEqual(tools.map(({ name }) => name).sort(), ['get_shared_note', 'list_shared_notes']);
-    await assertLegacyNotes(legacy);
+    await assertUnavailable(worker);
+    await assertMcpRejected(worker, historical.access_token);
   });
+
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
+  await worker.start({ SYNCED_QUERY_FIXTURE: 'true' });
+  assert.deepEqual(await scopes(worker), [syncedScope, syncedWriteScope, 'offline_access']);
+  await assertFixtureRoutesClosed(worker);
+  await assertSelectedCopiesRetired(worker);
+  await assertMcpRejected(worker, historical.access_token);
+  const refresh = await fetch(worker.origin + '/oauth/token', {
+    method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token',
+      client_id: registration.clientId, refresh_token: historical.refresh_token, resource: worker.origin + '/mcp' }),
+  });
+  assert.equal(refresh.status, 400);
+  assert.equal((await refresh.json()).error, 'invalid_grant');
+
+  assert.equal((await fetch(worker.origin + '/mcp')).status, 401);
+  const agent = await authorize(t, worker, registration, syncedScope);
+  await assert.rejects(agent.call('list_shared_notes', bounds), /Tool list_shared_notes not found/);
+
   for (const vars of [
     { RELEASE_SYNC_READS: 'false' }, { RELEASE_SYNC_JOURNAL: ' ' }, { RELEASE_SYNC_JOURNAL: 'unprovisioned-journal' },
   ]) {
     await worker.start(vars);
-    await assertLegacyDiscovery(worker);
-    await assertLegacyNotes(legacy);
+    await assertUnavailable(worker);
+    await assertMcpRejected(worker, agent.tokens.access_token);
   }
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
     'ALTER TABLE synced_query_requests DROP COLUMN credential_expires_at_ms');
   await worker.start();
-  await assertLegacyDiscovery(worker);
-  await assertLegacyNotes(legacy);
+  await assertUnavailable(worker);
+  await assertMcpRejected(worker, agent.tokens.access_token);
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--command',
     'ALTER TABLE synced_query_requests ADD COLUMN credential_expires_at_ms INTEGER');
-
-  await worker.start({ SYNCED_QUERY_FIXTURE: 'true' });
-  const discovery = await scopes(worker);
-  assert.deepEqual(discovery, [legacyScope, syncedScope, syncedWriteScope, 'offline_access']);
-  await assertFixtureRoutesClosed(worker);
-  await assertLegacyNotes(legacy);
-  await assert.rejects(legacy.call('request_synced_notes', query), /Tool request_synced_notes not found/);
-  assert.equal((await fetch(worker.origin + '/mcp')).status, 401);
-  const agent = await authorize(t, worker, registration, syncedScope);
-  await assert.rejects(agent.call('list_shared_notes', bounds), /Tool list_shared_notes not found/);
+  await worker.start();
 
   await t.test('synced read tools require an explicit read scope', async () => {
     const writer = await authorize(t, worker, registration, syncedWriteScope);
@@ -118,25 +122,12 @@ test('local release routing preserves existing copies and authorizes only the co
   const withheld = await stagedAgent.call('list_synced_notes', { execution_id: staged.execution_id });
   assert.equal(withheld.isError, true);
   assert.doesNotMatch(JSON.stringify(withheld.content), /Private text|count/);
-  await assertLegacyNotes(legacy);
 
   await worker.start({ RELEASE_SYNC_JOURNAL: 'another-rehearsal-journal' });
   await assert.rejects(agent.call('list_synced_notes', execution), { name: 'InsufficientScopeError' });
   assert.equal((await submitApproval(oldRequest.approval_url, { decision: 'review', code: worker.ownerCode })).status, 409);
   assert.equal((await submitApproval(oldRequest.approval_url, { decision: 'approve', proof: oldProof })).status, 409);
-  await assertLegacyNotes(legacy);
-  const selectedCopy = {
-    id: 'phone-rehearsal-copy', body: 'Selected copy remains separate.',
-    capture_zone: 'UTC', created_at_ms: Date.parse(bounds.from), edited_at_ms: null, legacy_saved_at_ms: null,
-  };
-  const ownerHeaders = { Authorization: `Bearer ${worker.ownerCode}` };
-  const sharingUrl = worker.origin + '/sharing/notes';
-  assert.equal((await fetch(sharingUrl, {
-    method: 'PUT', headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ notes: [selectedCopy] }),
-  })).status, 204);
-  assert.equal((await fetch(`${sharingUrl}/${selectedCopy.id}`, { method: 'DELETE', headers: ownerHeaders })).status, 204);
-  await assertLegacyNotes(legacy);
+  await assertMcpRejected(worker, agent.tokens.access_token);
 });
 
 async function migrateBeforeProvenance(dir) {
@@ -158,8 +149,9 @@ async function scopes(worker) {
   return (await response.json()).scopes_supported;
 }
 
-async function assertLegacyDiscovery(worker) {
-  assert.deepEqual(await scopes(worker), [legacyScope, 'offline_access']);
+async function assertUnavailable(worker) {
+  assert.deepEqual(await scopes(worker), []);
+  assert.equal((await fetch(worker.origin + '/authorize')).status, 503);
   for (const path of ['/owner/synced-read-grants', exampleApproval]) {
     assert.equal((await fetch(worker.origin + path)).status, 404);
   }
@@ -173,8 +165,49 @@ async function assertFixtureRoutesClosed(worker) {
   }
 }
 
-async function assertLegacyNotes(client) {
-  const result = await client.call('list_shared_notes', bounds);
-  assert.notEqual(result.isError, true);
-  assert.deepEqual(result.structuredContent.notes.map(({ id }) => id), ['sample-b', 'sample-a', 'sample-start']);
+async function historicalTokens(worker, { clientId, redirectUri }) {
+  const verifier = randomBytes(32).toString('base64url');
+  const resource = worker.origin + '/mcp';
+  const url = new URL('/authorize', worker.origin);
+  url.search = new URLSearchParams({
+    client_id: clientId, redirect_uri: redirectUri, resource, response_type: 'code',
+    scope: `${legacyScope} offline_access`, code_challenge_method: 'S256',
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+  });
+  const approved = await fetch(url, { redirect: 'manual' });
+  assert.equal(approved.status, 302);
+  const code = new URL(approved.headers.get('location')).searchParams.get('code');
+  assert.ok(code);
+  const response = await fetch(worker.origin + '/oauth/token', {
+    method: 'POST', body: new URLSearchParams({
+      grant_type: 'authorization_code', client_id: clientId, redirect_uri: redirectUri,
+      code, code_verifier: verifier, resource,
+    }),
+  });
+  assert.equal(response.status, 200);
+  const tokens = await response.json();
+  assert.ok(tokens.access_token && tokens.refresh_token);
+  assert.equal(tokens.scope, `${legacyScope} offline_access`);
+  return tokens;
+}
+
+function fetchMcp(worker, token) {
+  return fetch(worker.origin + '/mcp', { headers: { Authorization: `Bearer ${token}` } });
+}
+
+async function assertMcpRejected(worker, token) {
+  const response = await fetchMcp(worker, token);
+  assert.equal(response.status, 403);
+  assert.match(response.headers.get('www-authenticate'), /insufficient_scope/);
+}
+
+async function assertSelectedCopiesRetired(worker) {
+  for (const path of ['/v1/shared-notes', '/sharing/notes']) {
+    for (const [suffix, method] of [['', 'GET'], ['', 'PUT'], ['/phone-copy', 'GET'], ['/phone-copy', 'DELETE']]) {
+      const response = await fetch(worker.origin + path + suffix, {
+        method, headers: { Authorization: `Bearer ${worker.ownerCode}` },
+      });
+      assert.equal(response.status, 404, `${method} ${path}${suffix}`);
+    }
+  }
 }

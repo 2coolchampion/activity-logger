@@ -9,10 +9,10 @@ const journal = 'release-rehearsal-first-phone';
 const rehearsal = { RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: journal };
 const key = () => randomBytes(32).toString('hex');
 const hash = (value) => createHash('sha256').update(value, 'utf8').digest('hex');
-const overlappingId = 'phone-pre-cutover';
+const phoneNoteId = 'phone-staged-note';
 const scope = { from: '2026-11-28T00:00:00Z', to: '2026-11-29T00:00:00Z' };
 
-test('release staging stays private until explicit installation-bound confirmation promotes the exact checkpoint',
+test('release staging stays private until explicit installation-bound confirmation promotes the exact checkpoint without a selected-copy database',
   { timeout: 300000 }, async (t) => {
     const worker = await createRehearsal(t, 'wrangler.release-rehearsal.jsonc');
     const fetchRoute = (route, bearer, body) => fetch(worker.origin + path + route, {
@@ -45,9 +45,9 @@ test('release staging stays private until explicit installation-bound confirmati
 
     await worker.wrangleAsync('d1', 'migrations', 'apply', 'RELEASE_SYNC');
     await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--file', 'fixtures/release-rehearsal.sql');
-    const sql = async (binding, command) => JSON.parse(await worker.wrangleAsync('d1', 'execute', binding, '--json', '--command', command))
+    const sql = async (command) => JSON.parse(await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--json', '--command', command))
       .flatMap(({ results }) => results);
-    await sql('RELEASE_SYNC', `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${journal}', 0)`);
+    await sql(`INSERT INTO synced_fixture_journals (journal, active) VALUES ('${journal}', 0)`);
     await worker.start();
     assert.equal((await fetchRoute('/start', key(), { installationId: randomUUID() })).status, 404);
     await worker.start(rehearsal);
@@ -95,12 +95,12 @@ test('release staging stays private until explicit installation-bound confirmati
     const text = 'Private text from the regular journal. 🌱';
     const timestamp = Date.parse('2026-11-28T16:30:00Z');
     const payload = JSON.stringify({
-      id: overlappingId, text, formatting: '[["b",0,7]]', created_at_ms: timestamp, updated_at_ms: timestamp,
+      id: phoneNoteId, text, formatting: '[["b",0,7]]', created_at_ms: timestamp, updated_at_ms: timestamp,
       legacy_saved_time: false, zone_id_at_capture: 'Europe/Zagreb',
       history: [{ sequence: 1, group_id: 1, at_ms: timestamp, kind: 'insert', offset_utf16: 0,
         removed: '', inserted: text, gap_ms: 3000 }],
     });
-    const batch = { number: 1, sequence: 1, noteId: overlappingId, offset: 0, part: payload, final: true };
+    const batch = { number: 1, sequence: 1, noteId: phoneNoteId, offset: 0, part: payload, final: true };
     const upload = (body) => fetchRoute(session + '/batches', attempt.credential, body);
     assert.equal((await upload({ ...batch, number: 2 })).status, 409);
     assert.equal((await upload(batch)).status, 200); // Discard the receipt and repeat the same immutable bytes.
@@ -113,7 +113,7 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.equal((await upload({ number: 2, sequence: 2, noteId: 'retired-local-id', offset: 0, part: null, final: true })).status, 200);
     const checkpoint = session + '/checkpoint?through=2';
     const expected = {
-      through: 2, sequence: 2, manifest: hash(`staged-text-v1\nnote ${overlappingId} ${hash(payload)}\ndeleted retired-local-id\n`),
+      through: 2, sequence: 2, manifest: hash(`staged-text-v1\nnote ${phoneNoteId} ${hash(payload)}\ndeleted retired-local-id\n`),
     };
     assert.deepEqual(await (await fetchRoute(checkpoint, attempt.credential)).json(), expected);
     assert.equal((await fetchRoute(checkpoint, key())).status, 401);
@@ -130,9 +130,6 @@ test('release staging stays private until explicit installation-bound confirmati
     }
 
     const registration = await registerClient(worker.origin);
-    const legacy = await authorize(t, worker, registration, 'notes:read');
-    assert.deepEqual((await legacy.call('list_shared_notes', scope)).structuredContent.notes.map(({ id }) => id),
-      ['sample-b', 'sample-a', 'sample-start']);
     const agent = await authorize(t, worker, registration, 'notes:synced-query');
     const query = onlyText(await agent.call('request_synced_notes', { ...scope, time_zone: 'UTC' }));
     assert.equal(query.status, 'pending');
@@ -143,17 +140,6 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.equal(denied.isError, true);
     assert.doesNotMatch(JSON.stringify(denied.content), /Private text|count/);
 
-    const selected = {
-      id: overlappingId, body: 'Selected copy remains in owner cleanup.',
-      capture_zone: 'Europe/Zagreb', created_at_ms: timestamp, edited_at_ms: null, legacy_saved_at_ms: null,
-    };
-    const sharing = worker.origin + '/sharing/notes';
-    const ownerHeaders = { Authorization: `Bearer ${worker.ownerCode}` };
-    const publish = () => fetch(sharing, { method: 'PUT', headers: { ...ownerHeaders, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notes: [selected] }) });
-    assert.equal((await publish()).status, 204);
-    assert.equal((await legacy.call('get_shared_note', { note_id: selected.id })).structuredContent.note.text, selected.body);
-
     const encoded = (body) => "'" + body.replaceAll("'", "''") + "'";
     const batchBody = JSON.stringify(batch);
     const first = `WHERE session_id = '${attempt.requestId}' AND batch_number = 1`;
@@ -162,34 +148,24 @@ test('release staging stays private until explicit installation-bound confirmati
       JSON.stringify({ ...batch, noteId: 'substitute', part: JSON.stringify({ ...JSON.parse(payload), id: 'substitute' }) }),
       '{"part":"Ambiguous part",' + batchBody.slice(1),
     ]) {
-      await sql('RELEASE_SYNC', tampered ? `UPDATE staged_text_batches SET request_body = ${encoded(tampered)} ${first}`
+      await sql(tampered ? `UPDATE staged_text_batches SET request_body = ${encoded(tampered)} ${first}`
         : `DELETE FROM staged_text_batches ${first}`);
       const rejected = await activation(expected);
       assert.equal(rejected.status, 409);
       assert.deepEqual(await rejected.json(), { error: 'checkpoint_changed' });
       assert.deepEqual(await (await activation()).json(), { state: 'staged' });
       assert.equal((await snapshot()).status, 404);
-      await sql('RELEASE_SYNC', `INSERT INTO staged_text_batches VALUES ('${attempt.requestId}', 1, ${encoded(batchBody)})
+      await sql(`INSERT INTO staged_text_batches VALUES ('${attempt.requestId}', 1, ${encoded(batchBody)})
         ON CONFLICT (session_id, batch_number) DO UPDATE SET request_body = excluded.request_body`);
     }
 
-    await sql('NOTES', 'DELETE FROM synced_fixture_legacy_state WHERE id = 1');
-    const interrupted = await activation(expected);
-    assert.equal(interrupted.status, 503);
-    assert.deepEqual(await interrupted.json(), { error: 'legacy_fence_unavailable' });
-    assert.deepEqual(await (await activation()).json(), { ...expected, state: 'prepared', cursor: null });
-    assert.equal((await snapshot()).status, 404);
-    assert.equal((await upload({ ...batch, number: 3, sequence: 3 })).status, 401);
-    await sql('NOTES', 'INSERT INTO synced_fixture_legacy_state (id, suspended) VALUES (1, 0)');
-
-    await sql('RELEASE_SYNC', `CREATE TRIGGER test_interrupt_release_promotion BEFORE INSERT ON fixture_feed_floor
+    await sql(`CREATE TRIGGER test_interrupt_release_promotion BEFORE INSERT ON fixture_feed_floor
       BEGIN SELECT RAISE(ABORT, 'release promotion interrupted'); END`);
     assert.equal((await activation(expected)).status, 500);
     assert.deepEqual(await (await activation()).json(), { ...expected, state: 'prepared', cursor: null });
     assert.equal((await snapshot()).status, 404);
-    assert.equal((await publish()).status, 403);
-    assert.equal((await legacy.call('list_shared_notes', scope)).isError, true);
-    await sql('RELEASE_SYNC', 'DROP TRIGGER test_interrupt_release_promotion');
+    assert.equal((await upload({ ...batch, number: 3, sequence: 3 })).status, 401);
+    await sql('DROP TRIGGER test_interrupt_release_promotion');
 
     const [lost, repeat] = await Promise.all([activation(expected), activation(expected)]);
     assert.equal(lost.status, 200);
@@ -202,7 +178,7 @@ test('release staging stays private until explicit installation-bound confirmati
     assert.deepEqual(await (await activation()).json(), active);
     assert.equal((await activation({ ...expected, manifest: hash('other checkpoint') })).status, 409);
     assert.deepEqual(await (await snapshot()).json(), {
-      notes: [{ noteId: overlappingId, revision: 1, text, migration: JSON.parse(payload) }],
+      notes: [{ noteId: phoneNoteId, revision: 1, text, migration: JSON.parse(payload) }],
       retired: [{ noteId: 'retired-local-id', revision: 1, deleted: true }],
       cursor: active.cursor,
     });
@@ -221,17 +197,10 @@ test('release staging stays private until explicit installation-bound confirmati
       execution_id: filtered.execution_id, refs: listing.notes.map(({ ref }) => ref),
     }));
     assert.deepEqual(approvedDetails.notes.map(({ text }) => text), [text]);
-    assert.equal((await legacy.call('get_shared_note', { note_id: selected.id })).isError, true);
-    assert.equal((await publish()).status, 403);
-
     await worker.start({ RELEASE_SYNC_STAGING: 'false', RELEASE_SYNC_READS: 'false' });
     assert.equal((await snapshot()).status, 404);
-    assert.equal((await legacy.call('list_shared_notes', scope)).isError, true);
-    assert.equal((await publish()).status, 403);
-    const cleanup = await (await fetch(sharing, { headers: ownerHeaders })).json();
-    assert.deepEqual(cleanup.notes.map(({ id }) => id), [selected.id]);
-    assert.equal((await fetch(`${sharing}/${selected.id}`, { method: 'DELETE', headers: ownerHeaders })).status, 204);
-    assert.deepEqual((await (await fetch(sharing, { headers: ownerHeaders })).json()).notes, []);
+    await assert.rejects(agent.call('list_synced_notes', { execution_id: filtered.execution_id }),
+      { name: 'InsufficientScopeError' });
 
     const raceJournal = 'release-rehearsal-race';
     await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
@@ -258,7 +227,7 @@ test('release staging stays private until explicit installation-bound confirmati
 
     // A valid empty checkpoint seals the installation even though no batch exists.
     const emptyJournal = 'release-rehearsal-empty';
-    await sql('RELEASE_SYNC', `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${emptyJournal}', 0)`);
+    await sql(`INSERT INTO synced_fixture_journals (journal, active) VALUES ('${emptyJournal}', 0)`);
     await worker.start({ ...rehearsal, RELEASE_SYNC_JOURNAL: emptyJournal });
     const emptyAttempt = await start();
     assert.equal((await redeem(emptyAttempt, await approve(emptyAttempt), { journalId: emptyJournal })).status, 200);
@@ -266,14 +235,9 @@ test('release staging stays private until explicit installation-bound confirmati
     const emptyCheckpoint = { through: 0, sequence: 0, manifest: hash('staged-text-v1\n') };
     assert.deepEqual(await (await fetchRoute(emptySession + '/checkpoint?through=0', emptyAttempt.credential)).json(),
       emptyCheckpoint);
-    await sql('NOTES', 'DELETE FROM synced_fixture_legacy_state WHERE id = 1');
-    const activateEmpty = () => fetchRoute(emptySession + '/activation', emptyAttempt.credential, emptyCheckpoint);
-    assert.equal((await activateEmpty()).status, 503);
-    assert.equal((await cancel(emptyAttempt)).status, 409);
-    assert.deepEqual(await (await fetchRoute(emptySession + '/activation', emptyAttempt.credential)).json(),
-      { ...emptyCheckpoint, state: 'prepared', cursor: null });
-    await sql('NOTES', 'INSERT INTO synced_fixture_legacy_state (id, suspended) VALUES (1, 1)');
-    const emptyActive = await (await activateEmpty()).json();
+    const emptyResponse = await fetchRoute(emptySession + '/activation', emptyAttempt.credential, emptyCheckpoint);
+    assert.equal(emptyResponse.status, 200);
+    const emptyActive = await emptyResponse.json();
     assert.equal(emptyActive.state, 'active');
     assert.equal((await cancel(emptyAttempt)).status, 409);
     assert.deepEqual(await (await fetchRoute(emptySession + '/snapshot', emptyAttempt.credential)).json(),

@@ -13,11 +13,6 @@
   },
   "d1_databases": [
     {
-      "binding": "NOTES",
-      "database_name": "activity-logger-shared-notes",
-      "database_id": "REPLACE_WITH_NOTES_D1_ID"
-    },
-    {
       "binding": "RELEASE_SYNC",
       "database_name": "activity-logger-release-sync",
       "database_id": "REPLACE_WITH_RELEASE_SYNC_D1_ID",

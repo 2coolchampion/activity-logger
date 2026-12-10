@@ -15,6 +15,46 @@ const bound = z.union([localDate, timestamp]);
 const id = z.uuid();
 const ref = z.string().regex(/^[a-f0-9]{12}$/);
 const metadataOption = z.boolean().optional().describe('Include exact created and edited timestamps and the capture zone.');
+const queryCursor = z.string().regex(/^[a-f0-9]{32}$/);
+const noteId = z.string().regex(migrationNoteId);
+const revision = z.int().positive();
+const responseTimestamp = z.iso.datetime();
+const noteMetadata = {
+  created_at: responseTimestamp.nullable().optional(),
+  edited_at: responseTimestamp.nullable().optional(),
+  capture_zone: z.string().nullable().optional(),
+};
+const writeIdentity = { note_id: noteId, revision };
+const provenance = z.strictObject({ connection_id: id, client_name: z.string(), label: z.string().nullable() });
+
+// Union schemas need an explicit object root to retain their shape on 2025-era MCP clients.
+const requestOutput = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('pending'), execution_id: id, approval_url: z.url() }),
+  z.strictObject({ status: z.literal('approved'), execution_id: id }),
+]).meta({ type: 'object' });
+const createOutput = z.strictObject({
+  ...writeIdentity,
+  cursor: id,
+  created_at: responseTimestamp,
+  accepted_at: responseTimestamp,
+  source_created_at: responseTimestamp.nullable(),
+  capture_zone: z.string(),
+  provenance,
+});
+const editOutput = z.discriminatedUnion('status', [
+  z.strictObject({
+    status: z.literal('edited'),
+    ...writeIdentity,
+    base_revision: revision,
+    cursor: id,
+    edited_at: responseTimestamp,
+    accepted_at: responseTimestamp,
+    source_edited_at: responseTimestamp.nullable(),
+    provenance,
+  }),
+  z.strictObject({ status: z.literal('conflict'), note_id: noteId, current_revision: revision }),
+  z.strictObject({ status: z.literal('retired'), note_id: noteId, deleted_revision: revision }),
+]).meta({ type: 'object' });
 
 export function createSyncedQueryServer(
   journal: SyncedJournal,
@@ -28,8 +68,20 @@ export function createSyncedQueryServer(
   const canWrite = permissions.canWrite === true;
 
   if (permissions.canRead === true) {
+    const readFields = { ref, ...noteMetadata, ...(canWrite ? writeIdentity : {}) };
+    const listOutput = z.union([
+      z.strictObject({ status: z.enum(['pending', 'denied', 'approved']) }),
+      z.strictObject({
+        status: z.literal('approved'),
+        notes: z.array(z.strictObject({ ...readFields, date: localDate, preview: z.string() })),
+        next_cursor: queryCursor.nullable(),
+      }),
+    ]).meta({ type: 'object' });
+    const getOutput = z.strictObject({ notes: z.array(z.strictObject({ ...readFields, text: z.string() })) });
+
     server.registerTool('request_synced_notes', {
       description: 'Request a synced-text query. If the owner has granted access, use execution_id to list results. Otherwise present approval_url so the owner can decide in a browser.',
+      outputSchema: requestOutput,
       inputSchema: z.strictObject({
         from: bound.describe('Inclusive local YYYY-MM-DD or inclusive RFC 3339 timestamp with offset.'),
         to: bound.describe('Inclusive local YYYY-MM-DD or exclusive RFC 3339 timestamp with offset. Use the same format as from.'),
@@ -40,17 +92,18 @@ export function createSyncedQueryServer(
       const scope = normalizeScope(input);
       if (!scope) return error('Use an IANA time zone and two ordered bounds in the same format.');
       const { id: executionId, status } = await makeRequest(journal, owner, connection, scope, credentialExpiresAtMs);
-      return result({
-        status, execution_id: executionId,
-        ...(status === 'pending' ? { approval_url: `${origin}${approvalPath}${executionId}` } : {}),
+      if (status === 'approved') return result(requestOutput, { status, execution_id: executionId });
+      return result(requestOutput, {
+        status, execution_id: executionId, approval_url: `${origin}${approvalPath}${executionId}`,
       });
     });
 
     server.registerTool('list_synced_notes', {
       description: 'Start or retry an approved query, list compact results, or continue with its exact next_cursor. Pending and denied requests return only their status.',
+      outputSchema: listOutput,
       inputSchema: z.strictObject({
         execution_id: id,
-        cursor: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+        cursor: queryCursor.optional(),
         limit: z.int().min(1).max(50).optional().describe('Maximum matches to return. Defaults to 10.'),
         include_metadata: metadataOption,
       }),
@@ -59,7 +112,7 @@ export function createSyncedQueryServer(
       if (!cursor) await startExecution(journal, owner, connection, execution_id, Date.now());
       const { request, items } = await pageExecution(journal, owner, connection, execution_id, Date.now(), cursor, limit);
       if (!request) return error('This query or cursor is unavailable. Start a fresh request to check authorization.');
-      if (request.status !== 'executed') return result({ status: request.status });
+      if (request.status !== 'executed') return result(listOutput, { status: request.status });
       const page = items.slice(0, limit);
       const notes = page.map((item) => ({
         ref: item.ref,
@@ -69,13 +122,14 @@ export function createSyncedQueryServer(
         preview: item.preview,
         ...(include_metadata ? metadata(item) : {}),
       }));
-      return result({
-        status: 'approved', notes, next_cursor: items.length > limit ? page.at(-1)?.cursor : null,
+      return result(listOutput, {
+        status: 'approved', notes, next_cursor: items.length > limit ? page.at(-1)?.cursor ?? null : null,
       });
     });
 
     server.registerTool('get_synced_notes', {
       description: 'Read complete text by reference from this approved query. A batch requires every reference to be available in the query.',
+      outputSchema: getOutput,
       inputSchema: z.strictObject({
         execution_id: id,
         refs: z.array(ref).min(1).max(10).refine((refs) => new Set(refs).size === refs.length),
@@ -95,13 +149,14 @@ export function createSyncedQueryServer(
           ...(include_metadata ? metadata(item) : {}),
         });
       }
-      return result({ notes: orderedNotes });
+      return result(getOutput, { notes: orderedNotes });
     });
   }
 
   if (canWrite) {
     server.registerTool('create_synced_note', {
       description: 'Create a new plain-text note in the active synced journal. Retries with the same operation_id return the same note without creating duplicates.',
+      outputSchema: createOutput,
       inputSchema: z.strictObject({
         text: z.string().min(1).describe('Non-empty plain-text note body (up to 512 KiB UTF-8).'),
         operation_id: id.describe('Client-generated UUID used to deduplicate retries.'),
@@ -133,7 +188,7 @@ export function createSyncedQueryServer(
       if (outcome.status === 'inactive') return error('The synced journal is not active.');
       if (outcome.status === 'conflict') return error('operation_id was already used for a different request.');
       const { note } = outcome;
-      return result({
+      return result(createOutput, {
         note_id: note.note_id,
         revision: note.result_revision,
         cursor: note.cursor,
@@ -151,9 +206,10 @@ export function createSyncedQueryServer(
 
     server.registerTool('edit_synced_note', {
       description: 'Edit an existing plain-text note in the active synced journal using optimistic concurrency (base_revision). Retries with the same operation_id return the same outcome without duplicate revisions.',
+      outputSchema: editOutput,
       inputSchema: z.strictObject({
-        note_id: z.string().regex(migrationNoteId).describe('Identifier of the note to edit.'),
-        base_revision: z.int().positive().describe('Current accepted revision of the note that this edit is based on (integer >= 1).'),
+        note_id: noteId.describe('Identifier of the note to edit.'),
+        base_revision: revision.describe('Current accepted revision of the note that this edit is based on (integer >= 1).'),
         text: z.string().min(1).describe('Updated non-empty plain-text note body (up to 512 KiB UTF-8).'),
         operation_id: id.describe('Client-generated UUID used to deduplicate retries.'),
         edited_at: timestamp.optional().describe('Optional RFC 3339 client source timestamp with offset.'),
@@ -183,21 +239,21 @@ export function createSyncedQueryServer(
       if (outcome.status === 'not_found') return error('Note not found.');
       if (outcome.status === 'operation_conflict') return error('operation_id was already used for a different request.');
       if (outcome.status === 'retired') {
-        return result({
+        return result(editOutput, {
           status: 'retired',
           note_id: outcome.note_id,
           deleted_revision: outcome.deleted_revision,
         });
       }
       if (outcome.status === 'conflict') {
-        return result({
+        return result(editOutput, {
           status: 'conflict',
           note_id: outcome.note_id,
           current_revision: outcome.current_revision,
         });
       }
       const { note } = outcome;
-      return result({
+      return result(editOutput, {
         status: 'edited',
         note_id: note.note_id,
         base_revision: note.base_revision,
@@ -270,8 +326,9 @@ function metadata(note: { created_at_ms: number | null; edited_at_ms: number | n
   };
 }
 
-function result(value: object) {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
+function result<Schema extends z.ZodType<object>>(schema: Schema, value: z.input<Schema>) {
+  const validated = schema.parse(value);
+  return { content: [{ type: 'text' as const, text: JSON.stringify(validated) }], structuredContent: validated };
 }
 
 function error(text: string) {

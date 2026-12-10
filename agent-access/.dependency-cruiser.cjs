@@ -1,5 +1,5 @@
 const fixtureModules = '^src/(?:fixture-[^/]+|query-fixture)\\.ts$';
-const domainModules = '^src/(?:accepted-journal|legacy-copy-cutover|migration-[^/]+|note-id|notes|owner-auth|release-sync-lifecycle|staging-protocol|synced-query-store)\\.ts$';
+const domainModules = '^src/(?:accepted-journal|migration-[^/]+|note-id|owner-auth|release-sync-lifecycle|staging-protocol|synced-query-store)\\.ts$';
 
 module.exports = {
   forbidden: [
