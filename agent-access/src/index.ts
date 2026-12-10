@@ -9,10 +9,29 @@ interface Env extends AccessEnv {
   RELEASE_SYNC?: D1Database;
 }
 
-const requiredTables = [
-  'operations', 'retired_notes', 'synced_fixture_journals', 'synced_fixture_deleted_notes',
-  'synced_query_requests', 'synced_query_items', 'synced_read_grants',
-];
+// Keep this list aligned with synced queries and accepted journal reads and writes.
+const requiredSchema = JSON.stringify({
+  operations: [
+    'sequence', 'journal', 'operation_id', 'client', 'note_id', 'base_revision', 'incoming_text', 'accepted',
+    'result_revision', 'result_text', 'cursor', 'operation_kind', 'deleted_revision', 'request_note_id',
+    'created_at_ms', 'edited_at_ms', 'capture_zone', 'fixture_occurred_at_ms',
+    'migration_first_batch', 'migration_last_batch', 'accepted_at_ms',
+    'created_by_connection', 'created_by_client', 'created_by_label', 'source_created_at_ms',
+  ],
+  fixture_feed: ['journal', 'sequence', 'cursor', 'note_id', 'revision', 'text'],
+  fixture_feed_floor: ['journal', 'sequence', 'cursor'],
+  retired_notes: ['journal', 'note_id', 'revision'],
+  staged_text_batches: ['session_id', 'batch_number', 'request_body'],
+  synced_fixture_journals: ['journal', 'active'],
+  synced_fixture_deleted_notes: ['journal', 'note_id'],
+  synced_query_requests: [
+    'id', 'owner', 'connection', 'connection_label', 'journal', 'dataset', 'time_field', 'from_at_ms', 'to_at_ms',
+    'time_zone', 'from_display', 'to_display', 'whole_days', 'status', 'expires_at_ms', 'materialization_id',
+    'grant_id', 'credential_expires_at_ms',
+  ],
+  synced_query_items: ['request_id', 'position', 'sequence', 'ref', 'cursor', 'date_at_ms'],
+  synced_read_grants: ['id', 'owner', 'connection', 'journal', 'dataset', 'label', 'approved_at_ms', 'expires_at_ms', 'revoked_at_ms'],
+});
 
 const access = createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC_JOURNAL: journal, RELEASE_SYNC: db }) => {
   if (RELEASE_SYNC_READS !== 'true' || !db || !journal || !/^[A-Za-z0-9_-]{1,128}$/.test(journal)) return;
@@ -21,11 +40,13 @@ const access = createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC
     // state is checked again by the approval and read queries.
     const provisioned = await db.prepare(`SELECT 1 AS ready FROM synced_fixture_journals
       WHERE journal = ?1 AND active IN (0, 1)
-        AND (SELECT count(*) FROM sqlite_schema
-          WHERE type = 'table' AND name IN (SELECT value FROM json_each(?2))) = ?3
-        AND (SELECT count(*) FROM pragma_table_info('synced_query_requests')
-          WHERE name IN ('grant_id', 'credential_expires_at_ms')) = 2`)
-      .bind(journal, JSON.stringify(requiredTables), requiredTables.length).first<{ ready: number }>();
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(?2) AS required
+          WHERE NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = required.key)
+            OR (SELECT count(*) FROM pragma_table_info(required.key)
+                WHERE name IN (SELECT value FROM json_each(required.value))) <> json_array_length(required.value)
+        )`)
+      .bind(journal, requiredSchema).first<{ ready: number }>();
     if (provisioned?.ready === 1) return { db, journal, mode: 'release' };
   } catch {
     // Preserve legacy sharing if the journal binding or its schema is unavailable.

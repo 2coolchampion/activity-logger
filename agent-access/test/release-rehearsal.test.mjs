@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { createRehearsal } from './release-rehearsal-worker.mjs';
 import { authorize, onlyText, registerClient, submitApproval } from './query-worker.mjs';
@@ -10,6 +13,7 @@ const bounds = { from: '2026-11-28T00:00:00Z', to: '2026-11-29T00:00:00Z' };
 const query = { ...bounds, time_zone: 'UTC' };
 const exampleApproval = '/owner/synced-query/10000000-0000-4000-8000-000000000022';
 const releaseJournal = 'release-rehearsal-journal';
+const releaseConfig = 'wrangler.release-rehearsal.jsonc';
 
 test('a release flag with no journal binding leaves the selected-copy service available', { timeout: 60000 }, async (t) => {
   const worker = await createRehearsal(t, 'wrangler.jsonc');
@@ -22,19 +26,27 @@ test('a release flag with no journal binding leaves the selected-copy service av
 });
 
 test('local release routing preserves existing copies and authorizes only the configured active journal', { timeout: 120000 }, async (t) => {
-  const worker = await createRehearsal(t, 'wrangler.release-rehearsal.jsonc');
+  const worker = await createRehearsal(t, releaseConfig);
   await worker.start();
   await assertLegacyDiscovery(worker);
   const registration = await registerClient(worker.origin);
   const legacy = await authorize(t, worker, registration, legacyScope);
   await assertLegacyNotes(legacy);
 
-  worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
+  await migrateBeforeProvenance(worker.dir);
   await worker.start();
   await assertLegacyDiscovery(worker);
   await assertLegacyNotes(legacy);
 
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', 'fixtures/release-rehearsal.sql');
+  await t.test('a provisioned pre-0011 journal still serves only selected-copy tools', async () => {
+    await worker.start();
+    await assertLegacyDiscovery(worker);
+    const { tools } = await legacy.client.listTools();
+    assert.deepEqual(tools.map(({ name }) => name).sort(), ['get_shared_note', 'list_shared_notes']);
+    await assertLegacyNotes(legacy);
+  });
+  worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
   for (const vars of [
     { RELEASE_SYNC_READS: 'false' }, { RELEASE_SYNC_JOURNAL: ' ' }, { RELEASE_SYNC_JOURNAL: 'unprovisioned-journal' },
   ]) {
@@ -59,6 +71,14 @@ test('local release routing preserves existing copies and authorizes only the co
   assert.equal((await fetch(worker.origin + '/mcp')).status, 401);
   const agent = await authorize(t, worker, registration, syncedScope);
   await assert.rejects(agent.call('list_shared_notes', bounds), /Tool list_shared_notes not found/);
+
+  await t.test('synced read tools require an explicit read scope', async () => {
+    const writer = await authorize(t, worker, registration, syncedWriteScope);
+    const toolNames = async ({ client }) => (await client.listTools()).tools.map(({ name }) => name).sort();
+    assert.deepEqual(await toolNames(writer), ['create_synced_note', 'edit_synced_note']);
+    await assert.rejects(writer.call('request_synced_notes', query), /Tool request_synced_notes not found/);
+    assert.deepEqual(await toolNames(agent), ['get_synced_notes', 'list_synced_notes', 'request_synced_notes']);
+  });
 
   const request = onlyText(await agent.call('request_synced_notes', query));
   assert.equal(request.status, 'pending');
@@ -118,6 +138,19 @@ test('local release routing preserves existing copies and authorizes only the co
   assert.equal((await fetch(`${sharingUrl}/${selectedCopy.id}`, { method: 'DELETE', headers: ownerHeaders })).status, 204);
   await assertLegacyNotes(legacy);
 });
+
+async function migrateBeforeProvenance(dir) {
+  const migrations = 'fixture-migrations';
+  await mkdir(join(dir, migrations));
+  for (const file of await readdir(migrations)) {
+    if (file.endsWith('.sql') && file < '0011_') await copyFile(join(migrations, file), join(dir, migrations, file));
+  }
+  const config = JSON.parse(await readFile(releaseConfig, 'utf8'));
+  const configPath = join(dir, 'wrangler.pre-0011.json');
+  await writeFile(configPath, JSON.stringify({ ...config, main: resolve(config.main) }));
+  execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', 'd1', 'migrations', 'apply', 'RELEASE_SYNC',
+    '--config', configPath, '--local', '--persist-to', dir], { stdio: 'pipe' });
+}
 
 async function scopes(worker) {
   const response = await fetch(worker.origin + '/.well-known/oauth-authorization-server');

@@ -31,7 +31,7 @@ The suite starts a disposable local Worker and database. It covers OAuth discove
 
 The staging test starts a separate local Worker and D1 binding from `wrangler.staging-fixture.jsonc`. From **Menu → Local migration preview → Open staged upload journal**, Android previews a disposable journal and opens the private staging upload with a fixture-only HTTPS origin and key. Each acknowledged batch belongs to one stage. The Worker recomputes an exact checkpoint from its stored batches, and Android compares it with its own journal and staged deletions.
 
-Run the Android connected tests on a disposable emulator to build the fixture APKs. From `agent-access/`, run `node --test test/android-staging-probe.mjs` with `ANDROID_SERIAL` set to the emulator. The staging test harness applies the fixture migrations and runs `fixtures/synced-query-legacy-setup.sql` on its disposable `NOTES` database before seeding the isolation checks. The probe drops requests before commit and replies after commit using a loopback HTTPS relay. It uses the normal editor and Trash to exercise later saves, restarts Android, verifies the resumed stage, and checks that altered staging data fails verification. The local Worker suite also verifies that ordinary readers cannot see staged text.
+Run the Android connected tests on a disposable emulator to build the fixture APKs. From `agent-access/`, run `node --test test/android-staging-probe.mjs` with `ANDROID_SERIAL` set to the emulator. The staging test harness applies the fixture and `NOTES` migrations before seeding the isolation checks. The probe drops requests before commit and replies after commit using a loopback HTTPS relay. It uses the normal editor and Trash to exercise later saves, restarts Android, verifies the resumed stage, and checks that altered staging data fails verification. The local Worker suite also verifies that ordinary readers cannot see staged text.
 
 ### Verify activation of the staged fixture
 
@@ -49,8 +49,7 @@ until that same intent finishes promotion. Once the owner has confirmed, Android
 checks again after interruption while the journal is open.
 
 The staging fixture uses `wrangler.staging-fixture.jsonc`. Apply fixture migrations
-to `STAGE` and the selected-copy migration plus
-`fixtures/synced-query-legacy-setup.sql` to `NOTES`. Migration 0005 preserves private
+to `STAGE` and the selected-copy migrations to `NOTES`. Migration 0005 preserves private
 batches in `STAGE`, which also holds the accepted journal tables. Fresh activation
 uses an empty accepted journal. The integrated fixture does not load the
 pre-activated query sample into that journal. A second client authenticated with
@@ -65,7 +64,7 @@ disposable data. The fixture batches fragment reads and exercises a 105-note
 snapshot and a 100-revision feed page. Full-journal resource limits remain part
 of the real-journal rollout gate.
 
-For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order. A remote automated run using these fixtures takes `WORKFLOW_ORIGIN` and `WORKFLOW_OWNER_CODE` from the shell. Use a disposable fixture deployment for that run.
+For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order.
 
 ### Verify replacement phone enrollment
 
@@ -229,7 +228,6 @@ fixture_dir="$(mktemp -d)"
 )
 npx wrangler d1 migrations apply SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
 npx wrangler d1 migrations apply NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
-npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy-setup.sql
 npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query.sql
 npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy.sql
 npx wrangler dev --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc \
@@ -310,9 +308,8 @@ Run the cutover simulation on the same disposable fixture after verifying a
 legacy selected-copy read and both one-time and 30-day approval flows. Run the
 legacy suspension first so the fixture closes publication and agent reads before
 activation. The owner can still inspect and remove stored copies with the app’s
-authenticated sharing API. On a previously seeded query fixture, run the
-idempotent `synced-query-legacy-setup.sql` on `NOTES` and apply the new `SYNC`
-migration before starting the updated Worker.
+authenticated sharing API. On a previously seeded query fixture, apply any
+pending `NOTES` and `SYNC` migrations before starting the updated Worker.
 
 ```sh
 npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" \

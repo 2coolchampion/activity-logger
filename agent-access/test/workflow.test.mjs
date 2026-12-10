@@ -27,25 +27,19 @@ test('OAuth sign-in, date-filtered note reads, and revocation', { timeout: 60000
   const issuer = await json(await fetch(`${origin}/.well-known/oauth-authorization-server`));
   assert.equal(issuer.client_id_metadata_document_supported, true);
   const redirectUri = 'http://127.0.0.1:49152/callback';
-  if (!process.env.WORKFLOW_ORIGIN) {
-    assert.ok(issuer.registration_endpoint);
-    assert.deepEqual(issuer.scopes_supported, ['notes:read', 'offline_access']);
-    for (const path of ['/v1/fixture', '/owner/synced-query/10000000-0000-4000-8000-000000000022']) {
-      assert.equal((await fetch(origin + path)).status, 404);
-    }
+  assert.equal(issuer.registration_endpoint, `${origin}/oauth/register`);
+  assert.deepEqual(issuer.scopes_supported, ['notes:read', 'offline_access']);
+  for (const path of ['/v1/fixture', '/owner/synced-query/10000000-0000-4000-8000-000000000022']) {
+    assert.equal((await fetch(origin + path)).status, 404);
   }
-  let clientId = 'https://opencode.ai/oauth/opencode/client.json';
-  if (issuer.registration_endpoint) {
-    const registration = await json(await fetch(issuer.registration_endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        client_name: 'Activity Logger workflow test', redirect_uris: [redirectUri],
-        token_endpoint_auth_method: 'none',
-      }),
-    }));
-    clientId = registration.client_id;
-  }
+  const { client_id: clientId } = await json(await fetch(issuer.registration_endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      client_name: 'Activity Logger workflow test', redirect_uris: [redirectUri],
+      token_endpoint_auth_method: 'none',
+    }),
+  }));
   const verifier = randomBytes(32).toString('base64url');
   const authorize = new URL(issuer.authorization_endpoint);
   authorize.search = new URLSearchParams({
@@ -192,13 +186,6 @@ async function json(response) {
 }
 
 async function startWorker(t) {
-  if (process.env.WORKFLOW_ORIGIN && process.env.WORKFLOW_OWNER_CODE) {
-    return { origin: process.env.WORKFLOW_ORIGIN, ownerCode: process.env.WORKFLOW_OWNER_CODE };
-  }
-  if (process.env.WORKFLOW_ORIGIN || process.env.WORKFLOW_OWNER_CODE) {
-    throw new Error('Set both WORKFLOW_ORIGIN and WORKFLOW_OWNER_CODE for a remote workflow test.');
-  }
-
   const dir = await mkdtemp(join(tmpdir(), 'activity-logger-mcp-'));
   let child;
   t.after(async () => {
@@ -221,6 +208,9 @@ async function startWorker(t) {
   await writeFile(envFile, `OWNER_ACCESS_CODE=${ownerCode}\n`, { mode: 0o600 });
   const run = (...args) => execFileSync(process.execPath, [wrangler, ...args], { encoding: 'utf8' });
   run('d1', 'migrations', 'apply', 'NOTES', '--local', '--persist-to', dir);
+  const [fence] = JSON.parse(run('d1', 'execute', 'NOTES', '--local', '--persist-to', dir, '--json',
+    '--command', 'SELECT id, suspended FROM synced_fixture_legacy_state'));
+  assert.deepEqual(fence.results, [{ id: 1, suspended: 0 }], 'NOTES migrations provision the selected-copy fence');
   run('d1', 'execute', 'NOTES', '--local', '--persist-to', dir, '--file', 'fixtures/sample-notes.sql');
   child = spawn(process.execPath, [wrangler, 'dev', '--local', '--ip', '127.0.0.1', '--port', String(port),
     '--persist-to', dir, '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],

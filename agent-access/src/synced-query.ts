@@ -22,13 +22,12 @@ export function createSyncedQueryServer(
   owner: string,
   connection: Connection,
   credentialExpiresAtMs: number | null,
-  permissions: { canRead?: boolean; canWrite?: boolean } = { canRead: true, canWrite: false },
+  permissions: { canRead: boolean; canWrite: boolean },
 ) {
   const server = new McpServer({ name: 'activity-logger', version: '0.1.0' });
-  const canRead = permissions.canRead ?? true;
-  const canWrite = permissions.canWrite ?? false;
+  const canWrite = permissions.canWrite === true;
 
-  if (canRead) {
+  if (permissions.canRead === true) {
     server.registerTool('request_synced_notes', {
       description: 'Request a synced-text query. If the owner has granted access, use execution_id to list results. Otherwise present approval_url so the owner can decide in a browser.',
       inputSchema: z.strictObject({
