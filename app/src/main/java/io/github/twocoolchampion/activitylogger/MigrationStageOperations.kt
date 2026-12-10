@@ -1,21 +1,5 @@
 package io.github.twocoolchampion.activitylogger
 
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-
-internal suspend fun MigrationStageStore.sendPendingBatches(
-    client: MigrationStageClient,
-    live: Boolean,
-) {
-    while (true) {
-        currentCoroutineContext().ensureActive()
-        val batch = nextBatch() ?: return
-        if (stopRequested()) return
-        val receipt = client.send(batch, live)
-        acknowledge(batch, receipt.deletedRevision, receipt.conflictRevision)
-    }
-}
-
 internal fun MigrationStageStore.sendPendingBatchesBlocking(
     client: MigrationStageClient,
     live: Boolean,
@@ -23,7 +7,7 @@ internal fun MigrationStageStore.sendPendingBatchesBlocking(
 ) {
     while (shouldContinue()) {
         val batch = nextBatch() ?: return
-        if (stopRequested()) return
+        if (!shouldContinue() || stopRequested()) return
         val receipt = client.send(batch, live)
         acknowledge(batch, receipt.deletedRevision, receipt.conflictRevision)
     }
@@ -35,7 +19,8 @@ internal fun MigrationStageStore.recordDeviceRemovalIfRejected(
 
 internal fun VoiceHistory.finishMigration(
     action: MigrationStageStop,
-    client: MigrationStageClient = checkNotNull(migrationStage).client(),
+    client: MigrationStageClient,
+    shouldContinue: () -> Boolean,
 ) {
     val stage = checkNotNull(migrationStage)
     when (action) {
@@ -46,6 +31,7 @@ internal fun VoiceHistory.finishMigration(
         MigrationStageStop.ROLLBACK_PENDING -> {
             val rollback = client.rollback()
             stage.pendingBatch()?.let { batch ->
+                if (!shouldContinue()) return
                 client.reconcile(batch)?.let {
                     stage.acknowledge(batch, it.deletedRevision, it.conflictRevision)
                 }

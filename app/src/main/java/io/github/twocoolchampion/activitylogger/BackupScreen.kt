@@ -1,13 +1,5 @@
 package io.github.twocoolchampion.activitylogger
 
-import android.accounts.AccountManager
-import android.app.Activity
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,146 +23,87 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.google.android.gms.auth.api.identity.AuthorizationResult
-import com.google.android.gms.auth.api.identity.Identity
 import java.text.DateFormat
 import java.util.Date
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+
+internal sealed interface BackupRestoreReview {
+    data class Confirm(val generation: BackupGeneration) : BackupRestoreReview
+
+    data class Blocked(val eligibility: RestoreEligibility) : BackupRestoreReview
+}
+
+internal data class BackupScreenState(
+    val status: DriveBackupStatus,
+    val connection: BackupConnection,
+    val working: Boolean,
+    val workingMessage: String,
+    val message: String?,
+    val error: Boolean,
+    val generations: List<BackupGeneration>?,
+    val restoreReview: BackupRestoreReview?,
+    val failedRemoval: FailedRestoreRecording?,
+    val confirmMetered: Boolean,
+    val switchAccount: Boolean,
+    val folders: List<RemoteBackupFile>?,
+)
+
+internal sealed interface BackupScreenEvent {
+    data object Back : BackupScreenEvent
+
+    data object Authorize : BackupScreenEvent
+
+    data object ListFolders : BackupScreenEvent
+
+    data object DismissFolders : BackupScreenEvent
+
+    data class ChooseFolder(val folderId: String?, val newName: String?) : BackupScreenEvent
+
+    data object BackupNow : BackupScreenEvent
+
+    data object DismissMetered : BackupScreenEvent
+
+    data class ConfirmMetered(val allow: Boolean) : BackupScreenEvent
+
+    data object CopyDiagnostics : BackupScreenEvent
+
+    data object ListGenerations : BackupScreenEvent
+
+    data class ReviewRestore(val generation: BackupGeneration) : BackupScreenEvent
+
+    data object DismissRestoreReview : BackupScreenEvent
+
+    data object ConfirmRestore : BackupScreenEvent
+
+    data object SwitchAccount : BackupScreenEvent
+
+    data object DismissAccountSwitch : BackupScreenEvent
+
+    data object ChooseAccount : BackupScreenEvent
+
+    data object Disconnect : BackupScreenEvent
+
+    data class ReviewFailedRemoval(val recording: FailedRestoreRecording) : BackupScreenEvent
+
+    data object DismissFailedRemoval : BackupScreenEvent
+
+    data object ConfirmFailedRemoval : BackupScreenEvent
+}
 
 @Composable
-internal fun BackupScreen(onBack: () -> Unit) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val state = remember(context) { DriveBackupState(context.applicationContext) }
-    val repository = remember(context) { VoiceHistory.get(context) }
-    var status by remember(context) { mutableStateOf(state.snapshot(null)) }
-    var connection by remember(context) { mutableStateOf(BackupConnection.current(context)) }
-    var confirmMetered by remember { mutableStateOf(false) }
-    var working by remember { mutableStateOf(false) }
-    var workingMessage by remember { mutableStateOf("Working…") }
-    var message by remember { mutableStateOf<String?>(null) }
-    var error by remember { mutableStateOf(false) }
-    var generations by remember { mutableStateOf<List<BackupGeneration>?>(null) }
-    var selection by remember { mutableStateOf<BackupGeneration?>(null) }
-    var restoreBlockers by remember { mutableStateOf<RestoreEligibility?>(null) }
-    var failedRemoval by remember { mutableStateOf<FailedRestoreRecording?>(null) }
-    var switchAccount by remember { mutableStateOf(false) }
-    var folders by remember { mutableStateOf<List<RemoteBackupFile>?>(null) }
+internal fun BackupScreen(state: BackupScreenState, onEvent: (BackupScreenEvent) -> Unit) {
+    val working = state.working
+    val workingMessage = state.workingMessage
+    val status = state.status
     val date = remember { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT) }
     val screenScroll = rememberScrollState()
 
     LaunchedEffect(working, workingMessage) {
         if (working && workingMessage != "Working…") screenScroll.scrollTo(0)
     }
-
-    LaunchedEffect(context) {
-        while (true) {
-            connection = BackupConnection.current(context)
-            status = withContext(Dispatchers.IO) { state.journalStatus(repository) }
-            delay(1_250)
-        }
-    }
-
-    fun runOnIo(progress: String = "Working…", action: suspend () -> Unit) {
-        scope.launch {
-            workingMessage = progress
-            working = true
-            message = null
-            error = false
-            try {
-                withContext(Dispatchers.IO) { action() }
-                status = withContext(Dispatchers.IO) { state.journalStatus(repository) }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (blocked: RestoreBlockedException) {
-                restoreBlockers = blocked.eligibility
-            } catch (failure: Exception) {
-                error = true
-                message = DriveBackup.errorMessage(failure)
-            } finally {
-                working = false
-                workingMessage = "Working…"
-            }
-        }
-    }
-
-    fun startBackup(allowMetered: Boolean) {
-        runOnIo {
-            DriveBackup.requestSoon(context, forceVerify = true, allowMetered = allowMetered)
-        }
-    }
-
-    fun authorizationComplete(result: AuthorizationResult) {
-        generations = null
-        folders = null
-        runOnIo { DriveBackup.connect(context.applicationContext, result) }
-    }
-
-    val authorizationLauncher =
-        rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) {
-            result ->
-            if (result.resultCode != Activity.RESULT_OK || result.data == null) {
-                working = false
-                message = "Google Drive was not connected."
-            } else {
-                val authorization =
-                    runCatching {
-                            Identity.getAuthorizationClient(context)
-                                .getAuthorizationResultFromIntent(result.data!!)
-                        }
-                        .getOrNull()
-                if (authorization == null) {
-                    working = false
-                    error = true
-                    message =
-                        "Google Drive authorization failed. Check your Google account and app setup."
-                } else {
-                    authorizationComplete(authorization)
-                }
-            }
-        }
-
-    fun authorize(email: String? = state.email) {
-        working = true
-        error = false
-        message = null
-        Identity.getAuthorizationClient(context)
-            .authorize(DriveBackup.authorizationRequest(email))
-            .addOnSuccessListener { result ->
-                val resolution = result.pendingIntent
-                if (result.hasResolution() && resolution != null) {
-                    authorizationLauncher.launch(IntentSenderRequest.Builder(resolution).build())
-                } else {
-                    authorizationComplete(result)
-                }
-            }
-            .addOnFailureListener {
-                working = false
-                error = true
-                message =
-                    "Could not connect Google Drive. Check Play Services, your Google account, and this build's Android OAuth registration."
-            }
-    }
-
-    val accountPicker =
-        rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result
-            ->
-            val email = result.data?.getStringExtra(AccountManager.KEY_ACCOUNT_NAME)
-            if (result.resultCode == Activity.RESULT_OK && !email.isNullOrBlank()) authorize(email)
-        }
 
     Scaffold { insets ->
         Column(
@@ -179,7 +112,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                JournalBackButton(enabled = !working, onClick = onBack)
+                JournalBackButton(enabled = !working, onClick = { onEvent(BackupScreenEvent.Back) })
                 Text(
                     "Backup and restore",
                     style = MaterialTheme.typography.headlineSmall,
@@ -197,7 +130,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 Text(
                     "Activity Logger uses a dedicated folder and can access the files it creates there."
                 )
-                Button(onClick = { authorize() }, enabled = !working) {
+                Button(onClick = { onEvent(BackupScreenEvent.Authorize) }, enabled = !working) {
                     Text("Connect Google Drive")
                 }
             } else {
@@ -206,12 +139,7 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 Text("Backup folder · ${status.folderName ?: "Activity Logger Backups"}")
                 OutlinedButton(
                     enabled = !working,
-                    onClick = {
-                        runOnIo {
-                            val choices = DriveBackup.linkedDrive(context, state).writableFolders()
-                            scope.launch { folders = choices }
-                        }
-                    },
+                    onClick = { onEvent(BackupScreenEvent.ListFolders) },
                 ) {
                     Text("Change backup folder")
                 }
@@ -225,92 +153,52 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 }
                 if (status.status.isNotBlank()) Text(status.status)
 
-                Button(
-                    enabled = !working,
-                    onClick = {
-                        connection = BackupConnection.current(context)
-                        if (connection.internet && !connection.unmetered) confirmMetered = true
-                        else startBackup(allowMetered = false)
-                    },
-                ) {
+                Button(enabled = !working, onClick = { onEvent(BackupScreenEvent.BackupNow) }) {
                     Text("Back up now")
                 }
 
-                Text(connection.description)
+                Text(state.connection.description)
                 Text("Automatic backups use an unmetered connection.")
                 TextButton(
                     enabled = !working,
-                    onClick = {
-                        val pending = status.pendingCount
-                        runOnIo {
-                            val report =
-                                BackupDiagnostics(context)
-                                    .report(
-                                        state,
-                                        BackupConnection.current(context),
-                                        DriveBackup.workSummary(context),
-                                        pending,
-                                    )
-                            scope.launch {
-                                context
-                                    .getSystemService(ClipboardManager::class.java)
-                                    .setPrimaryClip(
-                                        ClipData.newPlainText(
-                                            "Activity Logger backup diagnostics",
-                                            report,
-                                        )
-                                    )
-                                message = "Backup diagnostics copied."
-                            }
-                        }
-                    },
+                    onClick = { onEvent(BackupScreenEvent.CopyDiagnostics) },
                 ) {
                     Text("Copy backup diagnostics")
                 }
                 OutlinedButton(
                     enabled = !working,
-                    onClick = {
-                        runOnIo {
-                            val available = DriveBackup.engine(context, state).generations()
-                            scope.launch { generations = available }
-                        }
-                    },
+                    onClick = { onEvent(BackupScreenEvent.ListGenerations) },
                 ) {
                     Text("Restore from Google Drive")
                 }
 
-                generations?.let { available ->
-                    BackupGenerationList(available, working, date) { generation ->
-                        runOnIo {
-                            repository.restoreEligibility().requireEmpty()
-                            scope.launch { selection = generation }
-                        }
+                state.generations?.let { available ->
+                    BackupGenerationList(available, working, date) {
+                        onEvent(BackupScreenEvent.ReviewRestore(it))
                     }
                 }
 
-                TextButton(enabled = !working, onClick = { authorize() }) {
+                TextButton(enabled = !working, onClick = { onEvent(BackupScreenEvent.Authorize) }) {
                     Text("Reconnect Google Drive")
                 }
-                TextButton(enabled = !working, onClick = { switchAccount = true }) {
+                TextButton(
+                    enabled = !working,
+                    onClick = { onEvent(BackupScreenEvent.SwitchAccount) },
+                ) {
                     Text("Switch Google account")
                 }
                 TextButton(
                     enabled = !working,
-                    onClick = {
-                        DriveBackup.disconnect(context)
-                        status = state.snapshot(null)
-                        generations = null
-                        message = null
-                    },
+                    onClick = { onEvent(BackupScreenEvent.Disconnect) },
                 ) {
                     Text("Disconnect")
                 }
             }
-            message?.let {
+            state.message?.let {
                 Text(
                     it,
                     color =
-                        if (error) MaterialTheme.colorScheme.error
+                        if (state.error) MaterialTheme.colorScheme.error
                         else MaterialTheme.colorScheme.onSurface,
                 )
             }
@@ -318,36 +206,26 @@ internal fun BackupScreen(onBack: () -> Unit) {
         }
     }
 
-    if (confirmMetered) {
+    if (state.confirmMetered) {
         AlertDialog(
-            onDismissRequest = { confirmMetered = false },
+            onDismissRequest = { onEvent(BackupScreenEvent.DismissMetered) },
             title = { Text("Back up on a metered connection?") },
             text = { Text("This backup may use mobile data, including for voice recordings.") },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        confirmMetered = false
-                        startBackup(allowMetered = true)
-                    }
-                ) {
+                TextButton(onClick = { onEvent(BackupScreenEvent.ConfirmMetered(true)) }) {
                     Text("Use this connection")
                 }
             },
             dismissButton = {
-                TextButton(
-                    onClick = {
-                        confirmMetered = false
-                        startBackup(allowMetered = false)
-                    }
-                ) {
+                TextButton(onClick = { onEvent(BackupScreenEvent.ConfirmMetered(false)) }) {
                     Text("Wait for Wi-Fi")
                 }
             },
         )
     }
-    if (switchAccount) {
+    if (state.switchAccount) {
         AlertDialog(
-            onDismissRequest = { switchAccount = false },
+            onDismissRequest = { onEvent(BackupScreenEvent.DismissAccountSwitch) },
             title = { Text("Switch Google account?") },
             text = {
                 Text(
@@ -355,82 +233,37 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        switchAccount = false
-                        accountPicker.launch(
-                            AccountManager.newChooseAccountIntent(
-                                null,
-                                null,
-                                arrayOf("com.google"),
-                                null,
-                                null,
-                                null,
-                                null,
-                            )
-                        )
-                    }
-                ) {
+                TextButton(onClick = { onEvent(BackupScreenEvent.ChooseAccount) }) {
                     Text("Continue")
                 }
             },
-            dismissButton = { TextButton(onClick = { switchAccount = false }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(onClick = { onEvent(BackupScreenEvent.DismissAccountSwitch) }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
-    folders?.let { choices ->
-        FolderPicker(choices, onDismiss = { folders = null }) { folderId, newName ->
-            folders = null
-            runOnIo {
-                synchronized(DriveBackup.lock) {
-                    val folder =
-                        if (newName != null || folderId != null) {
-                            val drive = DriveBackup.linkedDrive(context, state)
-                            if (newName != null) drive.createFolder(newName)
-                            else drive.destination(checkNotNull(folderId))
-                        } else null
-                    state.setDestination(folder)
-                }
-                DriveBackup.requestSoon(context, forceVerify = true)
-                scope.launch { generations = null }
-            }
+    state.folders?.let { choices ->
+        FolderPicker(choices, onDismiss = { onEvent(BackupScreenEvent.DismissFolders) }) {
+            folderId,
+            newName ->
+            onEvent(BackupScreenEvent.ChooseFolder(folderId, newName))
         }
     }
 
-    selection?.let { chosen ->
-        ConfirmBackupRestore(chosen, onDismiss = { selection = null }) {
-            selection = null
-            runOnIo("Verifying and restoring backup…") {
-                val operation = currentCoroutineContext()
-                val accountId = state.accountId
-                val destinationRevision = state.destinationRevision
-                repository.restoreGeneration(
-                    chosen,
-                    activateWith = { activate ->
-                        synchronized(DriveBackup.lock) {
-                            operation.ensureActive()
-                            check(
-                                state.accountId == accountId &&
-                                    state.destinationRevision == destinationRevision
-                            ) {
-                                "The linked Google Drive account or backup folder changed."
-                            }
-                            activate()
-                            state.updateStatus("Restore verified. Your local journal is ready.")
-                        }
-                    },
-                ) {
-                    operation.ensureActive()
-                    DriveBackup.engine(context, state) { operation.isActive }
-                }
-                scope.launch { message = "Restored and verified ${chosen.count} logs." }
-            }
-        }
+    (state.restoreReview as? BackupRestoreReview.Confirm)?.let { review ->
+        ConfirmBackupRestore(
+            review.generation,
+            onDismiss = { onEvent(BackupScreenEvent.DismissRestoreReview) },
+            onRestore = { onEvent(BackupScreenEvent.ConfirmRestore) },
+        )
     }
 
-    if (failedRemoval == null)
-        restoreBlockers?.let { blockers ->
+    if (state.failedRemoval == null)
+        (state.restoreReview as? BackupRestoreReview.Blocked)?.eligibility?.let { blockers ->
             AlertDialog(
-                onDismissRequest = { restoreBlockers = null },
+                onDismissRequest = { onEvent(BackupScreenEvent.DismissRestoreReview) },
                 title = { Text("Local journal blocks restore") },
                 text = {
                     Column(
@@ -451,7 +284,11 @@ internal fun BackupScreen(onBack: () -> Unit) {
                             } else {
                                 Text("This failed attempt left an empty entry.")
                             }
-                            TextButton(onClick = { failedRemoval = recording }) {
+                            TextButton(
+                                onClick = {
+                                    onEvent(BackupScreenEvent.ReviewFailedRemoval(recording))
+                                }
+                            ) {
                                 Text(
                                     if (recording.hasRetainedData) "Delete failed recording"
                                     else "Remove empty entry"
@@ -461,14 +298,16 @@ internal fun BackupScreen(onBack: () -> Unit) {
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { restoreBlockers = null }) { Text("Close") }
+                    TextButton(onClick = { onEvent(BackupScreenEvent.DismissRestoreReview) }) {
+                        Text("Close")
+                    }
                 },
             )
         }
 
-    failedRemoval?.let { recording ->
+    state.failedRemoval?.let { recording ->
         AlertDialog(
-            onDismissRequest = { failedRemoval = null },
+            onDismissRequest = { onEvent(BackupScreenEvent.DismissFailedRemoval) },
             title = {
                 Text(
                     if (recording.hasRetainedData) "Delete failed recording?"
@@ -486,24 +325,15 @@ internal fun BackupScreen(onBack: () -> Unit) {
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        failedRemoval = null
-                        restoreBlockers = null
-                        runOnIo {
-                            repository.removeFailedRecording(recording)
-                            val remaining = repository.restoreEligibility()
-                            scope.launch {
-                                restoreBlockers = remaining.takeIf { it.reasons.isNotEmpty() }
-                                message = "Failed recording removed."
-                            }
-                        }
-                    }
-                ) {
+                TextButton(onClick = { onEvent(BackupScreenEvent.ConfirmFailedRemoval) }) {
                     Text(if (recording.hasRetainedData) "Delete recording" else "Remove entry")
                 }
             },
-            dismissButton = { TextButton(onClick = { failedRemoval = null }) { Text("Cancel") } },
+            dismissButton = {
+                TextButton(onClick = { onEvent(BackupScreenEvent.DismissFailedRemoval) }) {
+                    Text("Cancel")
+                }
+            },
         )
     }
 }
@@ -599,17 +429,4 @@ private fun FolderPicker(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
-}
-
-internal fun driveFolderId(input: String): String? {
-    val value = input.trim()
-    if (BackupArchive.remoteId.matches(value)) return value
-    val uri = Uri.parse(value)
-    if (uri.scheme != "https" || uri.host != "drive.google.com" || uri.userInfo != null) return null
-    val segments = uri.pathSegments
-    val folderIndex = segments.indexOf("folders")
-    val folder =
-        if (folderIndex >= 0) segments.getOrNull(folderIndex + 1)
-        else if (uri.path == "/open") uri.getQueryParameter("id") else null
-    return folder?.takeIf(BackupArchive.remoteId::matches)
 }

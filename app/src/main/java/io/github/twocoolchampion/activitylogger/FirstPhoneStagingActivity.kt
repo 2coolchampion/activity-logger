@@ -43,7 +43,6 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -371,8 +370,7 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         }
         run {
             handleOpen(callback)
-            if (stage?.stopping?.awaitsConfirmation == true) reconcileStop()
-            else reconcileActivation()
+            sync(CloudSyncTrigger.SETUP)
         }
     }
 
@@ -457,91 +455,47 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
 
     fun activate(checkpoint: MigrationStageCheckpoint) = run {
         checkNotNull(history.migrationStage).confirmActivation(checkpoint)
-        refreshState()
-        reconcileActivation()
-        CloudSync.enqueueIfNeeded(getApplication(), history)
+        reconcileSetup()
     }
 
-    fun checkActivation() = run {
-        reconcileActivation()
-        CloudSync.enqueueIfNeeded(getApplication(), history)
-    }
+    fun checkActivation() = run { reconcileSetup() }
 
-    fun syncPending() = run {
-        val job = currentCoroutineContext().job
-        synchronized(CloudSync.lock) {
-            val outbox = checkNotNull(history.migrationStage)
-            val current = outbox.status() ?: return@synchronized
-            if (current.activation?.cursor == null || current.stopping != null) return@synchronized
-            try {
-                val client = outbox.client()
-                outbox.sendPendingBatchesBlocking(client, live = true) { job.isActive }
-                while (job.isActive) {
-                    val latest = outbox.status() ?: break
-                    if (latest.stopping != null) break
-                    val cursor = latest.activation?.cursor ?: break
-                    val page = client.changes(cursor)
-                    history.applyPulledChanges(cursor, page)
-                    if (!page.more || page.cursor == null || page.cursor == cursor) break
-                }
-            } catch (failure: MigrationStageRejected) {
-                if (!outbox.recordDeviceRemovalIfRejected(failure)) throw failure
-            } catch (_: IOException) {
-                message = "Sync paused. Saved notes are still on this device."
-            }
-        }
-    }
+    fun syncPending() = run { sync(CloudSyncTrigger.MANUAL) }
 
     fun stop(action: MigrationStageStop) = run {
         checkNotNull(history.migrationStage).requestStop(action)
-        refreshState()
-        reconcileStop()
+        reconcileSetup()
+    }
+
+    fun retryStop() = run { reconcileSetup() }
+
+    private suspend fun reconcileSetup() {
+        sync(CloudSyncTrigger.SETUP)
         CloudSync.enqueueIfNeeded(getApplication(), history)
     }
 
-    fun retryStop() = run {
-        reconcileStop()
-        CloudSync.enqueueIfNeeded(getApplication(), history)
-    }
-
-    private fun reconcileStop() {
-        synchronized(CloudSync.lock) {
-            val outbox = checkNotNull(history.migrationStage)
-            val action = outbox.status()?.stopping?.takeIf { it.awaitsConfirmation } ?: return
-            try {
-                history.finishMigration(action)
-            } catch (failure: MigrationStageRejected) {
-                if (!outbox.recordDeviceRemovalIfRejected(failure)) throw failure
-            } catch (_: IOException) {
-                message = "Cloud reply interrupted. Saved notes are still on this device."
-            }
+    private suspend fun sync(trigger: CloudSyncTrigger) {
+        val job = currentCoroutineContext().job
+        when (
+            val outcome = CloudSync.syncNow(history, trigger, shouldContinue = { job.isActive })
+        ) {
+            is CloudSyncOutcome.Retry ->
+                message =
+                    when (outcome.step) {
+                        CloudSyncStep.FINISH ->
+                            "Cloud reply interrupted. Saved notes are still on this device."
+                        CloudSyncStep.ACTIVATE ->
+                            "Activation response interrupted. Your saves remain on this device."
+                        CloudSyncStep.TRANSFER ->
+                            "Sync paused. Saved notes are still on this device."
+                    }
+            is CloudSyncOutcome.Failed -> throw outcome.cause
+            else -> Unit
         }
     }
 
     suspend fun recoveredEdits(): List<String> =
         withContext(Dispatchers.IO) { checkNotNull(history.migrationStage).recoveredEdits() }
-
-    private fun reconcileActivation() {
-        synchronized(CloudSync.lock) {
-            val outbox = checkNotNull(history.migrationStage)
-            val activation = outbox.status()?.activation ?: return
-            if (activation.cursor != null) return
-            val checkpoint = activation.checkpoint
-            val cursor =
-                try {
-                    outbox.client().reconcileActivation(checkpoint) {
-                        outbox.rejectActivation(checkpoint)
-                    }
-                } catch (failure: MigrationStageRejected) {
-                    if (outbox.recordDeviceRemovalIfRejected(failure)) return
-                    throw failure
-                } catch (_: IOException) {
-                    message = "Activation response interrupted. Your saves remain on this device."
-                    return
-                }
-            outbox.recordActivation(checkpoint, cursor)
-        }
-    }
 
     private suspend fun drain() {
         val outbox = checkNotNull(history.migrationStage)
@@ -550,22 +504,18 @@ internal class FirstPhoneStaging(application: Application) : AndroidViewModel(ap
         }
         val client = outbox.client()
         outbox.clearVerification()
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val batch = outbox.nextBatch()
-            if (batch != null) {
-                try {
-                    client.send(batch)
-                } catch (failure: MigrationStageRejected) {
-                    if (outbox.recordDeviceRemovalIfRejected(failure)) return
-                    throw failure
-                } catch (_: IOException) {
-                    message = "Private upload paused. Saved notes are still on this device."
-                    return
-                }
-                outbox.acknowledge(batch)
-                continue
+        val job = currentCoroutineContext().job
+        while (job.isActive) {
+            try {
+                outbox.sendPendingBatchesBlocking(client, live = false) { job.isActive }
+            } catch (failure: MigrationStageRejected) {
+                if (outbox.recordDeviceRemovalIfRejected(failure)) return
+                throw failure
+            } catch (_: IOException) {
+                message = "Private upload paused. Saved notes are still on this device."
+                return
             }
+            if (!job.isActive || outbox.stopRequested()) return
             val checkpoint = history.stagedMigrationCheckpoint() ?: continue
             client.verify(checkpoint)
             if (outbox.recordVerification(checkpoint)) break

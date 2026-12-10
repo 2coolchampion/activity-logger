@@ -19,6 +19,30 @@ class RestoreEligibilityTest {
     private val history = VoiceHistory.get(context)
 
     @Test
+    fun `backup restore review reflects current local eligibility`() {
+        val generation = BackupGeneration("generation", 1_000L, 1)
+        assertEquals(
+            BackupRestoreReview.Confirm(generation),
+            reviewBackupRestore(generation, history::restoreEligibility),
+        )
+
+        history.begin("failed-before-restore")
+        assertFalse(history.finish("failed-before-restore", interrupted = false))
+        val blocked =
+            reviewBackupRestore(generation, history::restoreEligibility)
+                as BackupRestoreReview.Blocked
+        val recording = blocked.eligibility.failedRecordings.single()
+        assertEquals("failed-before-restore", recording.id)
+        assertFalse(recording.hasRetainedData)
+
+        history.removeFailedRecording(recording)
+        assertEquals(
+            BackupRestoreReview.Confirm(generation),
+            reviewBackupRestore(generation, history::restoreEligibility),
+        )
+    }
+
+    @Test
     fun `a failed empty attempt blocks the download until explicitly removed`() {
         history.begin("empty")
         assertFalse(history.finish("empty", interrupted = false))
