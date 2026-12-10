@@ -2,7 +2,16 @@
 .gradle/
 .kotlin/
 **/build/
+*.apk
+*.aab
 local.properties
+
+# Local Worker files
+/node_modules/
+/.wrangler/
+.dev.vars.local
+/agent-access/wrangler.deploy.jsonc
+npm-debug.log*
 
 # Android Studio
 .idea/
@@ -21,3 +30,6 @@ secrets.properties
 # OS/editor files
 .DS_Store
 Thumbs.db
+Desktop.ini
+*.swp
+*~
