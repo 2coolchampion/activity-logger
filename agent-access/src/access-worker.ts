@@ -1,6 +1,7 @@
 import OAuthProvider, {
   AuthorizationError,
   CimdFetchError,
+  OAuthError,
   authorizationErrorRedirect,
   insufficientScope,
   type ConsentDescription,
@@ -8,9 +9,7 @@ import OAuthProvider, {
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
 import { createMcpHandler } from '@modelcontextprotocol/server';
-import { createNotesServer } from './notes';
 import { escapeHtml, labelHasControlCharacters, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
-import { manageShares } from './sharing';
 import { reviewSyncedQuery } from './synced-approval';
 import { manageSyncedReadGrants } from './synced-grant-management';
 import { createSyncedQueryServer } from './synced-query';
@@ -19,7 +18,7 @@ import {
 } from './synced-query-store';
 
 // Secrets, local overrides, and the helper injected by OAuthProvider are not Wrangler bindings.
-export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'NOTES' | 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
+export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
   OAUTH_PROVIDER: OAuthHelpers;
   OWNER_ACCESS_CODE?: string;
   ENABLE_DCR?: string;
@@ -27,33 +26,18 @@ export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'NOTES' | '
 
 type SyncedAccess = SyncedJournal & { mode: 'release' | 'fixture' };
 
-const readScope = 'notes:read';
+const retiredScope = 'notes:read';
 const offlineScope = 'offline_access';
 const syncedCredentialIdleSeconds = 31 * 24 * 60 * 60;
 
-type RequestedScopes =
-  | { mode: 'legacy'; read: true; write: false }
-  | { mode: 'synced'; read: boolean; write: boolean };
+type RequestedScopes = { read: boolean; write: boolean };
 
-function advertisedReadScope(sync: SyncedAccess | undefined) {
-  return sync ? syncedScope : readScope;
-}
+const syncedScopes = [syncedScope, syncedWriteScope, offlineScope];
 
-function allowedScopes(sync: SyncedAccess | undefined) {
-  return sync ? [readScope, syncedScope, syncedWriteScope, offlineScope] : [readScope, offlineScope];
-}
-
-function requestedScopes(scopes: string[], sync: SyncedAccess | undefined): RequestedScopes | null {
-  const wantsSyncedRead = scopes.includes(syncedScope);
-  const wantsSyncedWrite = scopes.includes(syncedWriteScope);
-  const wantsLegacy = scopes.includes(readScope);
-  if ((wantsLegacy && (wantsSyncedRead || wantsSyncedWrite)) ||
-      scopes.some((scope) => !allowedScopes(sync).includes(scope))) return null;
-  if (wantsSyncedRead || wantsSyncedWrite) {
-    return { mode: 'synced', read: wantsSyncedRead, write: wantsSyncedWrite };
-  }
-  if (wantsLegacy) return { mode: 'legacy', read: true, write: false };
-  return sync ? { mode: 'synced', read: true, write: false } : { mode: 'legacy', read: true, write: false };
+function requestedScopes(scopes: string[]): RequestedScopes | null {
+  if (scopes.some((scope) => !syncedScopes.includes(scope))) return null;
+  const write = scopes.includes(syncedWriteScope);
+  return { read: scopes.includes(syncedScope) || !write, write };
 }
 
 export function createAccessWorker<Env extends AccessEnv>(
@@ -80,13 +64,6 @@ export function createAccessWorker<Env extends AccessEnv>(
           ? manageSyncedReadGrants(request, url, sync, ownerCode)
           : reviewSyncedQuery(request, url, sync, ownerCode);
       }
-      if (url.pathname === '/sharing/notes' || url.pathname.startsWith('/sharing/notes/')) {
-        const code = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
-        if (!code || !matchesOwnerCode(code, env.OWNER_ACCESS_CODE)) {
-          return new Response('Enter the owner access code.', { status: 401, headers: { 'Cache-Control': 'no-store' } });
-        }
-        return manageShares(request, url, env.NOTES);
-      }
       const configuredOwnerCode = ownerCode && ownerCodePattern.test(ownerCode) ? ownerCode : undefined;
       if ((url.pathname === '/mcp' || url.pathname === '/authorize') && !configuredOwnerCode) {
         return new Response('The owner access code has not been configured.', { status: 503 });
@@ -95,7 +72,7 @@ export function createAccessWorker<Env extends AccessEnv>(
       const provider = new OAuthProvider<Env>({
         apiRoute: '/mcp',
         apiHandler: {
-          async fetch(req, bindings, context) {
+          async fetch(req, _bindings, context) {
             if (new URL(req.url).pathname !== '/mcp') return new Response('Not found.', { status: 404 });
             if (!configuredOwnerCode) return new Response('The owner access code has not been configured.', { status: 503 });
             const { auth, props } = context as OAuthResourceContext<{
@@ -112,23 +89,16 @@ export function createAccessWorker<Env extends AccessEnv>(
             }
             const syncedRead = auth.scope.includes(syncedScope);
             const syncedWrite = auth.scope.includes(syncedWriteScope);
-            const synced = syncedRead || syncedWrite;
-            const legacy = auth.scope.includes(readScope);
             const connection = props?.connection;
             const wrongReleaseJournal = sync?.mode === 'release' && props?.syncedJournal !== sync.journal;
-            const syncedServer = synced && !legacy && sync && connection && !wrongReleaseJournal
-              ? () => createSyncedQueryServer(sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null, {
-                canRead: syncedRead,
-                canWrite: syncedWrite,
-              })
-              : undefined;
-            if (synced && !syncedServer) {
+            if (auth.scope.includes(retiredScope) || (!syncedRead && !syncedWrite) ||
+                !sync || !connection || wrongReleaseJournal) {
               return insufficientScope(auth, [syncedWrite && !syncedRead ? syncedWriteScope : syncedScope]);
             }
-            if (!synced && !legacy) return insufficientScope(auth, [readScope]);
-            const handler = createMcpHandler(syncedServer ?? (() => createNotesServer(bindings.NOTES)), {
-              maxRequestBodySize: syncedWrite ? 640 * 1024 : 64 * 1024,
-            });
+            const handler = createMcpHandler(() => createSyncedQueryServer(
+              sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null,
+              { canRead: syncedRead, canWrite: syncedWrite },
+            ), { maxRequestBodySize: syncedWrite ? 640 * 1024 : 64 * 1024 });
             return handler.fetch(req);
           },
         },
@@ -137,11 +107,15 @@ export function createAccessWorker<Env extends AccessEnv>(
         tokenEndpoint: '/oauth/token',
         clientRegistrationEndpoint: env.ENABLE_DCR === 'true' ? '/oauth/register' : undefined,
         clientIdMetadataDocumentEnabled: true,
-        scopesSupported: allowedScopes(sync),
-        requiredScopes: [advertisedReadScope(sync)],
+        scopesSupported: sync ? syncedScopes : [],
+        requiredScopes: sync ? [syncedScope] : [],
         accessTokenTTL: 15 * 60,
         refreshTokenTTL: 7 * 24 * 60 * 60,
-        tokenExchangeCallback: sync ? ({ scope, requestedScope, props }) => {
+        tokenExchangeCallback: ({ scope, requestedScope, props }) => {
+          if (scope.includes(retiredScope)) {
+            throw new OAuthError('invalid_grant', { description: 'Selected-copy access has been retired.' });
+          }
+          if (!sync) return;
           if ((!scope.includes(syncedScope) && !scope.includes(syncedWriteScope)) ||
               !requestedScope.includes(offlineScope) || !props?.connection) return;
           // Renew connection identity independently of read permission. Its idle
@@ -153,7 +127,7 @@ export function createAccessWorker<Env extends AccessEnv>(
             refreshTokenTTL: syncedCredentialIdleSeconds,
             refreshTokenIdleTTL: syncedCredentialIdleSeconds,
           };
-        } : undefined,
+        },
         resourceMetadata: { resource: `${url.origin}/mcp`, authorization_servers: [url.origin] },
       });
       return provider.fetch(request, env, ctx);
@@ -163,12 +137,13 @@ export function createAccessWorker<Env extends AccessEnv>(
 
 async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | undefined) {
   if (new URL(request.url).pathname !== '/authorize') return new Response('Not found.', { status: 404 });
+  if (!sync) return new Response('Synced access is unavailable.', { status: 503 });
   const oauth = env.OAUTH_PROVIDER;
 
   try {
     if (request.method === 'GET') {
       const authorization = await oauth.parseAuthRequest(request);
-      const requested = requestedScopes(authorization.scope, sync);
+      const requested = requestedScopes(authorization.scope);
       if (!requested) {
         return Response.redirect(authorizationErrorRedirect(authorization, 'invalid_scope'), 302);
       }
@@ -218,39 +193,31 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     }
 
     const approved = await oauth.approveConsent(request, handle);
-    const requested = requestedScopes(approved.request.scope, sync);
+    const requested = requestedScopes(approved.request.scope);
     if (!requested) {
       return new Response('This sign-in scope is unavailable.', { status: 400 });
     }
-    const synced = requested.mode === 'synced';
     const scope: string[] = [];
-    if (requested.mode === 'legacy') {
-      scope.push(readScope);
-    } else {
-      if (requested.read) scope.push(syncedScope);
-      if (requested.write || form.get('grant_write') === '1') scope.push(syncedWriteScope);
-    }
+    if (requested.read) scope.push(syncedScope);
+    if (requested.write || form.get('grant_write') === '1') scope.push(syncedWriteScope);
     if (approved.request.scope.includes(offlineScope)) scope.push(offlineScope);
-    let connection: Connection | undefined;
-    if (synced) {
-      const details = await oauth.describeConsent(approved.request);
-      const id = crypto.randomUUID();
-      const clientName = details.clientName.slice(0, 100);
-      connection = {
-        id,
-        clientName,
-        ownerLabel,
-        label: ownerLabel ? `${ownerLabel} (${clientName})` : `${clientName} · ${id.slice(0, 8)}`,
-      };
-    }
+    const details = await oauth.describeConsent(approved.request);
+    const id = crypto.randomUUID();
+    const clientName = details.clientName.slice(0, 100);
+    const connection: Connection = {
+      id,
+      clientName,
+      ownerLabel,
+      label: ownerLabel ? `${ownerLabel} (${clientName})` : `${clientName} · ${id.slice(0, 8)}`,
+    };
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,
       userId: await ownerId(code),
       metadata: {},
       scope,
-      props: synced ? { connection, ...(sync?.mode === 'release' ? { syncedJournal: sync.journal } : {}) } : {},
+      props: { connection, ...(sync.mode === 'release' ? { syncedJournal: sync.journal } : {}) },
       // Two consented grants for the same harness client must have independent connection identities.
-      ...(sync ? { revokeExistingGrants: false } : {}),
+      revokeExistingGrants: false,
     });
     approved.headers.set('Location', redirectTo);
     return new Response(null, { status: 302, headers: approved.headers });
@@ -270,19 +237,12 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   const clientDomain = details.clientDomain
     ? `Client domain <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : 'This client supplied its own name.';
-  const synced = requested.mode === 'synced';
-  const permissionText = requested.mode === 'legacy'
-    ? 'read your shared notes?'
-    : requested.write && requested.read
-      ? 'create and edit text notes in your synced journal and request approval for synced-text queries? You can also give this connection 30 days of read access from a query approval page.'
-      : requested.write
-        ? 'create and edit text notes in your synced journal? This connection will not be able to read existing notes.'
-        : 'request approval for synced-text queries? You can also give this connection 30 days of access from a query approval page.';
-  const approveLabel = requested.mode === 'legacy'
-    ? 'Allow read access'
+  const permissionText = requested.write && requested.read
+    ? 'create and edit text notes in your synced journal and request approval for synced-text queries? You can also give this connection 30 days of read access from a query approval page.'
     : requested.write
-      ? 'Allow write access'
-      : 'Connect';
+      ? 'create and edit text notes in your synced journal? This connection will not be able to read existing notes.'
+      : 'request approval for synced-text queries? You can also give this connection 30 days of access from a query approval page.';
+  const approveLabel = requested.write ? 'Allow write access' : 'Connect';
   return `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -296,8 +256,8 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   ${details.redirectIsLoopback ? '<p>Continue if you just started connecting from an app on your computer.</p>' : ''}
   <form method="post">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
-    ${synced ? '<p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>' : ''}
-    ${synced && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
+    <p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>
+    ${!requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>
     <button name="decision" value="approve">${approveLabel}</button>
     <button name="decision" value="deny">Deny</button>

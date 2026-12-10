@@ -45,11 +45,9 @@ export async function createRehearsal(t, config, entry) {
     const { stdout } = await exec(process.execPath, [wrangler, ...command, ...args], { encoding: 'buffer' });
     return stdout;
   }
-  wrangle('d1', 'migrations', 'apply', 'NOTES');
-  wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/sample-notes.sql');
-  async function start(vars = {}) {
+  async function start(vars = {}, workerEntry = entry) {
     await stop();
-    child = spawn(process.execPath, [wrangler, 'dev', ...(entry ? [entry] : []), ...args, '--ip', '127.0.0.1', '--port', String(port),
+    child = spawn(process.execPath, [wrangler, 'dev', ...(workerEntry ? [workerEntry] : []), ...args, '--ip', '127.0.0.1', '--port', String(port),
       '--env-file', credentials, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true',
       ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]),
     ], { stdio: ['ignore', 'pipe', 'pipe'] });

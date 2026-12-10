@@ -50,9 +50,8 @@ export async function startQueryWorker(t, { previousSeed, clock = false } = {}) 
       stdio: 'pipe',
     });
   }
-  for (const binding of ['SYNC', 'NOTES']) wrangle('d1', 'migrations', 'apply', binding);
+  wrangle('d1', 'migrations', 'apply', 'SYNC');
   wrangle('d1', 'execute', 'SYNC', '--file', 'fixtures/synced-query.sql');
-  wrangle('d1', 'execute', 'NOTES', '--file', 'fixtures/synced-query-legacy.sql');
   const port = await new Promise((resolve, reject) => {
     const server = createServer().once('error', reject).listen(0, '127.0.0.1', () => {
       const { port } = server.address();
@@ -137,15 +136,20 @@ export async function authorizeTools(t, worker, accessToken) {
     requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
   }));
   t.after(() => client.close());
+  // Listing tools primes the SDK's validation of call results against their output schemas.
+  const { tools } = await client.listTools();
+  assert.ok(tools.length > 0);
+  for (const tool of tools) assert.equal(tool.outputSchema?.type, 'object', tool.name);
   return { client, call: (name, args) => client.callTool({ name, arguments: args }) };
 }
 
 export function onlyText(result) {
   assert.notEqual(result.isError, true, result.content[0]?.text);
-  assert.equal(result.structuredContent, undefined);
+  assert.ok(result.structuredContent && typeof result.structuredContent === 'object');
   assert.equal(result.content.length, 1);
   assert.equal(result.content[0].type, 'text');
-  return JSON.parse(result.content[0].text);
+  assert.deepEqual(result.structuredContent, JSON.parse(result.content[0].text));
+  return result.structuredContent;
 }
 
 export async function submitApproval(url, fields) {

@@ -45,7 +45,7 @@ const access = createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC
       .bind(journal, requiredSchema).first<{ ready: number }>();
     if (provisioned?.ready === 1) return { db, journal, mode: 'release' };
   } catch {
-    // Preserve legacy sharing if the journal binding or its schema is unavailable.
+    // Leave synced access unavailable if the journal binding or schema cannot be verified.
     return;
   }
 });
@@ -63,6 +63,6 @@ export default {
     }
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
-    return releaseStage(request, env.RELEASE_SYNC, env.NOTES, journal, code);
+    return releaseStage(request, env.RELEASE_SYNC, journal, code);
   },
 } satisfies ExportedHandler<Env>;

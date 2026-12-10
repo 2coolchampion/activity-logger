@@ -10,7 +10,6 @@
     "SYNCED_QUERY_FIXTURE": "true"
   },
   "d1_databases": [
-    { "binding": "NOTES", "database_name": "activity-logger-query-shared-fixture" },
     { "binding": "SYNC", "database_name": "activity-logger-query-sync-fixture", "migrations_dir": "fixture-migrations" }
   ],
   "kv_namespaces": [

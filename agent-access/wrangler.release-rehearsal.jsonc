@@ -12,7 +12,6 @@
     "RELEASE_SYNC_JOURNAL": "release-rehearsal-journal"
   },
   "d1_databases": [
-    { "binding": "NOTES", "database_name": "activity-logger-release-rehearsal-copies" },
     { "binding": "RELEASE_SYNC", "database_name": "activity-logger-release-rehearsal-journal", "migrations_dir": "fixture-migrations" }
   ],
   "kv_namespaces": [{ "binding": "OAUTH_KV" }]

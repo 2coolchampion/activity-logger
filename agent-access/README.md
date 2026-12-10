@@ -1,19 +1,28 @@
 # Activity Logger agent access
 
-The Android app publishes selected saved text notes as copies. Cloudflare D1 stores the copies and Workers KV stores OAuth grants. The phone owns the original journal and handles Drive backup and restore. See the [app guide](../README.md#share-selected-notes-with-an-agent) for sharing and removal.
+The phone owns the journal and handles Drive backup and restore. When the owner
+activates cloud sync, Cloudflare D1 stores accepted synced text and Workers KV
+stores OAuth grants. Selected-copy sharing and its `notes:read` credentials
+are retired. The Worker returns HTTP 404 on the former sharing routes.
 
 ## Connect an agent
 
-The current endpoint is `https://activity-logger-agent-access.franvidicek.workers.dev/mcp`. Sign in with the owner access code on Activity Logger's browser consent page. Each client receives its own OAuth tokens with `notes:read`. Access tokens last 15 minutes. Refresh grants last up to seven days. Rotating the owner access code invalidates note reads under existing grants. The Android app uses that owner code for its separate HTTPS sharing endpoint, `/sharing/notes`.
+The MCP endpoint is `https://activity-logger-agent-access.franvidicek.workers.dev/mcp`.
+Start a new sign-in with the owner access code in Activity Logger's browser
+consent page. Request `notes:synced-query offline_access` for approved reads.
+Request `notes:synced-write` to grant the agent permission to create and edit
+notes. A connection can receive both scopes. Access tokens last 15 minutes.
+Rotating the owner access code invalidates access under existing grants.
 
 OpenCode V2 has been tested with the live Worker through its web interface. To add the MCP to all projects on your OpenCode server, run `opencode mcp add activity-logger --global --url <MCP URL>` on the host. Use `/mcps` or `opencode mcp auth activity-logger` to sign in. For `opencode serve`, use `--server <OpenCode server URL>` on commands that check or authenticate the running server so they target the instance your browser uses. [OpenCode MCP setup](https://opencode.ai/docs/mcp-servers/)
 
-After **Allow read access**, your browser opens the callback. If it lands on a loopback URL the browser cannot reach, paste the full URL from the address bar into OpenCode's sign-in dialog. If Activity Logger says the request could not be verified, start a fresh sign-in in OpenCode. An approval can be used once. Mobile clients paired to an OpenCode server use that server's MCP connection. [OpenCode remote OAuth flow](https://opencode.ai/docs/mcp-servers/#browser-on-another-machine)
+After consent, your browser opens the callback. If it lands on a loopback URL the browser cannot reach, paste the full URL from the address bar into OpenCode's sign-in dialog. If Activity Logger says the request could not be verified, start a fresh sign-in in OpenCode. An approval can be used once. Mobile clients paired to an OpenCode server use that server's MCP connection. [OpenCode remote OAuth flow](https://opencode.ai/docs/mcp-servers/#browser-on-another-machine)
 
-The MCP exposes two read tools.
+- `request_synced_notes` requests approval for a date range. When authorized, use the execution ID with `list_synced_notes` and `get_synced_notes`. Connections with both scopes receive note IDs and revisions on list and detail responses.
+- `create_synced_note` creates text attributed to the connection. `edit_synced_note` updates an existing note when its accepted revision matches the supplied base revision. Retry either write with the same operation ID.
 
-- `list_shared_notes` lists note IDs, timestamps, capture time zones, and previews for an inclusive `from` and exclusive `to`. Use RFC 3339 timestamps with UTC offsets. `time_field` defaults to `created_at`. Use `edited_at` for recorded content edits. Follow `next_cursor` with the same window and field.
-- `get_shared_note` reads the saved text for one shared note. If it returns `next_offset`, pass that offset to continue. Offsets count Unicode code points. A note with an inherited save time reports `legacy_saved_at` and a null `edited_at`.
+Each tool advertises an output schema and returns successful results as both
+structured content and equivalent JSON text for text-only clients.
 
 ## Test locally
 
@@ -25,46 +34,10 @@ npm run check
 npm test
 ```
 
-The suite starts a disposable local Worker and database. It covers OAuth discovery, PKCE, consent, refresh and revocation. An MCP client reads fixtures on both supported protocol versions and verifies visibility after publishing, replacing and removing synthetic phone notes.
-
-### Verify resumable private text staging
-
-The staging test starts a separate local Worker and D1 binding from `wrangler.staging-fixture.jsonc`. From **Menu → Local migration preview → Open staged upload journal**, Android previews a disposable journal and opens the private staging upload with a fixture-only HTTPS origin and key. Each acknowledged batch belongs to one stage. The Worker recomputes an exact checkpoint from its stored batches, and Android compares it with its own journal and staged deletions.
-
-Run the Android connected tests on a disposable emulator to build the fixture APKs. From `agent-access/`, run `node --test test/android-staging-probe.mjs` with `ANDROID_SERIAL` set to the emulator. The staging test harness applies the fixture and `NOTES` migrations before seeding the isolation checks. The probe drops requests before commit and replies after commit using a loopback HTTPS relay. It uses the normal editor and Trash to exercise later saves, restarts Android, verifies the resumed stage, and checks that altered staging data fails verification. The local Worker suite also verifies that ordinary readers cannot see staged text.
-
-### Verify activation of the staged fixture
-
-Run `node --test test/migration-activation.test.mjs` from `agent-access/` for the
-fresh-D1 activation, legacy cutoff, and authorized read proof. In a separate
-disposable fixture, follow **Menu → Local migration preview → Open staged upload
-journal**, verify the private upload, then confirm **Activate sync**. The emulator
-probe exercises this screen and the ordinary editor, including post-verification
-tampering, a committed activation with a lost reply, and recovery after restarting
-Android. Android checks `GET /v1/staging-fixture/<session>/activation` before
-reporting sync active or sending later saves. This path uses the staging Bearer
-credential. A confirmed sealing request can resume after the separate legacy copy
-database has closed publication and agent reads. The sealed checkpoint stays private
-until that same intent finishes promotion. Once the owner has confirmed, Android
-checks again after interruption while the journal is open.
-
-The staging fixture uses `wrangler.staging-fixture.jsonc`. Apply fixture migrations
-to `STAGE` and the selected-copy migrations to `NOTES`. Migration 0005 preserves private
-batches in `STAGE`, which also holds the accepted journal tables. Fresh activation
-uses an empty accepted journal. The integrated fixture does not load the
-pre-activated query sample into that journal. A second client authenticated with
-`FIXTURE_KEY_B` can read `GET /v1/fixture/snapshot` after activation. It returns
-saved notes, retired IDs, and the matching opaque `cursor`. Each migrated saved
-note also includes its exact `migration` payload, reconstructed from immutable
-fragments so long history does not have to fit in a D1 row. Continue by sending
-that cursor to `GET /v1/fixture/changes?after=<cursor>` for subsequent accepted
-revisions. The staging key writes one ordered Android stream. The ordinary
-fixture keys read that accepted journal. Use the staging fixture only with
-disposable data. The fixture batches fragment reads and exercises a 105-note
-snapshot and a 100-revision feed page. Full-journal resource limits remain part
-of the real-journal rollout gate.
-
-For a manual fixture test, apply the migrations with `npx wrangler d1 migrations apply NOTES --local` and seed with `npx wrangler d1 execute NOTES --local --file fixtures/sample-notes.sql`. Generate a local owner code with `openssl rand -hex 32`, store it in the ignored `.dev.vars` as `OWNER_ACCESS_CODE`, and run `npm run dev`. The endpoint is `http://127.0.0.1:8787/mcp`. Run the list tool for November 28, 2026 UTC. It returns `sample-b`, `sample-a`, and `sample-start` in that order.
+The suite starts disposable local Workers and databases. It covers OAuth
+discovery, PKCE, consent, refresh, revocation, and synced MCP responses on both
+supported protocol versions. See the [first-phone rehearsal](#private-first-phone-staging-rehearsal)
+for private staging and activation checks.
 
 ### Verify replacement phone enrollment
 
@@ -105,12 +78,11 @@ pending renewal, snapshot, and staging cleanup.
 
 ## Maintain the deployed Worker
 
-1. Sign in to the owner's Cloudflare account with `npx wrangler login`. Look up the existing Worker `activity-logger-agent-access`, D1 databases (`activity-logger-shared-notes` for `NOTES` and the dedicated D1 database for `RELEASE_SYNC`), and KV namespace `activity-logger-agent-access-oauth-kv`. Use `npx wrangler d1 list` and `npx wrangler kv namespace list` or the dashboard for the IDs.
-2. Copy `wrangler.deploy.example.jsonc` to the ignored `wrangler.deploy.json` (keeping the default `wrangler.jsonc` untouched for local selected-copy tests). Set the Cloudflare `account_id`, the D1 `database_id` under `NOTES`, the dedicated D1 `database_id` under `RELEASE_SYNC` (with `"migrations_dir": "fixture-migrations"`), and the KV `id` under `OAUTH_KV`. Set `PUBLIC_ORIGIN` to `https://activity-logger-agent-access.franvidicek.workers.dev` without a trailing slash (matching `PRODUCTION_ORIGIN` in [NoteSharing.kt](../app/src/main/java/io/github/twocoolchampion/activitylogger/NoteSharing.kt)), `RELEASE_SYNC_READS` to `"true"`, `RELEASE_SYNC_STAGING` to `"true"`, and `RELEASE_SYNC_JOURNAL` to the production journal identifier (for example `"primary-journal"`).
-3. Apply remote D1 migrations for both `NOTES` and `RELEASE_SYNC`, provision the initial inactive journal manifest row in `RELEASE_SYNC`, and deploy:
+1. Sign in to the owner's Cloudflare account with `npx wrangler login`. Look up the existing Worker `activity-logger-agent-access`, the dedicated D1 database for `RELEASE_SYNC`, and KV namespace `activity-logger-agent-access-oauth-kv`. Use `npx wrangler d1 list` and `npx wrangler kv namespace list` or the dashboard for the IDs.
+2. Copy `wrangler.deploy.example.jsonc` to the ignored `wrangler.deploy.json`. Set the Cloudflare `account_id`, the dedicated D1 `database_id` under `RELEASE_SYNC` (with `"migrations_dir": "fixture-migrations"`), and the KV `id` under `OAUTH_KV`. Set `PUBLIC_ORIGIN` to `https://activity-logger-agent-access.franvidicek.workers.dev` without a trailing slash (matching `PRODUCTION_ORIGIN` in [NoteSharing.kt](../app/src/main/java/io/github/twocoolchampion/activitylogger/NoteSharing.kt)), `RELEASE_SYNC_READS` to `"true"`, `RELEASE_SYNC_STAGING` to `"true"`, and `RELEASE_SYNC_JOURNAL` to the production journal identifier (for example `"primary-journal"`).
+3. Apply remote D1 migrations for `RELEASE_SYNC`, provision the initial inactive journal manifest row in `RELEASE_SYNC`, and deploy:
 
 ```sh
-npx wrangler d1 migrations apply NOTES --remote --config wrangler.deploy.json
 npx wrangler d1 migrations apply RELEASE_SYNC --remote --config wrangler.deploy.json
 npx wrangler d1 execute RELEASE_SYNC --remote --config wrangler.deploy.json \
   --command "INSERT OR IGNORE INTO synced_fixture_journals (journal, active) VALUES ('primary-journal', 0)"
@@ -192,26 +164,21 @@ The fixture's Client B can run `node fixtures/sync-client.mjs compact` to trim i
 ## Rehearse release routing with synthetic notes
 
 From `agent-access/`, run `node --test test/release-rehearsal.test.mjs` after
-installing dependencies. The test starts the release entry point on loopback
-with separate disposable D1 databases for selected copies and synthetic journal
-notes, and disposable OAuth KV. It follows the owner approval forms and checks
-pending results, approval, continuation, note detail, and the journal boundary
-over the MCP protocol. It also checks selected-copy reads and owner cleanup
-through the existing routes.
+installing dependencies. The test runs the release entry point on loopback
+with disposable journal D1 and OAuth KV. It checks approval, pagination, note
+detail, journal isolation, and rejection of historical selected-copy tokens
+and routes.
 
-`wrangler.release-rehearsal.jsonc` explicitly enables synced reads for its
-synthetic journal. The default `wrangler.jsonc` enables the selected-copy service.
-Synced reads require their flag, binding, configured journal manifest and schema.
-The selected-copy fence has its own state in `NOTES`. The release entry point
-keeps the fixture routes closed. The routing test seeds already-accepted
-synthetic revisions. The [first-phone rehearsal](#private-first-phone-staging-rehearsal)
-uses the separate, explicitly enabled loopback staging and activation routes.
+`wrangler.release-rehearsal.jsonc` enables synced access for its synthetic journal.
+Synced access requires its flag, binding, configured journal manifest, and
+schema. The release entry point keeps fixture routes closed. The routing test
+seeds accepted synthetic revisions. The [first-phone rehearsal](#private-first-phone-staging-rehearsal)
+uses explicitly enabled loopback staging and activation routes.
 
 ## Test approved synced-text reads
 
 Use the separate local query fixture and a new persistence directory. The fixture
-combines synthetic accepted revisions with a separately seeded selected-copy
-database. Generate a local owner code and two fixture keys for the environment
+uses synthetic accepted revisions. Generate a local owner code and two fixture keys for the environment
 file. OpenCode v2.4.4 can use local dynamic registration with a loopback redirect.
 
 ```sh
@@ -223,9 +190,7 @@ fixture_dir="$(mktemp -d)"
   done > "$fixture_dir/credentials"
 )
 npx wrangler d1 migrations apply SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
-npx wrangler d1 migrations apply NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc
 npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query.sql
-npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy.sql
 npx wrangler dev --local --persist-to "$fixture_dir" --config wrangler.query-fixture.jsonc \
   --env-file "$fixture_dir/credentials" --port 8787 --var ENABLE_DCR:true
 ```
@@ -270,9 +235,7 @@ confirms the decision. The agent can then call `list_synced_notes` with that
   On list and detail calls, `include_metadata` adds exact timestamps and capture
   zone. An edit leaves the selected revision intact for existing approved runs.
 - The synthetic seed starts with bike and lunch at the same instant, plus
-  UTC and Europe/Zagreb boundary cases, private staged text, and a legacy copy
-  with the bike's ID. Use a separate OpenCode connection with
-  `notes:read offline_access` to verify the legacy tool surface.
+  UTC and Europe/Zagreb boundary cases and private staged text.
 - To sync a third note between pages, send a fixture operation with
   `journalId: "synthetic-walk"`, a fresh operation UUID, note ID
   `10000000-0000-4000-8000-000000000023`, `baseRevision: null`,
@@ -281,7 +244,7 @@ confirms the decision. The agent can then call `list_synced_notes` with that
   `fixtures/synced-query-delete-lunch.sql` simulates withdrawing lunch from
   current visibility while keeping its fixture history for the isolation test.
 
-### Verify the 30-day grant and fixture cutover
+### Verify the 30-day grant
 
 Choose **Grant 30 days** from a pending query. Open **Manage synced-text access**
 and authenticate with the fixture owner code to see the connection name, scope,
@@ -295,35 +258,21 @@ Synced connection credentials can refresh after up to 31 days of inactivity.
 The read grant expires exactly 30 days after owner approval. Credential renewal
 keeps the connection authenticated and does not change the read deadline. The
 Worker suite uses a loopback-only clock entry point to verify idle day 10, near
-day 30, the exact grant deadline, and the legacy seven-day credential lifetime.
-Connections signed in before this change can approve one run. Refresh or reconnect
+day 30, and the exact grant deadline.
+Existing synced connections without offline access can approve one run. Refresh or reconnect
 with `offline_access`, then start a fresh query before granting 30 days. The owner
 page shows the proposed UTC expiry, and confirmation sets the exact deadline.
 
-Run the cutover simulation on the same disposable fixture after verifying a
-legacy selected-copy read and both one-time and 30-day approval flows. Run the
-legacy suspension first so the fixture closes publication and agent reads before
-activation. The owner can still inspect and remove stored copies with the app’s
-authenticated sharing API. On a previously seeded query fixture, apply any
-pending `NOTES` and `SYNC` migrations before starting the updated Worker.
-
-```sh
-npx wrangler d1 execute NOTES --local --persist-to "$fixture_dir" \
-  --config wrangler.query-fixture.jsonc --file fixtures/synced-query-legacy-cutover.sql
-npx wrangler d1 execute SYNC --local --persist-to "$fixture_dir" \
-  --config wrangler.query-fixture.jsonc --file fixtures/synced-query-cutover.sql
-```
-
 ### Private first-phone staging rehearsal
 
-The release Worker exposes `/v1/journal-staging` over HTTPS matching `PUBLIC_ORIGIN` (or loopback `127.0.0.1` for local rehearsal; non-loopback plaintext HTTP is rejected) when `RELEASE_SYNC_STAGING=true`, an authorized `RELEASE_SYNC_JOURNAL`, and the separate `RELEASE_SYNC` binding are configured. A new stage requires an inactive journal. The ordinary default `wrangler.jsonc` Worker keeps this route closed. Browser sign-in produces one short-lived approval bound to the originating installation, request and journal. The Android confirmation redeems it for a private staging credential, and fragment retries and checkpoint verification use that exact session. Staging keeps notes private and selected-copy access open.
+The release Worker exposes `/v1/journal-staging` over HTTPS matching `PUBLIC_ORIGIN` (or loopback `127.0.0.1` for local rehearsal; non-loopback plaintext HTTP is rejected) when `RELEASE_SYNC_STAGING=true`, an authorized `RELEASE_SYNC_JOURNAL`, and the separate `RELEASE_SYNC` binding are configured. A new stage requires an inactive journal. The ordinary default `wrangler.jsonc` Worker keeps this route closed. Browser sign-in produces one short-lived approval bound to the originating installation, request and journal. The Android confirmation redeems it for a private staging credential, and fragment retries and checkpoint verification use that exact session. Staging keeps notes private until promotion.
 
-Verified activation explicitly confirms the exact private checkpoint for that installation and journal. The Worker seals the verified prefix, suspends selected-copy serving and publication in `NOTES`, and publishes the accepted snapshot, retired identities and feed cursor in one journal transaction. The original installation can read the stored activation status after a lost reply. A matching confirmation retry finishes a prepared activation. Promotion opens the installation-authorized snapshot and feed at the recorded cursor.
+Verified activation explicitly confirms the exact private checkpoint for that installation and journal. The Worker seals the verified prefix, then publishes the accepted snapshot, retired identities and feed cursor together in a journal transaction. The original installation can read the stored activation status after a lost reply. A matching confirmation retry finishes a prepared activation. Promotion opens the installation-authorized snapshot and feed at the recorded cursor.
 
-Apply the `NOTES` migrations before running the updated Worker. The selected-copy fence stays effective independently of the sync routes and flags. The owner can still list and remove previously stored copies. `node --test test/release-staging.test.mjs` uses disposable stores to verify the cutover, interrupted promotion, scoped agent access and exact snapshot.
+`node --test test/release-staging.test.mjs` uses disposable stores to verify interrupted promotion, scoped agent access, and the exact snapshot.
 
 After activation, **Sync pending notes** sends later saves from the same SQLite outbox. **Discard private upload** clears an unsealed stage and permits a fresh setup. **Return to local use** closes release reads and writes, reconciles the last pending fragment, and verifies the local journal before showing completion. Returning to local use retains the cloud history for separate owner cleanup.
 
 Run `npm run check` and `node --test test/release-staging.test.mjs test/release-sync-lifecycle.test.mjs` from `agent-access/` for the Worker proofs. For the connected rehearsal, build both debug APKs with `./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -PreleaseStagingRehearsal=true`. From `agent-access/`, run `ANDROID_SERIAL=emulator-5554 node --test test/android-release-staging-probe.mjs` on a disposable emulator. The replay clears that emulator’s app journal, generates local credentials, and runs its own temporary release Worker and HTTPS relay.
 
-Run `node --test test/d1-sql-contract.test.mjs` on Node.js 22.18 or later to replay both D1 migration histories and check journal SQL in memory.
+Run `node --test test/d1-sql-contract.test.mjs` on Node.js 22.18 or later to replay the release journal migration history and check journal SQL in memory.

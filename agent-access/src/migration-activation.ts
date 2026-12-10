@@ -59,7 +59,7 @@ export async function sealActivation(
 
 export async function promoteActivation(db: D1Database, journal: string, session: string) {
   // A second request may have completed promotion, or the owner may have rolled it back,
-  // while this request was waiting for the separate NOTES database.
+  // after this request read the prepared checkpoint.
   const prepared = `a.journal = ?1 AND a.session_id = ?2 AND a.active = 0 AND NOT EXISTS (
     SELECT 1 FROM migration_fixture_finishes WHERE session_id = a.session_id
   )`;

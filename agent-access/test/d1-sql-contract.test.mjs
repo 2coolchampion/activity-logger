@@ -18,7 +18,6 @@ const loader = registerHooks({
 });
 const [
   { readAcceptedChanges, readAcceptedSnapshot },
-  { closeLegacyCopies, legacyState },
   { promoteActivation, sealActivation, selectActivation },
   { releaseStage, releaseStagingPath },
   { releaseSyncLifecycle },
@@ -27,7 +26,6 @@ const [
   queryStore,
 ] = await Promise.all([
   import('../src/accepted-journal.ts'),
-  import('../src/legacy-copy-cutover.ts'),
   import('../src/migration-activation.ts'),
   import('../src/release-staging.ts'),
   import('../src/release-sync-lifecycle.ts'),
@@ -38,7 +36,6 @@ const [
 loader.deregister();
 
 const syncMigrations = new URL('../fixture-migrations/', import.meta.url);
-const notesMigrations = new URL('../migrations/', import.meta.url);
 const journal = 'contract-journal';
 const ownerCode = 'a'.repeat(64);
 const credential = 'b'.repeat(64);
@@ -109,11 +106,13 @@ function callLifecycle(db, auth, action, body) {
   return releaseSyncLifecycle(request, db, auth, action);
 }
 
-function readReleaseJournal(db, notes, auth, action) {
+function callReleaseJournal(db, auth, action, body) {
   const request = new Request(`${origin}${releaseStagingPath}/sessions/${auth.session}/${action}`, {
     headers: { Authorization: `Bearer ${credential}` },
+    method: body === undefined ? 'GET' : 'POST',
+    body: JSON.stringify(body),
   });
-  return releaseStage(request, db, notes, journal, ownerCode);
+  return releaseStage(request, db, journal, ownerCode);
 }
 
 async function assertReply(response, status, body) {
@@ -126,36 +125,23 @@ async function replacementObjects(db) {
   return results;
 }
 
-test('replays every RELEASE_SYNC and NOTES migration and matches the D1 batch contract', async (t) => {
+test('replays every RELEASE_SYNC migration and matches the D1 batch contract', async (t) => {
   const db = openDb(t);
-  const notes = openDb(t);
-  const versions = (files) => files.map((file) => Number(file.slice(0, 4)));
-  assert.deepEqual(versions(db.migrate(syncMigrations)), Array.from({ length: 12 }, (_, index) => index + 1));
-  assert.deepEqual(versions(notes.migrate(notesMigrations)), [1, 2]);
+  const versions = db.migrate(syncMigrations).map((file) => Number(file.slice(0, 4)));
+  assert.deepEqual(versions, Array.from({ length: 12 }, (_, index) => index + 1));
   assert.deepEqual(await replacementObjects(db), []);
   assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
-  assert.deepEqual((await notes.prepare('PRAGMA foreign_key_check').all()).results, []);
 
-  const addNote = notes.prepare(`INSERT INTO shared_notes (id, created_at_ms, capture_zone, body)
-    VALUES (?1, ?2, 'UTC', ?3) RETURNING id, created_at_ms`);
-  await assert.rejects(notes.batch([
-    addNote.bind('selected', 1200, 'Selected text'),
-    addNote.bind('invalid', -1, 'Negative timestamp'),
-  ]), /CHECK constraint failed/);
-  assert.equal(await notes.prepare('SELECT count(*) AS count FROM shared_notes').first('count'), 0);
+  const addJournal = db.prepare('INSERT INTO synced_fixture_journals (journal, active) VALUES (?, ?) RETURNING journal, active');
+  await assert.rejects(db.batch([addJournal.bind(journal, 0), addJournal.bind('invalid', -1)]), /CHECK constraint failed/);
+  const readJournal = db.prepare('SELECT active FROM synced_fixture_journals WHERE journal = ?').bind(journal);
+  assert.equal(await readJournal.first('active'), null);
 
-  const [added, read] = await notes.batch([
-    addNote.bind('selected', 1200, 'Selected text'),
-    notes.prepare('SELECT body FROM shared_notes WHERE id = ?').bind('selected'),
-  ]);
-  assert.deepEqual(added.results, [{ id: 'selected', created_at_ms: 1200 }]);
+  const [added, read] = await db.batch([addJournal.bind(journal, 0), readJournal]);
+  assert.deepEqual(added.results, [{ journal, active: 0 }]);
   assert.equal(added.meta.changes, 1);
-  assert.deepEqual(read.results, [{ body: 'Selected text' }]);
+  assert.deepEqual(read.results, [{ active: 0 }]);
   assert.equal(read.meta.changes, 0);
-  assert.equal(await legacyState(notes).first('suspended'), 0);
-  assert.equal(await closeLegacyCopies(notes), true);
-  assert.equal(await legacyState(notes).first('suspended'), 1);
-  assert.equal(await notes.prepare('SELECT body FROM shared_notes').first('body'), 'Selected text');
 });
 
 test('0012 drops replacement objects and preserves a populated journal and its active triggers', async (t) => {
@@ -408,14 +394,22 @@ test('release lifecycle cancels a private stage atomically and keeps an authenti
 
 test('migration accepted writes preserve old-phone conflicts and receipts across the return-to-local fence', async (t) => {
   const db = syncDb(t);
-  const notes = openDb(t);
-  notes.migrate(notesMigrations);
   const auth = await stageInstallation(db);
   const initial = notePayload('phone-note', 'Original phone text');
   const payload = (text) => JSON.stringify({ ...initial, text });
   await stagedBatch(db, auth.session, 1, batchBody(1, 1, initial.id, JSON.stringify(initial))).run();
-  assert.equal(await closeLegacyCopies(notes), true);
-  const activation = await activate(db, auth, 1);
+  const { checkpoint } = await readStage(db, auth.session, 1, true);
+  await db.prepare(`CREATE TRIGGER interrupt_promotion BEFORE INSERT ON fixture_feed_floor
+    BEGIN SELECT RAISE(ABORT, 'promotion interrupted'); END`).run();
+  await assert.rejects(callReleaseJournal(db, auth, 'activation', checkpoint), /promotion interrupted/);
+  await assertReply(await callReleaseJournal(db, auth, 'activation'), 200, { ...checkpoint, state: 'prepared', cursor: null });
+  await assertReply(await callReleaseJournal(db, auth, 'snapshot'), 404, { error: 'not_found' });
+  await db.prepare('DROP TRIGGER interrupt_promotion').run();
+
+  const promotion = await callReleaseJournal(db, auth, 'activation', checkpoint);
+  assert.equal(promotion.status, 200);
+  const activation = await promotion.json();
+  assert.deepEqual(activation, { ...checkpoint, state: 'active', cursor: activation.cursor });
 
   const send = (body) => callLifecycle(db, auth, 'live-batches', body);
   const oldPhone = batchBody(2, 2, initial.id, payload('Phone edit without a base'));
@@ -446,15 +440,15 @@ test('migration accepted writes preserve old-phone conflicts and receipts across
   ]);
   const saved = await readAcceptedSnapshot(db, journal);
   assert.deepEqual(saved.retired, [{ noteId: initial.id, revision: 4, deleted: true }]);
-  await assertReply(await readReleaseJournal(db, notes, auth, 'snapshot'), 200, saved);
-  assert.equal((await readReleaseJournal(db, notes, auth, `changes?after=${activation.cursor}`)).status, 200);
+  await assertReply(await callReleaseJournal(db, auth, 'snapshot'), 200, saved);
+  assert.equal((await callReleaseJournal(db, auth, `changes?after=${activation.cursor}`)).status, 200);
 
   const rollback = { state: 'rolled_back', through: 5, cursor: saved.cursor };
   await assertReply(await callLifecycle(db, auth, 'rollback', '{}'), 200, rollback);
   await assertReply(await callLifecycle(db, auth, 'rollback', '{}'), 200, rollback);
   await assertReply(await callLifecycle(db, auth, 'finish'), 200, rollback);
-  await assertReply(await readReleaseJournal(db, notes, auth, 'snapshot'), 404, { error: 'not_found' });
-  await assertReply(await readReleaseJournal(db, notes, auth, `changes?after=${activation.cursor}`), 404, { error: 'not_found' });
+  await assertReply(await callReleaseJournal(db, auth, 'snapshot'), 404, { error: 'not_found' });
+  await assertReply(await callReleaseJournal(db, auth, `changes?after=${activation.cursor}`), 404, { error: 'not_found' });
   const tooLate = batchBody(6, 6, initial.id, payload('Sent after rollback'));
   await assertReply(await send(tooLate), 409, { error: 'stage_closed' });
   assert.equal((await queryStore.createSyncedNote(store, connection, {
@@ -467,5 +461,4 @@ test('migration accepted writes preserve old-phone conflicts and receipts across
   await assertReply(await reconcile(5, retired + ' '), 409, { error: 'different_retry' });
   await assertReply(await reconcile(6, tooLate), 200, { committed: false });
   assert.deepEqual(await readAcceptedSnapshot(db, journal), saved);
-  assert.equal(await legacyState(notes).first('suspended'), 1);
 });
