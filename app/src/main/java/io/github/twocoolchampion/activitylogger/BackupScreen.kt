@@ -148,10 +148,18 @@ internal fun BackupScreen(state: BackupScreenState, onEvent: (BackupScreenEvent)
                     if (last > 0) "Last verified backup: ${date.format(Date(last))}"
                     else "No verified backup on this device yet."
                 )
-                status.pendingCount?.let { pending ->
-                    Text("$pending local changes awaiting backup.")
+                val pending = status.pendingCount?.takeIf { it > 0 }
+                if (pending != null) {
+                    Text(
+                        if (pending == 1) "1 local change awaiting backup."
+                        else "$pending local changes awaiting backup."
+                    )
                 }
-                if (status.status.isNotBlank()) Text(status.status)
+                val backupStatus =
+                    status.status.takeUnless {
+                        pending != null && it == "No local changes to back up."
+                    }
+                if (!backupStatus.isNullOrBlank()) Text(backupStatus)
 
                 Button(enabled = !working, onClick = { onEvent(BackupScreenEvent.BackupNow) }) {
                     Text("Back up now")
