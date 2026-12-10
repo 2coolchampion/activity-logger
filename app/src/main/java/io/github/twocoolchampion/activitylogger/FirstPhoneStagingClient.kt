@@ -37,6 +37,8 @@ internal class CloudSyncConnection private constructor(val origin: String, val k
 }
 
 private const val stagingPath = "/v1/journal-staging"
+internal const val PRODUCTION_ORIGIN =
+    "https://activity-logger-agent-access.franvidicek.workers.dev"
 internal const val STAGING_CALLBACK = "io.github.twocoolchampion.activitylogger.staging"
 internal val stagingSecretPattern = Regex("[a-f0-9]{64}")
 private val journalIdPattern = Regex("[A-Za-z0-9_-]{1,128}")

@@ -1,7 +1,6 @@
 ---
 name: grill-with-docs
-description: A relentless interview to sharpen a plan or design, which also creates docs (ADR's and glossary) as we go.
-disable-model-invocation: true
+description: Resolve a product or design decision with the owner when the outcome needs a durable repo record, such as an ADR or glossary entry.
 metadata:
   author: Matt Pocock
   author_url: https://github.com/mattpocock
@@ -10,4 +9,4 @@ metadata:
 ---
 
 
-Call the Skill tool twice, for "grilling" and "domain-modeling".
+Use [grilling](../grilling/SKILL.md) to resolve the decision and [domain-modeling](../domain-modeling/SKILL.md) to record the outcome in the appropriate repo document.

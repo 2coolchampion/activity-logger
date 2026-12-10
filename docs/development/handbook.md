@@ -6,15 +6,15 @@ The working loop uses cloud agents (Antigravity Remote, Codex Cloud, Gemini Web)
 
 - Build one native Android Activity Logger app in Kotlin and Jetpack Compose, with Glance for the home-screen widget. Keep voice and text capture fast and available offline. A successful save means the log is usable on the phone.
 - The phone owns the journal. SQLite stores note text, edit history, and recording metadata. Audio stays in files. Google Drive keeps versioned, verifiable recovery copies. A successful backup means the manifest was published after its files were uploaded and verified.
-- Share with agents only after explicit user selection. Cloudflare D1 holds copies of saved text and timestamps. MCP tools read those copies, and the app owner can publish or stop sharing. Editing or trashing the local note is separate from changing what's shared. [Agent access server](../../agent-access/README.md)
+- Cloud Sync is opt-in. The owner reviews the private upload before activating the text journal in Cloudflare D1. Agents query accepted revisions with owner approval and can create or edit notes with separate write consent. [Agent access server](../../agent-access/README.md)
 - Protect installed journals on upgrade. Preserve the application ID, signing certificate, capture timestamps, and compatibility with earlier backup generations. Test storage changes against synthetic data or copies. Keep the dated [database changelog](../../app/src/main/assets/database-changelog.md) current with **real persisted** schema, field meaning, migration, or backup changes (skip entries for internal test fixtures or rehearsal-only tables). Obtain a verified backup before a destructive migration.
 - Keep the handoff in GitHub. Put decisions and commands that another developer needs in the repository. Record the tested commit, actual test results, and remaining phone checks in the prerelease or pull request. Keep account credentials, journal data, and signing keys in owner-controlled storage.
 
 ## Branches, builds, and review
 
 1. Start from the current `main` on GitHub, create a short-lived `feat/`, `fix/`, or `docs/` branch, and open a PR against `main`. Batch tightly coupled tickets that touch overlapping files into one cohesive PR when practical. Include the issue number in the branch name when it helps discovery, link the issues in the PR, and use `Closes #<number>` for every implementation ticket the PR completes. Push the work so another agent can continue from GitHub.
-2. Follow the [PR handoff](agent-workflow.md#prepare-and-merge-the-pr). Keep PRs in draft while iterating locally, then mark ready once local checks pass so exact-head [PR checks](../../.github/workflows/ci.yml) run cleanly. Publish a signed `phoneTest` prerelease only for user-facing milestone builds (using a higher `versionCode` for each installable revision).
-3. Squash-merge the PR once exact-head CI passes (and any targeted Spec/Risk review for high-risk changes is addressed) unless the issue or PR carries `rollout-gate` or `needs-owner-review`. Delete the task branch after merge. Enable **Automatically delete head branches** under GitHub **Settings → General → Pull Requests** to have GitHub do that after merge. Preserve the prerelease tags and assets so the tested commits and APKs remain reproducible. Archived comparisons and versions are available under the [older test tags](https://github.com/2coolchampion/activity-logger/tags).
+2. Follow the workflow for draft PRs, exact-head CI, and merge gates. Use the phone preview runbook for installable milestones. [Prepare and merge the PR](agent-workflow.md#prepare-and-merge-the-pr) · [PR checks](../../.github/workflows/ci.yml) · [Publish a phone test](#publish-a-phone-test-on-github)
+3. Delete the task branch after merge. Enable **Automatically delete head branches** under GitHub **Settings → General → Pull Requests** to have GitHub do that after merge. Preserve prerelease tags and assets so tested commits and APKs remain reproducible. [Older test tags](https://github.com/2coolchampion/activity-logger/tags)
 
 Treat the release tag as the source for reproducing an installed APK. Treat `main` as the starting point for the next task. A Cloudflare deployment is a separate operation. When a change needs a Worker deploy alongside an Android build, verify the live Worker can serve both the installed client and the new one and record what was deployed.
 
@@ -27,12 +27,12 @@ Use the [scope guide](agent-workflow.md) to choose between a single PR, a batche
 - Run ordinary checks from the repository root. Development builds can use a separate device or emulator and a fresh debug key. Use the established key before building an upgrade for the owner's phone.
 
 ```sh
-ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR=true ./gradlew :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR=true ./gradlew :app:ktfmtCheck :app:detekt :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
 ```
 
 Setting `ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR=true` routes Maven Central and Robolectric downloads through Google's official Maven Central mirror to avoid HTTP 429 rate limits in cloud containers (works across Antigravity Remote, Codex Cloud, and any other harness).
 
-For changes under `agent-access/`, use Node.js 22 or later. Run `npm ci`, `npm run check`, and `npm test` from that directory. The test starts its own local Worker and fixture database. In resource-constrained cloud VMs (e.g., 2 CPUs / 7 GB RAM), run `./gradlew` and `npm test` **sequentially, not in parallel**, so local Wrangler Workers do not hit CPU/RAM contention timeouts. The [agent access guide](../../agent-access/README.md) covers the optional live service.
+For changes under `agent-access/`, use Node.js 22.18 or later. Run `npm ci`, `npm run check`, and `npm test` from that directory. The suite starts its own local Workers and test databases. In resource-constrained cloud VMs (for example, 2 CPUs and 7 GB RAM), run `./gradlew` and `npm test` sequentially to avoid Wrangler timeouts. [Agent access guide](../../agent-access/README.md)
 
 ### Credentials that travel separately
 
@@ -42,8 +42,6 @@ For changes under `agent-access/`, use Node.js 22 or later. Run `npm ci`, `npm r
 | Android signing | The existing keystore from the owner or their secure storage. Provision it as `debug.keystore` under the build's `ANDROID_USER_HOME` before Gradle runs. The existing test app uses the Android debug key convention. Compare fingerprints with the last shipped APK. |
 | Google Drive testing | A user-authorized Google account. For a test or replacement Google Cloud project, enable the Drive API and register the Android OAuth client for the application ID and its signing certificate SHA-1. Use a disposable journal or dedicated test account and folder. |
 | Cloudflare | Owner-approved account access for deploys. Recover the Worker origin and D1 and KV bindings using the agent access guide. The owner access code lives in the Worker secret store and the owner's private records. |
-
-In the original Codex Cloud environment, `/workspace/.activity-logger-toolchain/activate.sh` set the toolchain paths, and an injected `ACTIVITY_LOGGER_RELEASE_TOKEN` could be passed to `gh` as `GH_TOKEN`. In a fresh Cloud environment, confirm the toolchain, GitHub connection, signing, and upload access for the work you need to do.
 
 ## Publish a phone test on GitHub
 
@@ -100,4 +98,4 @@ Use the checks below to choose acceptance scenarios for an emulator or disposabl
 | Recording | Start from the widget, lock the phone or switch apps, use **Stop & Save** from the notification, then play the result. Check offline capture and quick Undo when relevant. |
 | Notes | Open the editor, write or edit text, leave and reopen it, and check the saved text. Check edit replay or formatting when those changed. |
 | Upgrade or backup | Use a journal with disposable voice and text entries. Install over the previous signed build, then verify the journal. For restore, use an empty test install and a known generation. Check recordings, notes, their timestamps, and edit history. |
-| Agent access | Share a disposable saved note. Use the intended agent client to list it by date and read the full text. Update the copy with **Share with agents** and verify the agent sees the updated text. Stop sharing and verify the copy is gone from future MCP reads. |
+| Cloud Sync and agent access | Activate a disposable text journal, save a note offline, and reconnect. Approve an MCP query and verify the agent can list the note and read its text. With write consent, edit it from the agent and verify that the phone pulls the new revision. Revoke a 30-day read grant and verify a fresh query requires approval. |

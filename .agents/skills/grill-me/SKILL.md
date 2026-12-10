@@ -1,6 +1,6 @@
 ---
 name: grill-me
-description: A relentless interview to sharpen a plan or design.
+description: Explicit shortcut for the grilling design interview.
 disable-model-invocation: true
 metadata:
   author: Matt Pocock
@@ -10,4 +10,4 @@ metadata:
 ---
 
 
-Call the Skill tool with "grilling".
+Use [grilling](../grilling/SKILL.md) for the interview.

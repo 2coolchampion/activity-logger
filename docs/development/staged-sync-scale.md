@@ -1,6 +1,8 @@
 # Staged sync scale rehearsal
 
-This rehearsal measures the disposable staging Worker with generated notes. It helps select a capacity budget for the [real-journal rollout gate](https://github.com/2coolchampion/activity-logger/issues/15). It uses fresh local staging and selected-copy D1 databases for each case.
+> **Historical rehearsal.** Milestones 1–3 shipped and Wayfinder #2 is closed. Use the current guides for app behavior, agent access, and deployment. [App guide](../../README.md) · [Agent access guide](../../agent-access/README.md) · [Wayfinder #2](https://github.com/2coolchampion/activity-logger/issues/2)
+
+This rehearsal measured the disposable staging Worker with generated notes for the real-journal rollout gate. The commands below apply to the archived source at `5c64a93`. [Rollout gate](https://github.com/2coolchampion/activity-logger/issues/15) · [Historical scale test](https://github.com/2coolchampion/activity-logger/blob/5c64a9334cf91e566936afc163a3d2a70319498d/agent-access/test/staging-scale.mjs)
 
 ```sh
 cd agent-access
@@ -54,4 +56,4 @@ The rehearsal asserts that both snapshots at these sizes use at most 25 calls. T
 
 Cloudflare documents 50 D1 calls per Worker invocation on Free and 1,000 on Paid. A D1 batch counts as one call for this limit. Other D1 ceilings include 2,000,000 bytes for a single string, blob, or row, 50 MB for a query result, and a 30-second limit on a batch. Workers also have CPU limits and a 128 MB per-isolate memory ceiling. Collect hosted CPU, memory, and response timings separately in a disposable deployment. [D1 limits](https://developers.cloudflare.com/d1/platform/limits/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
 
-Select a release budget using note and retired-identity counts, current text and serialized history sizes, fragment-window counts, and the largest expected snapshot and feed response. Rehearse on the intended Worker plan and a disposable Android install. Measure the device's memory while parsing and applying the snapshot, the time to last byte, and reconnect behavior near its five-second read timeout. A per-note text limit alone leaves the whole-journal snapshot and verification cost unconstrained. [Android fixture sync request](../../app/src/main/java/io/github/twocoolchampion/activitylogger/FixtureSyncClient.kt)
+Select a release budget using note and retired-identity counts, current text and serialized history sizes, fragment-window counts, and the largest expected snapshot and feed response. Rehearse on the intended Worker plan and a disposable Android install. Measure the device's memory while parsing and applying the snapshot, the time to last byte, and reconnect behavior near its five-second read timeout. A per-note text limit alone leaves the whole-journal snapshot and verification cost unconstrained. [Historical Android fixture sync client](https://github.com/2coolchampion/activity-logger/blob/5c64a9334cf91e566936afc163a3d2a70319498d/app/src/main/java/io/github/twocoolchampion/activitylogger/FixtureSyncClient.kt)

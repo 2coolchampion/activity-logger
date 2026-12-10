@@ -1,16 +1,18 @@
 # Live text editing proof
 
+> **Historical experiment.** Activity Logger shipped whole-note revision checks and conflict recovery. The prototype is archived at `archive/live-editing-prototype` (`c46d2ad`). [Current app guide](../../README.md)
+
 [Experiment issue #10](https://github.com/2coolchampion/activity-logger/issues/10) · [Conflict-safe baseline](https://github.com/2coolchampion/activity-logger/issues/7)
 
 Keep conflict-safe text sync for the first release. If faster catch-up becomes useful, try revision notifications as hints to pull the existing ordered feed. Defer shared-note CRDT adoption. In the two-client trial, both CRDT replicas converged when one person changed **10 minutes** to **15 minutes** and the other changed it to **20 minutes**. They converged on **25 minutes**, which neither person entered. The revision variant kept the first accepted version and preserved the other version for recovery.
 
 ## Reproduce the experiment
 
-The throwaway source is on `spike/10-live-editing-prototype` at `c46d2adfb5820e8d1f950bfb03c0ae162f997cc2`. The evidence run used Node.js 24.22.3, Chromium 156.0.8078.79, Wrangler 4.169.1 and Yjs 13.6.33, from the `d44bce01675cb95e601c945f9f7d491d6bd4870e` base. [Pinned source and browser instructions](https://github.com/2coolchampion/activity-logger/tree/c46d2adfb5820e8d1f950bfb03c0ae162f997cc2/agent-access/live-editing-prototype)
+The annotated tag `archive/live-editing-prototype` points to `c46d2adfb5820e8d1f950bfb03c0ae162f997cc2`. The evidence run used Node.js 24.22.3, Chromium 156.0.8078.79, Wrangler 4.169.1 and Yjs 13.6.33, from the `d44bce01675cb95e601c945f9f7d491d6bd4870e` base. [Pinned source and browser instructions](https://github.com/2coolchampion/activity-logger/tree/c46d2adfb5820e8d1f950bfb03c0ae162f997cc2/agent-access/live-editing-prototype)
 
 ```sh
-git fetch origin spike/10-live-editing-prototype
-git worktree add --detach /tmp/activity-logger-live-proof c46d2adfb5820e8d1f950bfb03c0ae162f997cc2
+git fetch origin tag archive/live-editing-prototype
+git worktree add --detach /tmp/activity-logger-live-proof refs/tags/archive/live-editing-prototype
 cd /tmp/activity-logger-live-proof/agent-access/live-editing-prototype
 npm ci
 npm run exercise

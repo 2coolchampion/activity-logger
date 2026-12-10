@@ -37,13 +37,9 @@ internal data class JournalPageKey(
     val version: Long,
 )
 
-internal data class JournalSelection(
-    val ids: Set<String> = emptySet(),
-    val noteIds: Set<String> = emptySet(),
-) {
+internal data class JournalSelection(val ids: Set<String> = emptySet()) {
     fun toggle(row: FeedRow): JournalSelection =
-        if (row.id in ids) JournalSelection(ids - row.id, noteIds - row.id)
-        else JournalSelection(ids + row.id, if (row.voice == null) noteIds + row.id else noteIds)
+        if (row.id in ids) JournalSelection(ids - row.id) else JournalSelection(ids + row.id)
 }
 
 internal data class JournalPageState(

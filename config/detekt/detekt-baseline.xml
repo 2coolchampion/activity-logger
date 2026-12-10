@@ -19,7 +19,6 @@
     <ID>MultipleEmitters:BackupScreen.kt$BackupGenerationList</ID>
     <ID>MultipleEmitters:CaptureTools.kt$StarterFields</ID>
     <ID>MultipleEmitters:VoiceScreen.kt$PagedJournal</ID>
-    <ID>ParameterNaming:NoteSharingDialogs.kt$onShared</ID>
     <ID>SpreadOperator:VoiceHistory.kt$VoiceHistory$(id, *args)</ID>
     <ID>SwallowedException:DriveBackup.kt$DriveBackup$error: ExecutionException</ID>
     <ID>SwallowedException:NoteEditorPanel.kt$error: Exception</ID>

@@ -44,13 +44,13 @@ Match model cost and reasoning effort to task difficulty so frontier quotas are 
 | **High-reasoning / Frontier** | `Gemini 4 Neon High / xHigh`, `Claude Opus 5.5`, `GPT-6.2-SOL High` | Product grilling, architecture, tricky sync/state invariants, root-cause debugging, high-risk Spec/Risk review | `wayfinder`/`grilling`, offline conflict & deletion invariants, D1/SQLite scale cliffs, reviewing risky sync/auth/storage diffs |
 | **Medium / Standard** | `Gemini 4 Neon Medium`, `Claude Sonnet 5.5`, `GPT-6.2-SOL Medium` | Well-specified feature/milestone implementation | Implementing a batched 2–4 ticket feature branch from a clear spec, writing unit/Worker tests |
 | **Fast / Low-effort** | `Gemini 4 Neon Low`, `Codex Low/Mini` | Mechanical coordination, ops, and formatting | Orchestrator wake-up checks, merge-conflict resolution, CI log triage & `gh run rerun`, GitHub status/label updates, PR descriptions, changelog entries |
-| **Deterministic tools (zero tokens)** | CI & local tooling | Style, formatting, typechecks, and lint | `ktlint`, `lintDebug`, `tsc --noEmit`, unit/Worker tests — never spend LLM review subagents checking what tooling can enforce |
+| **Deterministic tools** | CI and local tooling | Formatting, lint, type checks, dependency boundaries, and tests | Android uses ktfmt, detekt, Konsist, `lintDebug`, and unit tests. The Worker uses Biome v2, Knip, dependency-cruiser, `wrangler types --check`, `tsc --noEmit`, and local Worker tests. |
 
 ## Prepare and merge the PR
 
 <a id="prepare-the-pr-for-owner-review"></a>
 
-1. **Draft while iterating, ready when clean:** Keep the PR in draft while running local tests and iterating so heavy emulator CI does not churn on intermediate pushes. Mark the PR ready once local checks pass to trigger full exact-head CI.
+1. **Draft while iterating, ready when clean.** Keep the PR in draft while running local checks and iterating. Mark it ready once local checks pass so CI verifies the exact PR head.
 2. **Targeted review only:** Skip independent LLM code review for docs, CI fixes, and small isolated patches. For high-risk milestone PRs (sync protocol, persisted storage/migrations, OAuth/permissions), run **one focused fresh-context Spec/Risk review** (skip the Standards-axis LLM smell subagent unless a repo `CODING_STANDARDS.md` exists). Verify findings before fixing them and recheck affected paths.
 3. **Autonomous squash-merge:** Once exact-head CI passes (and any targeted Spec/Risk review findings are resolved), squash-merge the PR directly unless the issue or PR carries `rollout-gate` or `needs-owner-review`.
 4. **Milestone phone builds only:** Publish and verify a signed `phoneTest` APK using the [handbook](handbook.md#publish-a-phone-test-on-github) **only when a complete user-facing milestone is ready for the owner to install**—not on intermediate implementation slices. Give the owner a concise summary of what changed, what passed, and how to try it on their phone.
@@ -59,4 +59,4 @@ Keep the [issue status](../agents/issue-tracker.md#issue-statuses) current. End 
 
 For a visual explanation or a decision that is hard to picture, use the [visual-explanation skill](../../.agents/skills/visual-explanation/SKILL.md).
 
-For the current design effort, see [cloud sync and agent access planning](cloud-sync-planning.md).
+For the shipped Cloud Sync behavior and current runbook, see the [app guide](../../README.md#turn-on-cloud-sync-and-agent-access) and [agent access guide](../../agent-access/README.md).

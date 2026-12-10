@@ -182,7 +182,6 @@ private fun JournalContent(
     val context = LocalContext.current
     val history = app.voiceHistory
     val waveforms = app.waveforms
-    val noteSharing = app.noteSharing
     val noteSession = app.noteEditorSession
     val editor =
         noteSession.editor.collectAsStateWithLifecycle().value.takeUnless { preferRecording }
@@ -196,8 +195,6 @@ private fun JournalContent(
     var query by rememberSaveable { mutableStateOf("") }
     var range by rememberSaveable { mutableStateOf(FeedRange.TODAY) }
     var selection by remember(feedVersion) { mutableStateOf(JournalSelection()) }
-    var shareIds by remember { mutableStateOf<Set<String>?>(null) }
-    var showSharedNotes by remember { mutableStateOf(false) }
     var discardId by rememberSaveable { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -287,22 +284,6 @@ private fun JournalContent(
     BackHandler(enabled = editor == null && recordingId != null) { discardId = recordingId }
     BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
 
-    shareIds?.let { ids ->
-        ShareNotesDialog(
-            ids,
-            history,
-            noteSharing,
-            onDismiss = { shareIds = null },
-            onShared = { count ->
-                shareIds = null
-                selection = JournalSelection()
-                scope.launch {
-                    snackbar.showSnackbar(if (count == 1) "Note shared" else "$count notes shared")
-                }
-            },
-        )
-    }
-    if (showSharedNotes) SharedNotesDialog(noteSharing, onDismiss = { showSharedNotes = false })
     ModalNavigationDrawer(
         drawerState = drawer,
         gesturesEnabled = journalVisible && !selecting,
@@ -320,9 +301,6 @@ private fun JournalContent(
                     }
                 }
                 TextButton(onClick = { navigate(onBackup) }) { Text("Backup and restore") }
-                TextButton(onClick = { navigate { showSharedNotes = true } }) {
-                    Text("Shared notes")
-                }
                 TextButton(onClick = { navigate(onAppearance) }) { Text("Appearance and previews") }
                 TextButton(onClick = { navigate { showTrash = true } }) { Text("Trash") }
                 TextButton(onClick = { navigate(onHistorySettings) }) { Text("Note history") }
@@ -458,16 +436,6 @@ private fun JournalContent(
                                         history.deletePermanently(targets)
                                     }
                                 } else onMoveToTrash(targets)
-                            }
-                            VoiceScreenEvent.ShareSelection -> {
-                                if (selection.noteIds.size <= MAX_SHARED_NOTES_PER_BATCH)
-                                    shareIds = selection.noteIds
-                                else
-                                    scope.launch {
-                                        snackbar.showSnackbar(
-                                            "Select up to $MAX_SHARED_NOTES_PER_BATCH notes to share."
-                                        )
-                                    }
                             }
                             is VoiceScreenEvent.OpenRow ->
                                 if (event.row.voice == null) onEditNote(event.row.id)
