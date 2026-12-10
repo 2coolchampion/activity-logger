@@ -109,7 +109,7 @@ class JournalPagesTest {
     }
 
     @Test
-    fun `empty search or Trash never offers restore and voice selection stays out of sharing`() =
+    fun `empty search or Trash never offers restore and selection includes voice and text`() =
         runBlocking {
             val scenarios =
                 listOf(
@@ -133,7 +133,6 @@ class JournalPagesTest {
             val voice = row("voice").copy(voice = VoiceLog("voice", 100L, 10L, "UTC", false, null))
             val selected = JournalSelection().toggle(note).toggle(voice)
             assertEquals(setOf("note", "voice"), selected.ids)
-            assertEquals(setOf("note"), selected.noteIds)
             assertEquals(JournalSelection(setOf("voice")), selected.toggle(note))
         }
 

@@ -83,8 +83,6 @@ internal sealed interface VoiceScreenEvent {
 
     data object DeleteSelection : VoiceScreenEvent
 
-    data object ShareSelection : VoiceScreenEvent
-
     data class ToggleSelection(val row: FeedRow) : VoiceScreenEvent
 
     data class OpenRow(val row: FeedRow) : VoiceScreenEvent
@@ -205,15 +203,8 @@ private fun JournalHeader(state: VoiceScreenState, onEvent: (VoiceScreenEvent) -
                         }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Button(onClick = { onEvent(VoiceScreenEvent.DeleteSelection) }) {
-                        Text(if (filters.trash) "Delete permanently" else "Move to Trash")
-                    }
-                    if (!filters.trash && selection.noteIds.isNotEmpty()) {
-                        TextButton(onClick = { onEvent(VoiceScreenEvent.ShareSelection) }) {
-                            Text("Share with agents")
-                        }
-                    }
+                Button(onClick = { onEvent(VoiceScreenEvent.DeleteSelection) }) {
+                    Text(if (filters.trash) "Delete permanently" else "Move to Trash")
                 }
             }
             filters.trash -> {

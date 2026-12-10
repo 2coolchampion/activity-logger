@@ -1,6 +1,6 @@
 ---
 name: grilling
-description: Grill the user relentlessly about a plan, decision, or idea. Use when the user wants to stress-test their thinking, or uses any 'grill' trigger phrases.
+description: Work through an unresolved product or design decision with the owner. Use for ordinary design discussions, stress-testing a plan, or an explicit request to grill. Use grill-with-docs when the decision needs a durable repo record.
 metadata:
   author: Matt Pocock
   author_url: https://github.com/mattpocock

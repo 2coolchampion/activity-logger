@@ -1,6 +1,6 @@
 # Cloud sync and agent access planning
 
-Planning snapshot, December 1, 2026. Start from GitHub `main` and use the [scope guide](agent-workflow.md) for the next design session. These are proposed boundaries and tests for a multi-release effort. The published 0.6.0 prerelease still uses the phone's journal and deliberate sharing of selected copies. [0.6.0 prerelease](https://github.com/2coolchampion/activity-logger/releases/tag/v0.6.0-test.1)
+> **Historical planning snapshot (December 1, 2026).** Milestones 1–3 shipped and Wayfinder #2 is closed. Use the current guides for app behavior, agent access, and deployment. [App guide](../../README.md) · [Agent access guide](../../agent-access/README.md) · [Wayfinder #2](https://github.com/2coolchampion/activity-logger/issues/2)
 
 ## What the owner wants
 

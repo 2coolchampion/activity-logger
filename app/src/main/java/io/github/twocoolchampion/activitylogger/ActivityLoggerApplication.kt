@@ -16,5 +16,4 @@ class ActivityLoggerApplication : Application() {
     internal val noteEditorSession by lazy {
         NoteEditorSession(voiceHistory, NoteAutosave(voiceHistory))
     }
-    internal val noteSharing = NoteSharing()
 }
