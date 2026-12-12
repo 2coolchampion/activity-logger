@@ -3,6 +3,7 @@ import { z } from 'zod';
 import {
   actionRegistry,
   ActionError,
+  ActionConflictError,
   ActionNotFoundError,
   ActionValidationError,
   type RegisteredAction,
@@ -33,6 +34,10 @@ export function createUiActionClient(options: ClientOptions) {
       redirect: 'error',
     } as const;
     const response = await options.fetch(url + path, init);
+    if (response.status === 409) {
+      const conflict = (await response.json()) as { details?: ActionConflictError['details'] };
+      throw new ActionConflictError('Action conflict.', conflict.details);
+    }
     if (!response.ok) throw new ActionError(response.status, 'request_failed', 'Action request failed.');
     return response.json();
   }

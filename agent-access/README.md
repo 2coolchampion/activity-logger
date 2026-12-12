@@ -54,6 +54,18 @@ Bind `GRAPH_DB` to Hyperdrive for that database and set the flag to `"true"`. Th
 
 OAuth clients request the existing `/mcp` resource for both MCP and HTTP actions. Discover permitted actions with `GET /v2/actions`. Send JSON to `POST /v2/actions/:name` and reuse the same operation ID and payload when retrying a write. Reading secrets requires explicit consent for both `graph:read` and `graph:read-secret`. Owner web sessions use a same-origin login and a 12-hour secure cookie.
 
+### Graph sync preview
+
+Run the core migrations before enabling graph actions. Bind `TENANT_SYNC` and apply its Durable Object migration from the deployment example. The runtime role needs read access to `graph_sync_records`, select/insert/update access to the new sync tables, and delete access to `traits` and `edges`. Reserve log pruning for the maintenance role. Call `compactSyncLog(tenantId, seq)` on a dedicated Postgres client to prune through a committed sequence.
+
+Serve the built web workspace and Worker routes on one origin. Open `/?sync=1` and sign in with the owner code. The preview uses the owner's default scope without secret access. The first online visit installs the static shell for offline reloads. IndexedDB stores the replica, pending edits and unresolved conflicts. Changing the read policy invalidates that tenant's previous partition, including pending edits.
+
+Discover the extended HTTP actions with `GET /v2/actions?sync=1`. For `trait_put`, omit `base_revision` or use zero for creation. Supply the observed revision for edits. Retry transport failures with the identical operation ID and body. A successful write includes `X-Sync-Seq`. On HTTP 409, compare `details.serverSnapshot` with the local draft before retrying with a fresh operation ID and the current revision. Default discovery and MCP keep their existing tool set and conflict receipts.
+
+Pull `GET /v2/sync?after=0` for bootstrap. Persist each page with its cursor, using `snapshotSeq` or `nextSeq` until caught up to `latestSeq`. Restart from zero on a policy change or `refreshSnapshot`. Use a separate cursor per entity filter. Fetch lazy traits with `GET /v2/sync/lazy?entity_id=<uuid>`. A tick on `/v2/sync/ws` only prompts a pull. Always pull on reconnect.
+
+Run `npm run build:web` at the repository root, then `npm run test:e2e -- t4-graph-sync.spec.ts` in `web/` with the disposable Postgres service described below and Chrome installed.
+
 ## Run local checks and tests
 
 Use Node.js 22.18 or later. On a clean checkout, run `npm ci` at the repository root for the linked core and text-stream workspaces, then run these commands from `agent-access/`.

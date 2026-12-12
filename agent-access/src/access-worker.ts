@@ -1,3 +1,4 @@
+import {handleSync} from './v2-sync-http';
 import OAuthProvider, {
   AuthorizationError,
   CimdFetchError,
@@ -27,6 +28,7 @@ export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' 
   OAUTH_PROVIDER: OAuthHelpers;
   GRAPH_ACTIONS_ENABLED?: string;
   GRAPH_DB?: Hyperdrive;
+  TENANT_SYNC?: DeployEnv['TENANT_SYNC'];
   OWNER_ACCESS_CODE?: string;
   ENABLE_DCR?: string;
 };
@@ -74,7 +76,8 @@ export function createAccessWorker<Env extends AccessEnv>(
       const origin = request.headers.get('Origin');
       if (origin !== null && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
       const db = graphDatabase(env);
-      const actions = url.pathname === '/v2/actions' || url.pathname.startsWith('/v2/actions/');
+      const graphSync = url.pathname === '/v2/sync' || url.pathname.startsWith('/v2/sync/');
+      const actions = graphSync || url.pathname === '/v2/actions' || url.pathname.startsWith('/v2/actions/');
       const session = url.pathname === '/v2/session' || url.pathname.startsWith('/v2/session/');
       const identityHeaders = ['X-Tenant-Id', 'X-Actor-Id', 'X-Connection-Id', 'X-Scopes'];
       if (db && (actions || session || url.pathname === '/mcp') && identityHeaders.some(h => request.headers.has(h))) {
@@ -87,7 +90,7 @@ export function createAccessWorker<Env extends AccessEnv>(
         if (!request.headers.has('Authorization') && request.headers.has('Cookie')) {
           const auth = await authenticateOwnerSession(request, env);
           if (!auth) throw new ActionAuthError();
-          return handleActions(request, db, auth);
+          return graphSync ? handleSync(request, db, auth, env) : handleActions(request, db, auth, env, ctx);
         }
       }
       const sync = await resolveSync(env);
@@ -144,7 +147,7 @@ export function createAccessWorker<Env extends AccessEnv>(
             }
             if (actions) {
               if (!graph || !db) throw new ActionForbiddenError();
-              return handleActions(request, db, graph);
+              return graphSync ? handleSync(request, db, graph, env) : handleActions(request, db, graph, env, ctx);
             }
             if (!hasSynced && !graph) {
               return insufficientScope(auth, [syncedWrite && !syncedRead ? syncedWriteScope : syncedScope]);
@@ -155,7 +158,7 @@ export function createAccessWorker<Env extends AccessEnv>(
                 sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null,
                 { canRead: syncedRead, canWrite: syncedWrite },
               ) : new McpServer({ name: 'activity-logger', version: '0.1.0' });
-              if (db && graph) registerGraphTools(server, db, graph);
+              if (db && graph) registerGraphTools(server, db, graph, env, ctx);
               return server;
             }, { maxRequestBodySize });
             // The SDK parses tool arguments before invoking the registered callback.

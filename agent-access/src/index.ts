@@ -71,3 +71,4 @@ export default {
     return releaseStage(request, env.RELEASE_SYNC, journal, code);
   },
 } satisfies ExportedHandler<Env>;
+export { TenantSyncDurableObject } from './tenant-sync-do';

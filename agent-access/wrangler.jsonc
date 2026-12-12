@@ -5,6 +5,10 @@
   "compatibility_date": "2026-11-30",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "vars": { "PUBLIC_ORIGIN": "http://127.0.0.1:8787" },
+  "durable_objects": {
+    "bindings": [{ "name": "TENANT_SYNC", "class_name": "TenantSyncDurableObject" }]
+  },
+  "migrations": [{ "tag": "t4-v1", "new_sqlite_classes": ["TenantSyncDurableObject"] }],
   "kv_namespaces": [
     { "binding": "OAUTH_KV" }
   ]

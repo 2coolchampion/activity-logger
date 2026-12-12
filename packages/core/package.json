@@ -8,6 +8,7 @@
     "./actions": "./src/actions/index.ts",
     "./actions/entities": "./src/actions/entities.ts",
     "./scopes": "./src/scopes.ts",
+    "./sync": "./src/sync-protocol.ts",
     "./postgres": "./src/postgres/index.ts",
     "./migrations": "./src/migrations/index.ts",
     "./cli": "./src/cli/index.ts",
@@ -29,6 +30,7 @@
   "devDependencies": {
     "@types/node": "^22.15.0",
     "@types/pg": "8.23.1",
+    "fast-check": "4.11.0",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
   }

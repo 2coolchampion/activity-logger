@@ -33,7 +33,7 @@ export function createActionRegistry(modules: readonly ActionModule[]): ActionRe
 
 export function listAuthorizedActions(registry: ActionRegistry, scopes: readonly string[]) {
   return [...registry.values()]
-    .filter((a) => satisfiesScopes(scopes, a.requiredScopes))
+    .filter((a) => !a.syncOnly && satisfiesScopes(scopes, a.requiredScopes))
     .sort((a, b) => (a.name < b.name ? -1 : a.name === b.name ? 0 : 1));
 }
 
@@ -88,6 +88,8 @@ export async function executeAction(
       }
       return receipt;
     }
+    if (action.strictRevision && !tx.prepareMutation) throw new ActionForbiddenError();
+    await tx.prepareMutation?.(verified, input, action.strictRevision === true);
     const response = await run();
     await tx.recordOperation(verified, id, {
       actionName: name,

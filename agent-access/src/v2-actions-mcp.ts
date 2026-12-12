@@ -1,3 +1,4 @@
+import { notifyTenantSync } from './v2-sync-http';
 import {
   ActionError,
   actionRegistry,
@@ -10,12 +11,20 @@ import {
 import type { McpServer } from '@modelcontextprotocol/server';
 import { withStore } from './owner-session';
 
-export function registerGraphTools(server: McpServer, db: Hyperdrive, auth: ActionAuthContext) {
+export function registerGraphTools(
+  server: McpServer,
+  db: Hyperdrive,
+  auth: ActionAuthContext,
+  env: Partial<Pick<DeployEnv, 'TENANT_SYNC'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
+  ctx: ExecutionContext,
+) {
   if (satisfiesScopes(auth.scopes, ['graph:read'])) {
     const uri = 'activity://schemas';
     const mimeType = 'application/json';
     server.registerResource('Trait schemas', uri, { mimeType }, async () => {
-      const result = await withStore(db, (store) => executeAction(actionRegistry, 'schema_list', {}, auth, store));
+      const result = await withStore(db, (store) =>
+        executeAction(actionRegistry, 'schema_list', {}, auth, store),
+      );
       return { contents: [{ uri, mimeType, text: JSON.stringify(result) }] };
     });
   }
@@ -31,10 +40,15 @@ export function registerGraphTools(server: McpServer, db: Hyperdrive, auth: Acti
       async (input) => {
         try {
           assertSafeJsonInput(input);
-          const validated = await withStore(db, (store) =>
-            executeAction(actionRegistry, action.name, input, auth, store),
-          );
-          return { content: [{ type: 'text', text: JSON.stringify(validated) }], structuredContent: validated };
+          const validated = await withStore(db, async (store) => {
+            const result = await executeAction(actionRegistry, action.name, input, auth, store);
+            await notifyTenantSync(env, auth.tenantId, store.syncSeq, ctx);
+            return result;
+          });
+          return {
+            content: [{ type: 'text', text: JSON.stringify(validated) }],
+            structuredContent: validated,
+          };
         } catch (error) {
           return {
             isError: true,

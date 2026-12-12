@@ -23,3 +23,7 @@ footer { margin-top: 12px; font-size: .8rem; color: #506761; font-variant-numeri
 .peek { position: fixed; z-index: 1; right: 18px; bottom: 18px; width: min(490px, 92vw); max-height: 80vh; overflow: auto; box-shadow: 0 14px 55px #16312d38; border-color: #298473; }
 .peek .surface, .peek .ProseMirror { min-height: 116px; }
 pre { margin: 0; padding: 18px; background: #102f2a; color: #e2fff8; border-radius: 9px; overflow: auto; max-height: 42vh; white-space: pre-wrap; overflow-wrap: anywhere; }
+.trait { margin-top: 18px; font-weight: 600; }
+.trait textarea { display: block; width: 100%; min-height: 5rem; resize: vertical; margin-top: 6px; padding: 12px; font: 1rem/1.5 system-ui; color: inherit; border: 1px solid #cad9d2; border-radius: 8px; }
+.trait small { font-weight: 400; color: #506761; }
+.conflict { background: #fff6df; border-color: #e4c583; margin-bottom: 14px; }
