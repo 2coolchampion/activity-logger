@@ -169,7 +169,11 @@ export function createAccessWorker<Env extends AccessEnv>(
         requiredScopes: sync ? [syncedScope] : [],
         accessTokenTTL: 15 * 60,
         refreshTokenTTL: 7 * 24 * 60 * 60,
-        tokenExchangeCallback: ({ scope, requestedScope, props }) => {
+        tokenExchangeCallback: async ({ userId, scope, requestedScope, props }) => {
+          const currentOwner = configuredOwnerCode ? await ownerId(configuredOwnerCode) : null;
+          if (!currentOwner || userId !== currentOwner) {
+            throw new OAuthError('invalid_grant', { description: 'This connection has expired. Sign in again.' });
+          }
           if (scope.includes(retiredScope)) {
             throw new OAuthError('invalid_grant', { description: 'Selected-copy access has been retired.' });
           }

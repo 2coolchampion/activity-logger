@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { satisfiesScopes } from '../scopes.ts';
-import { ActionNotFoundError, defineAction, type ActionAuthContext } from './contract.ts';
+import { ActionForbiddenError, defineAction, type ActionAuthContext } from './contract.ts';
 import type { ActionModule } from './registry.ts';
 
 const timestamp = z.iso.datetime({ offset: true });
@@ -40,11 +40,15 @@ export interface EntityActionStore {
   updateEntity(tenant: string, id: string, revision: number, values: EntityChanges): Promise<Entity>;
 }
 
+function canReadSecrets(scopes: readonly string[]) {
+  return satisfiesScopes(scopes, ['graph:read', 'graph:read-secret']);
+}
+
 function visible(auth: ActionAuthContext, record: Entity | undefined): record is Entity {
   return (
     !!record &&
     !auth.excludedEntityIds.some((id) => id.toLowerCase() === record.entity_id.toLowerCase()) &&
-    (!record.is_secret || satisfiesScopes(auth.scopes, ['graph:read', 'graph:read-secret']))
+    (!record.is_secret || canReadSecrets(auth.scopes))
   );
 }
 
@@ -71,16 +75,11 @@ const create = defineAction({
   description: 'Create an Entity with optional metadata.',
   inputSchema: changes.extend({ operation_id }),
   outputSchema: entity.extend({ status: z.literal('created'), provenance }),
-  async replay(receipt, { auth, store }) {
-    if (
-      !visible(auth, receipt) ||
-      !visible(auth, await store.findEntity(auth.tenantId, receipt.entity_id, true))
-    ) {
-      throw new ActionNotFoundError();
-    }
-    return receipt;
+  async canReplay(receipt, { auth, store }) {
+    return visible(auth, receipt) && visible(auth, await store.findEntity(auth.tenantId, receipt.entity_id, true));
   },
   async handler(input, { auth, store }) {
+    if (input.is_secret && !canReadSecrets(auth.scopes)) throw new ActionForbiddenError();
     const record = await store.insertEntity(auth.tenantId, input);
     return { ...record, status: 'created' as const, provenance: attribution(auth) };
   },
@@ -123,12 +122,12 @@ const update = defineAction({
       z.strictObject({ status: z.literal('conflict'), entity_id: z.uuid(), current_revision: z.int().positive() }),
     ])
     .meta({ type: 'object' }),
-  async replay(receipt, { auth, store }) {
-    if (receipt.status === 'not_found') return receipt;
+  async canReplay(receipt, { auth, store }) {
     const current = await store.findEntity(auth.tenantId, receipt.entity_id, true);
-    return visible(auth, current) ? receipt : { status: 'not_found' as const, entity_id: receipt.entity_id };
+    return current ? visible(auth, current) : receipt.status === 'not_found';
   },
   async handler(input, { auth, store }) {
+    if (input.is_secret && !canReadSecrets(auth.scopes)) throw new ActionForbiddenError();
     const { entity_id, base_revision } = input;
     const current = await store.findEntity(auth.tenantId, entity_id, true);
     if (!visible(auth, current)) return { status: 'not_found' as const, entity_id };

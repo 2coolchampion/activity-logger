@@ -58,11 +58,11 @@ test('one authorized operation across the UI, HTTP, CLI and MCP', { timeout: 120
   const registration = await registerClient(origin);
   const agent = await authorize(t, worker, registration, 'graph:write graph:read');
   const authorization = 'Bearer ' + agent.tokens.access_token;
-  const login = async (code) => {
+  const login = async (code, allow_secret) => {
     const response = await fetch(origin + '/v2/session/login', {
       method: 'POST',
       headers: { Origin: origin, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code, allow_secret }),
     });
     assert.equal(response.status, 200);
     const cookie = response.headers.get('set-cookie');
@@ -72,7 +72,7 @@ test('one authorized operation across the UI, HTTP, CLI and MCP', { timeout: 120
     return { cookie: cookie.split(';')[0], ...(await response.json()) };
   };
   const session = await login(worker.ownerCode);
-  const ui = createUiActionClient({
+  const uiFor = (session) => createUiActionClient({
     baseUrl: origin,
     fetch: (url, init) => {
       assert.equal(init.credentials, 'include');
@@ -82,6 +82,7 @@ test('one authorized operation across the UI, HTTP, CLI and MCP', { timeout: 120
       });
     },
   });
+  const ui = uiFor(session);
   const input = { operation_id: crypto.randomUUID() };
   const created = await ui.invoke('entity_create', input);
   const post = (payload, headers = {}) =>
@@ -164,9 +165,12 @@ test('one authorized operation across the UI, HTTP, CLI and MCP', { timeout: 120
     await mixed.call('request_synced_notes', { from: '2026-11-28', to: '2026-11-29', time_zone: 'UTC' }),
   );
   assert.equal(pending.status, 'pending');
-  const secret = await ui.invoke('entity_create', { operation_id: crypto.randomUUID(), is_secret: true });
+  const optedIn = uiFor(await login(worker.ownerCode, true));
+  const secret = await optedIn.invoke('entity_create', { operation_id: crypto.randomUUID(), is_secret: true });
   const target = { entity_id: secret.entity_id };
   const missing = { status: 'not_found', ...target };
+  assert.deepEqual(await ui.invoke('entity_get', target), missing);
+  assert.equal((await optedIn.invoke('entity_get', target)).is_secret, true);
   assert.deepEqual(onlyText(await agent.call('entity_get', target)), missing);
   assert.deepEqual(
     onlyText(
@@ -224,6 +228,17 @@ test('one authorized operation across the UI, HTTP, CLI and MCP', { timeout: 120
   assert.equal((await getSession(session.cookie)).status, 401);
   assert.equal((await post(input)).status, 401);
   assert.equal((await fetch(origin + '/mcp', { headers: { authorization } })).status, 401);
+  const refresh = await fetch(origin + '/oauth/token', {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: registration.clientId,
+      refresh_token: agent.tokens.refresh_token,
+      resource: origin + '/mcp',
+    }),
+  });
+  assert.equal(refresh.status, 400);
+  assert.equal((await refresh.json()).error, 'invalid_grant');
   const fresh = await login(rotated);
   assert.equal(fresh.tenant_id, session.tenant_id);
   const next = await authorize(t, { ...worker, ownerCode: rotated }, registration, 'graph:read');

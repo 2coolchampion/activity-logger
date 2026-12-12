@@ -74,11 +74,15 @@ export async function executeAction(
     const payloadSha256 = await sha256Hex(canonicalJson(input));
     const prior = await tx.lockOperation(verified.tenantId, id);
     if (prior) {
+      const original = registry.get(prior.actionName);
+      if (!original) throw new ActionForbiddenError();
+      authorize(verified, original);
+      const receipt = original.outputSchema.parse(prior.response);
+      if (original.canReplay && !(await original.canReplay(receipt, ctx))) throw new ActionForbiddenError();
       if (prior.actionName !== name || prior.payloadSha256 !== payloadSha256) {
         throw new ActionConflictError('operation_id was already used for a different request.');
       }
-      const receipt = action.outputSchema.parse(prior.response);
-      return action.replay ? action.outputSchema.parse(await action.replay(receipt, ctx)) : receipt;
+      return receipt;
     }
     const response = await run();
     await tx.recordOperation(verified, id, { actionName: name, payloadSha256, response });

@@ -83,7 +83,7 @@ interface Definition<
   idempotency: 'none' | 'operation_id';
   annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: false };
   // Recheck resource visibility on a replay, even if the caller still has write access.
-  replay?(receipt: z.output<Output>, ctx: ActionContext): Promise<z.output<Output>>;
+  canReplay?(receipt: z.output<Output>, ctx: ActionContext): Promise<boolean>;
   handler(input: z.output<Input>, ctx: ActionContext): Promise<z.input<Output>>;
 }
 

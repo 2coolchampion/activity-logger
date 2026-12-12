@@ -36,3 +36,14 @@ test('only login receives the owner code, and action requests and responses are 
     vi.unstubAllGlobals();
   }
 });
+
+test('owner login requests secret access only with explicit consent', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => Response.json({}));
+  const web = createWebActions({ baseUrl: 'https://example.test', fetch });
+  await web.login('code');
+  await web.login('code', { allowSecret: true });
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { code: 'code', allow_secret: false },
+    { code: 'code', allow_secret: true },
+  ]);
+});

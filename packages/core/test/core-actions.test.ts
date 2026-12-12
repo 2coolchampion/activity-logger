@@ -12,7 +12,7 @@ import {
   type ActionAuthContext,
 } from '../src/index.ts';
 import { runCoreMigrations } from '../src/migrations/index.ts';
-import { PostgresActionStore } from '../src/postgres/index.ts';
+import { PostgresActionStore, withPgClient } from '../src/postgres/index.ts';
 
 test('discovery is deterministic and legacy permissions never grant graph access', () => {
   const names = (...scopes: string[]) => listAuthorizedActions(actionRegistry, scopes).map((a) => a.name);
@@ -21,6 +21,28 @@ test('discovery is deterministic and legacy permissions never grant graph access
   expect(names('graph:read', 'notes:read')).toEqual([]);
   expect(names('graph:read')).toEqual(['entity_get']);
   expect(names('graph:write', 'graph:read')).toEqual(['entity_create', 'entity_get', 'entity_update']);
+});
+
+const connectionString = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres';
+
+test('concurrent first Worker sign-ins bind the same tenant', async () => {
+  const schema = 'test_' + crypto.randomUUID().replaceAll('-', '');
+  await withPgClient(connectionString, async (first) => {
+    try {
+      await runCoreMigrations(first, { schema });
+      await withPgClient(connectionString, async (second) => {
+        const clients = [first, second] as const;
+        await Promise.all(clients.map((client) => client.query('SET search_path TO ' + schema)));
+        const bind = (client: Client) =>
+          new PostgresActionStore(client).transaction((tx) => tx.bindWorkerOwner('owner'));
+        const [a, b] = await Promise.all([bind(first), bind(second)]);
+        expect(a.tenantId).toBeTruthy();
+        expect(b.tenantId).toBe(a.tenantId);
+      });
+    } finally {
+      await first.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
+    }
+  });
 });
 
 describe('Postgres Entity actions', () => {
@@ -46,9 +68,7 @@ describe('Postgres Entity actions', () => {
   }
   beforeEach(async (context) => {
     const schema = 'test_' + crypto.randomUUID().replaceAll('-', '');
-    db = new Client({
-      connectionString: process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres',
-    });
+    db = new Client({ connectionString });
     await db.connect();
     context.onTestFinished(async () => {
       try {
@@ -95,6 +115,32 @@ describe('Postgres Entity actions', () => {
     expect((await db.query('SELECT 1 FROM entities')).rowCount).toBe(0);
   });
 
+  test('marking an Entity secret requires secret access and authorized creates replay unchanged', async () => {
+    const writer = await grant('first', ['graph:write']);
+    const input = { operation_id: 'secret', is_secret: true };
+    await expect(call('entity_create', input, writer)).rejects.toThrow(ActionForbiddenError);
+    const { entity_id } = await call('entity_create', { operation_id: 'public' }, writer);
+    const update = { operation_id: 'hide', entity_id, base_revision: 1, is_secret: true };
+    await expect(call('entity_update', update, writer)).rejects.toThrow(ActionForbiddenError);
+    expect(await call('entity_update', update)).toMatchObject({ status: 'updated' });
+    const created = await call('entity_create', input);
+    expect(created).toMatchObject({ status: 'created', is_secret: true });
+    expect(await call('entity_create', input)).toEqual(created);
+  });
+
+  test('losing secret access hides payload equality on both create and update retries', async () => {
+    const create = { operation_id: 'create', is_secret: true };
+    const { entity_id } = await call('entity_create', create);
+    const update = { operation_id: 'update', entity_id, base_revision: 1, sync_policy: 'lazy' };
+    await call('entity_update', update);
+    await store.upsertConnectionPolicy({ ...owner, scopes: ['graph:read', 'graph:write'] });
+    for (const [name, input] of [['entity_create', create], ['entity_update', update]] as const) {
+      for (const retry of [input, { ...input, sync_policy: 'eager' }]) {
+        await expect(call(name, retry)).rejects.toEqual(new ActionForbiddenError());
+      }
+    }
+  });
+
   test('hidden Entities stay missing before revision checks and during receipt replay', async () => {
     const { entity_id } = await call('entity_create', { operation_id: 'create', is_secret: true });
     const update = { entity_id, operation_id: 'update', base_revision: 1, sync_policy: 'lazy' };
@@ -114,7 +160,9 @@ describe('Postgres Entity actions', () => {
       is_secret: true,
     });
     expect(await call('entity_update', update)).toMatchObject({ status: 'updated', revision: 2 });
-    expect(await call('entity_update', update, limited)).toEqual(missing);
+    for (const auth of [limited, excluded]) {
+      await expect(call('entity_update', update, auth)).rejects.toThrow(ActionForbiddenError);
+    }
     expect(await call('entity_update', { ...update, operation_id: 'again' }, limited)).toEqual(missing);
     expect(await call('entity_update', { ...update, operation_id: 'stale' })).toEqual({
       status: 'conflict',

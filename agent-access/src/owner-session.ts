@@ -104,13 +104,13 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
     return Response.json({ authenticated: false }, { headers: { 'Set-Cookie': cookie('', 0) } });
   }
   if (pathname !== '/v2/session/login') return new Response(null, { status: 404 });
-  const body = z.strictObject({ code: z.string() }).safeParse(await request.json().catch(() => null));
+  const body = z.strictObject({ code: z.string(), allow_secret: z.boolean().optional() }).safeParse(await request.json().catch(() => null));
   if (!body.success) throw new ActionValidationError();
   if (!matchesOwnerCode(body.data.code, env.OWNER_ACCESS_CODE)) throw new ActionAuthError();
   const auth = await grantConnection(
     db,
     await ownerId(body.data.code),
-    graphScopes,
+    body.data.allow_secret === true ? graphScopes : graphScopes.filter((scope) => scope !== 'graph:read-secret'),
     {
       id: crypto.randomUUID(),
       clientName: 'Activity Logger',

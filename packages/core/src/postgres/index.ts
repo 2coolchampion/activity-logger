@@ -87,6 +87,7 @@ export class PostgresActionStore implements ActionStore {
 
   // Only call after successful owner authentication. This deployment has one configured owner.
   async bindWorkerOwner(hash: string): Promise<Tenant> {
+    await this.db.query("SELECT pg_advisory_xact_lock(hashtext('activity_logger_worker_owner'))");
     const result = await this.db.query<Tenant>(
       `INSERT INTO tenants(owner_hash,worker_owner) VALUES ($1,true)
       ON CONFLICT (worker_owner) DO UPDATE SET owner_hash=excluded.owner_hash, updated_at=now(),
