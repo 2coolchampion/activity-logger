@@ -203,7 +203,7 @@ test('one-scalar spans, concurrent boundary edits, SQL rebuild and scoped JSON',
     span(0, 1, 2), span(1, 3, 4, true), span(2, 5, 7),
   ] });
   const restricted = { revision: 7, redacted: true, plainText: 'e\u0301L[REDACTED]R🚀!z', spans: [
-    span(0, 1, 2), span(1, 3, 13, true), span(2, 14, 16),
+    span(0, 1, 2), { ...span(1, 3, 13, true), label: '' }, span(2, 14, 16),
   ] };
   await page.getByRole('button', { name: /Restricted Projection/ }).click();
   await expect(output).toContainText('[REDACTED]');

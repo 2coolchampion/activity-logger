@@ -1,6 +1,7 @@
+import { EditorState } from 'prosemirror-state';
 import { describe, expect, it } from 'vitest';
-import { loroEngine } from '@activity-logger/text-stream';
-import { fromText, mapSelection, pmPosToUtf16, textDiff, toText, utf16ToPmPos } from '../src/prosemirror-text-stream';
+import { loroEngine, redactProjection } from '@activity-logger/text-stream';
+import { applyStreamTransactions, fromText, mapSelection, pmPosToUtf16, textDiff, toText, utf16ToPmPos } from '../src/prosemirror-text-stream';
 
 describe('paragraph positions', () => {
   it.each(['', '\n', '\na\n\nb\n', 'čćžšđ\nČĆŽŠĐ', 'e\u0301🚀\n🚀'])('round trips %j', text => {
@@ -46,4 +47,38 @@ it('maps repeated text and disjoint remote edits by actual CRDT position', () =>
     expect(selection).toEqual({ anchor: 4, head: 6 });
     expect(b.text).toBe('🚀aaaaaa');
   } finally { a.dispose(); b.dispose(); }
+});
+
+it('moves a across a secret in one undo step without replacing X', () => {
+  const stream = loroEngine.create();
+  stream.replace(0, 0, 'aXb');
+  stream.promote({ spanId: 'x', startUtf16: 1, endUtf16: 2, isSecret: true });
+  const anchor = stream.anchor('x');
+  const state = EditorState.create({ doc: fromText(stream.text) });
+  const tr = state.tr.delete(1, 2).insertText('a', 3);
+  applyStreamTransactions(stream, [tr]);
+  expect(stream.text).toBe('Xba');
+  expect(stream.anchor('x')).toEqual(anchor);
+  expect(redactProjection(stream.project()).plainText).toBe('[REDACTED]ba');
+  expect(stream.undo()).toBe(true);
+  expect(stream.text).toBe('aXb');
+  expect(redactProjection(stream.project()).plainText).toBe('a[REDACTED]b');
+  expect(stream.redo()).toBe(true);
+  expect(redactProjection(stream.project()).plainText).toBe('[REDACTED]ba');
+  stream.dispose();
+});
+
+it('maps each step against its own paragraph boundaries in a buffered edit', () => {
+  const stream = loroEngine.create();
+  stream.replace(0, 0, '🚀Xb');
+  stream.promote({ spanId: 'x', startUtf16: 2, endUtf16: 3, isSecret: true });
+  const state = EditorState.create({ doc: fromText(stream.text) });
+  const split = state.tr.split(3).insertText('!', 6);
+  const next = state.apply(split).tr.insertText('č', 1);
+  applyStreamTransactions(stream, [split, next]);
+  expect(stream.text).toBe('č🚀\nX!b');
+  expect(redactProjection(stream.project()).plainText).toBe('č🚀\n[REDACTED]!b');
+  expect(stream.undo()).toBe(true);
+  expect(redactProjection(stream.project()).plainText).toBe('🚀[REDACTED]b');
+  stream.dispose();
 });

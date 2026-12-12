@@ -6,6 +6,13 @@ import type { Step0Env } from './step0-routes';
 type Stored = { snapshot: Uint8Array; revision: number; streamId: string };
 type Edit = { startUtf16: number; endUtf16: number; text: string };
 
+function tokenMatches(actual: string | null, expected: string) {
+  if (!actual) return false;
+  const encoder = new TextEncoder();
+  const a = encoder.encode(actual), b = encoder.encode(expected);
+  return a.byteLength === b.byteLength && crypto.subtle.timingSafeEqual(a, b);
+}
+
 // The spike entrypoint supplies the engine and database driver. The regular
 // Worker has neither a DO binding nor nodejs_compat.
 export abstract class Step0TextStreamDurableObject {
@@ -108,12 +115,12 @@ export abstract class Step0TextStreamDurableObject {
     const url = new URL(request.url);
     const action = url.pathname;
     const token = this.env.STEP0_OWNER_TOKEN;
-    const owner = !!token && request.headers.get('X-Step0-Owner-Token') === token;
+    const owner = !!token && tokenMatches(request.headers.get('X-Step0-Owner-Token'), token);
     // Browser WebSockets cannot set arbitrary headers. Accept the credential
     // as a second offered protocol and only echo the public protocol name.
     const protocols = request.headers.get('Sec-WebSocket-Protocol')?.split(',').map(p => p.trim());
     const browser = action === '/ws' && !!token && protocols?.includes('step0') &&
-      protocols.includes('step0-owner.' + token);
+      protocols.some(p => tokenMatches(p, 'step0-owner.' + token));
     if (action !== '/projection' && !owner && !browser) return new Response('Forbidden', { status: 403 });
     const read = action === '/projection' || action === '/ws' || (action === '/bench' && request.method === 'GET');
     if (request.method !== (read ? 'GET' : 'POST')) return new Response(null, { status: 405 });

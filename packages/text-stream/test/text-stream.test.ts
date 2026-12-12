@@ -233,3 +233,74 @@ it('does not group consecutive edits or undo a remote promotion', () => {
   expect(a.redo()).toBe(true);
   expect(redactProjection(a.project()).plainText).toBe('[REDACTED]B');
 });
+
+it.each([
+  ['aXb', 1, 2, ''],
+  ['aXYZb', 1, 3, ''],
+  ['aXYZb', 2, 4, ''],
+  ['aXYZb', 2, 3, ''],
+  ['a🚀b', 1, 3, 'ok'],
+] as const)('redacts concurrent promotion in %s after undoing replacement [%i, %i)', (text, start, end, insert) => {
+  const a = engine.create();
+  a.replace(0, 0, text);
+  const base = a.version();
+  const b = engine.create(a.exportSnapshot());
+  a.replace(start, end, insert);
+  promote(b, 1, text.slice(1, -1));
+  a.applyUpdate(b.exportUpdate(base));
+  expect(a.undo()).toBe(true);
+  b.applyUpdate(a.exportUpdate(base));
+  for (const peer of [a, b, engine.create(a.exportSnapshot())]) {
+    expect(peer.text).toBe(text);
+    expect(redactProjection(peer.project()).plainText).toBe('a[REDACTED]b');
+  }
+  expect(a.redo()).toBe(true);
+  expect(a.undo()).toBe(true);
+  expect(redactProjection(a.project()).plainText).toBe('a[REDACTED]b');
+});
+
+it('clears labels on secret, nested, containing and partially overlapping spans only', () => {
+  const doc = engine.create();
+  doc.replace(0, 0, 'aprivateb');
+  promote(doc, 1, 'private');
+  for (const [spanId, startUtf16, endUtf16] of [
+    ['nested', 2, 5], ['outer', 0, 9], ['left', 0, 2], ['right', 7, 9],
+    ['before', 0, 1], ['after', 8, 9],
+  ] as const) {
+    doc.promote({ spanId, startUtf16, endUtf16, label: doc.text.slice(startUtf16, endUtf16) });
+  }
+  const restricted = redactProjection(doc.project());
+  expect(restricted.plainText).toBe('a[REDACTED]b');
+  expect(Object.fromEntries(restricted.spans.map(s => [s.spanId, s.label]))).toEqual({
+    before: 'a', after: 'b', x: '', nested: '', outer: '', left: '', right: '',
+  });
+  doc.dispose();
+});
+
+it('keeps a concurrent secret covered across successive deletion undos', () => {
+  const a = engine.create();
+  a.replace(0, 0, 'aXYZb');
+  const b = engine.create(a.exportSnapshot());
+  a.replace(1, 2, '');
+  a.replace(1, 3, '');
+  promote(b, 1, 'XYZ');
+  a.applyUpdate(b.exportSnapshot());
+  for (const text of ['aYZb', 'aXYZb']) {
+    expect(a.undo()).toBe(true);
+    expect(a.text).toBe(text);
+    expect(redactProjection(a.project()).plainText).toBe('a[REDACTED]b');
+  }
+});
+
+it('keeps a later public neighbor public after repairing a concurrent secret', () => {
+  const a = engine.create();
+  a.replace(0, 0, 'aXb');
+  const b = engine.create(a.exportSnapshot());
+  a.replace(1, 2, '');
+  promote(b, 1, 'X');
+  a.applyUpdate(b.exportSnapshot());
+  expect(a.undo()).toBe(true);
+  a.replace(0, 1, '');
+  expect(a.undo()).toBe(true);
+  expect(redactProjection(a.project()).plainText).toBe('a[REDACTED]b');
+});

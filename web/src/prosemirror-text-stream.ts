@@ -1,5 +1,5 @@
 import { Schema, Slice, type Node } from 'prosemirror-model';
-import { EditorState, TextSelection } from 'prosemirror-state';
+import { EditorState, TextSelection, type Transaction } from 'prosemirror-state';
 import { Decoration, DecorationSet, EditorView } from 'prosemirror-view';
 import { baseKeymap } from 'prosemirror-commands';
 import { keymap } from 'prosemirror-keymap';
@@ -66,6 +66,40 @@ export function textDiff(before: string, after: string, preferred = before.lengt
   return { start, end, insert: after.slice(start, limit) };
 }
 
+function transactionEdits(tr: Transaction) {
+  return tr.steps.flatMap((step, i) => {
+    const before = tr.docs[i];
+    const after = tr.docs[i + 1] ?? tr.doc;
+    const original = toText(before), result = toText(after);
+    const replacements: ReturnType<typeof textDiff>[] = [];
+    // Step maps expose the replaced range and its exact inserted content
+    // in the next document, including paragraph splits and joins.
+    step.getMap().forEach((from, to, newFrom, newTo) => {
+      const start = pmPosToUtf16(before, from), end = pmPosToUtf16(before, to);
+      const insert = result.slice(pmPosToUtf16(after, newFrom), pmPosToUtf16(after, newTo));
+      replacements.push({ start, end, insert });
+    });
+    // Apply disjoint ranges right to left in the step's original coordinates.
+    replacements.reverse();
+    const mapped = replacements.reduce((text, { start, end, insert }) =>
+      text.slice(0, start) + insert + text.slice(end), original);
+    // A whole paragraph inserted at a document edge can add a separator
+    // outside the mapped range. Limit any fallback diff to this step.
+    if (mapped !== result) return [textDiff(original, result, replacements.at(-1)?.start)];
+    return replacements.filter(({ start, end, insert }) => original.slice(start, end) !== insert);
+  });
+}
+
+export function applyStreamTransactions(stream: TextStreamDocument, transactions: Transaction[]) {
+  const edits = transactions.flatMap(transactionEdits);
+  const apply = () => {
+    for (const { start, end, insert } of edits) stream.replace(start, end, insert);
+  };
+  if (edits.length > 1 && stream.transact) stream.transact(apply);
+  else apply();
+  return edits.length > 0;
+}
+
 export function mapSelection(range: Selection, delta: TextDelta[]): Selection {
   let { anchor, head } = range;
   let cursor = 0;
@@ -92,6 +126,7 @@ export type EditorInfo = Selection & { text: string; queued: number };
 export function bindStream(host: HTMLElement, stream: TextStreamDocument,
   send: (bytes: Uint8Array) => void, report: (info: EditorInfo) => void) {
   const pending: Uint8Array[] = [];
+  const composing: Transaction[] = [];
   let compositionStart: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let decorations = DecorationSet.empty;
@@ -142,7 +177,12 @@ export function bindStream(host: HTMLElement, stream: TextStreamDocument,
   function finishComposition() {
     // Let PM's DOM observer process the native final input (including cancellation).
     if (view.composing) { timer = setTimeout(finishComposition, 16); return; }
-    commit(view.state.doc, compositionStart);
+    const transactions = composing.splice(0);
+    if (transactions.some(tr => tr.steps.length > 1)) {
+      if (stream.text !== toText(view.state.doc)) change(() => applyStreamTransactions(stream, transactions));
+    } else {
+      commit(view.state.doc, compositionStart);
+    }
     compositionStart = undefined;
     flush();
   }
@@ -178,11 +218,10 @@ export function bindStream(host: HTMLElement, stream: TextStreamDocument,
       const state = view.state.apply(tr);
       if (tr.docChanged) {
         if (compositionStart !== undefined || view.composing) {
+          composing.push(tr);
           decorations = decorations.map(tr.mapping, state.doc);
         } else {
-          let preferred: number | undefined;
-          tr.mapping.maps[0]?.forEach(from => { preferred ??= pmPosToUtf16(view.state.doc, from); });
-          commit(state.doc, preferred);
+          change(() => applyStreamTransactions(stream, [tr]));
           decorate(state.doc);
         }
       }

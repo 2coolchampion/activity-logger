@@ -16,17 +16,28 @@ class LoroStream implements TextStreamDocument {
   private readonly content = this.doc.getText('content');
   private readonly spans = this.doc.getMap('spans');
   private readonly history: UndoManager;
+  // Earlier local history may still contain pieces of a repaired secret.
+  private readonly repairedAt = new Map<string, number>();
+  private historyCounter = 0;
 
   constructor(snapshot?: Uint8Array) {
     // Dynamic style keys allow overlapping spans to coexist after import.
     this.doc.configDefaultTextStyle({ expand: 'none' });
     if (snapshot) this.applyUpdate(snapshot);
     // Each new LoroDoc allocates its own random peer, including on restore.
-    this.history = new UndoManager(this.doc, { mergeInterval: 0, excludeOriginPrefixes: ['trim-boundary'] });
+    this.history = new UndoManager(this.doc, {
+      mergeInterval: 0, excludeOriginPrefixes: ['trim-boundary', 'restore-secret'],
+      onPop: (_, __, range) => { this.historyCounter = range.start; },
+    });
   }
 
   get peerId() { return this.doc.peerIdStr; }
   get text() { return this.content.toString(); }
+
+  transact(edit: () => void) {
+    this.history.groupStart();
+    try { edit(); } finally { this.history.groupEnd(); }
+  }
 
   replace(start: number, end: number, text: string) {
     sliceByUtf16(this.text, start, end);
@@ -61,15 +72,13 @@ class LoroStream implements TextStreamDocument {
     try { return Array.from(cursor.encode()); } finally { cursor.free(); }
   }
 
-  private resolve(encoded: number[]) {
+  private resolve(encoded: number[], deleted = false) {
     const cursor = Cursor.decode(Uint8Array.from(encoded));
     const position = this.doc.getCursorPos(cursor);
     cursor.free();
-    if (position?.update) {
-      position.update.free();
-      return undefined;
-    }
-    return position?.offset;
+    const tombstoned = !!position?.update;
+    position?.update?.free();
+    return tombstoned === deleted ? position?.offset : undefined;
   }
 
   anchor(spanId: string) {
@@ -139,8 +148,60 @@ class LoroStream implements TextStreamDocument {
     return { plainText, spans: spans.sort(compareSpans) };
   }
 
-  undo() { return this.history.undo(); }
-  redo() { return this.history.redo(); }
+  undo() { return this.restore(() => this.history.undo()); }
+  redo() { return this.restore(() => this.history.redo()); }
+
+  private restore(action: () => boolean) {
+    // Resolve deleted endpoints before undo moves their insertion points.
+    // A partially deleted secret can still have a live mark at the other end.
+    const pending = new Map<string, number[]>();
+    for (const id of this.spans.keys()) {
+      const { first, last, isSecret } = this.anchor(id);
+      if (!isSecret) continue;
+      const offsets = [first, last].map(c => this.resolve(c, true)).filter(n => n !== undefined);
+      if (offsets.length) pending.set(id, offsets);
+    }
+    // Successive deletions can collapse both endpoints to one position.
+    // Once rebound, either edge may receive the rest on a later undo.
+    const boundaries = this.repairedAt.size ? this.markedRanges() : [];
+    if (!pending.size && !boundaries.length) return action();
+
+    const delta: TextDelta[] = [];
+    const unsubscribe = this.content.subscribe(batch => {
+      for (const { diff } of batch.events) if (diff.type === 'text') delta.push(...diff.diff);
+    });
+    try {
+      if (!action()) return false;
+    } finally { unsubscribe(); }
+
+    const edits = restoredSlices(delta);
+    if (!edits.length) return true;
+    for (const span of boundaries) {
+      const repairedAt = this.repairedAt.get(span.spanId);
+      // Newer edits already saw the repaired mark, including public neighbors.
+      if (!span.isSecret || repairedAt === undefined || this.historyCounter >= repairedAt) continue;
+      const offsets = pending.get(span.spanId) ?? [];
+      pending.set(span.spanId, [...offsets, span.startUtf16, span.endUtf16]);
+    }
+    const live = new Map(this.markedRanges().map(s => [s.spanId, s]));
+    for (const [id, offsets] of pending) {
+      const restored = edits.filter(edit => offsets.some(n => edit.from <= n && n <= edit.to));
+      if (!restored.length) continue;
+      // When a replacement also deleted neighbors we cannot distinguish
+      // them from secret characters. Protect the entire restored run.
+      const span = live.get(id);
+      const start = Math.min(span?.startUtf16 ?? Infinity, restored[0]!.start);
+      const end = Math.max(span?.endUtf16 ?? 0, restored.at(-1)!.end);
+      if (span && span.startUtf16 === start && span.endUtf16 === end) continue;
+      this.repairedAt.set(id, this.historyCounter);
+      const anchor = this.anchor(id);
+      const last = end - [...this.text.slice(start, end)].at(-1)!.length;
+      this.content.mark({ start, end }, anchor.key, true);
+      this.spans.set(id, { ...anchor, first: this.capture(start), last: this.capture(last) });
+    }
+    this.doc.commit({ origin: 'restore-secret' });
+    return true;
+  }
   version() {
     const version = this.doc.oplogVersion();
     try { return version.encode(); } finally { version.free(); }
@@ -165,4 +226,22 @@ class LoroStream implements TextStreamDocument {
     this.spans.free();
     this.doc.free();
   }
+}
+
+// Adjacent inserts and deletes form one replacement, in either order.
+// Track both coordinate spaces even when a grouped undo has zero net growth.
+function restoredSlices(delta: TextDelta[]) {
+  const slices = [];
+  let from = 0, start = 0, to = 0, end = 0;
+  for (const op of delta) {
+    if ('insert' in op) end += op.insert.length;
+    else if ('delete' in op) to += op.delete;
+    else {
+      if (end > start) slices.push({ from, to, start, end });
+      from = to += op.retain;
+      start = end += op.retain;
+    }
+  }
+  if (end > start) slices.push({ from, to, start, end });
+  return slices;
 }

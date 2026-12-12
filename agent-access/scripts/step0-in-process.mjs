@@ -21,6 +21,14 @@ export default {
     const result = await workload(call, 'owner');
     console.log('Verified 100 edit/promote/reload cycles', result);
 
+    for (const invalid of ['owne', 'ownex', 'ownerx']) {
+      const header = await call('bench', { headers: { 'X-Step0-Owner-Token': invalid } });
+      const browser = await call('ws', {
+        headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'step0, step0-owner.' + invalid },
+      });
+      if (header.status !== 403 || browser.status !== 403) throw new Error('Invalid owner token accepted');
+    }
+
     async function connect(stream) {
       const response = await call('ws', {
         headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': 'step0, step0-owner.owner' },

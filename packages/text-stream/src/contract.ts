@@ -67,6 +67,8 @@ export interface TextStreamDocument {
   readonly peerId: string;
   readonly text: string;
   replace(startUtf16: number, endUtf16: number, text: string): void;
+  // Group synchronous edits into one local undo step.
+  transact?(edit: () => void): void;
   promote(input: SpanPromotionInput): void;
   undo(): boolean;
   redo(): boolean;
@@ -120,8 +122,9 @@ export function redactProjection(source: TextStreamProjection): RedactedTextStre
       const startUtf16 = remap(span.startUtf16, false);
       const endUtf16 = remap(span.endUtf16, true);
       const isSecret = span.isSecret || span.label === '#secret';
+      const overlapsSecret = ranges.some(({ start, end }) => span.startUtf16 < end && span.endUtf16 > start);
       return {
-        spanId: span.spanId, isSecret, label: isSecret ? '#secret' : span.label,
+        spanId: span.spanId, isSecret, label: overlapsSecret ? '' : span.label,
         startUtf16, endUtf16,
         startUnicode: utf16ToUnicodeOffset(plainText, startUtf16),
         endUnicode: utf16ToUnicodeOffset(plainText, endUtf16),
