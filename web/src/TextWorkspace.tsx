@@ -3,7 +3,7 @@ import { loroEngine } from '@activity-logger/text-stream';
 import { filterText, selectionPreview, visibleRecords } from '@activity-logger/core/secret-redaction';
 import type { SyncSnapshot, TextProjection } from '@activity-logger/core';
 import { bindStream, type EditorInfo } from './prosemirror-text-stream';
-import { endTextAccess, enforceExpiry, expiryKey, modeKey, rememberSelection, selectedKey, streamerMode } from './text-access';
+import { endTextAccess, enforceExpiry, expiryKey, isStreamerMode, modeKey, rememberSelection, restoreTextMode, selectedKey, streamerMode } from './text-access';
 import { partitionChannel } from './sync/replica-db';
 import { TextOutbox } from './text-outbox';
 import { createWebActions } from './v2-actions';
@@ -44,7 +44,7 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
     const queue: number[][] = JSON.parse(sessionStorage.getItem(key) ?? '[]');
     function persist() {
       // Late socket or composition events must not recreate purged queues.
-      if (disposed || sessionStorage.getItem(modeKey) === '1' ||
+      if (disposed || isStreamerMode(sessionStorage) ||
           !(Number(sessionStorage.getItem(expiryKey)) > Date.now())) return;
       setPending(queue.length);
       if (queue.length) sessionStorage.setItem(key, JSON.stringify(queue));
@@ -289,9 +289,7 @@ export default function TextWorkspace() {
   // Undefined boots from the cookie. Null stays signed out until explicit login.
   const [session, setSession] = useState<string | null>();
   const [error, setError] = useState('');
-  const [mask, setMask] = useState(() =>
-    sessionStorage.getItem(modeKey) === '1' && streamerMode(sessionStorage, 'reload'),
-  );
+  const [mask, setMask] = useState(() => restoreTextMode(sessionStorage));
   const publicSelection = useRef('');
   const generation = useRef(0);
   const forget = useCallback((reason: 'denied' | 'logout' = 'denied') => {

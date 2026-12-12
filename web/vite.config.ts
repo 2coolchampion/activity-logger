@@ -18,6 +18,8 @@ export default defineConfig(({ command }) => ({
       generateBundle(_, bundle) {
         const assets = [
           '/index.html',
+          '/journal.svg',
+          '/manifest.webmanifest',
           ...Object.keys(bundle)
             .filter((name) => /\.(js|css|wasm)$/.test(name))
             .map((name) => '/' + name),
