@@ -309,7 +309,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     let graph: ActionAuthContext | undefined;
     if (db && requested.graph.length) {
       try {
-        graph = await grantConnection(db, owner, scope, connection, null);
+        graph = await grantConnection(env.TENANT_SYNC, db, owner, scope, connection, null);
       } catch {
         return new Response('Graph access unavailable.', { status: 503, headers: { 'Cache-Control': 'no-store' } });
       }

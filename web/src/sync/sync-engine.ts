@@ -13,8 +13,9 @@ import {
   type SyncPullResponse,
   type OutboxItem,
 } from '@activity-logger/core/sync';
-import { updateReplica } from './replica-db';
+import { loadReplica, partitionChannel, partitionEpoch, PartitionChanged, updateReplica } from './replica-db';
 
+export const sessionExpired = 'Session expired — sign in to resume';
 type State = SyncReplicaState;
 type Listener = (state: State | undefined, status: string) => void;
 
@@ -25,53 +26,94 @@ export function createSyncEngine(
   request: typeof fetch = fetch,
 ) {
   let state = initial;
+  let channel: BroadcastChannel | undefined;
   let socket: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
+  let expired = false;
   let status = 'Offline';
   let running: Promise<void> | undefined;
   let requested = false;
   let backoff = 1000;
   function publish(next = status) {
     status = next;
-    if (!stopped) listen(state, status);
+    if (!stopped) listen(expired ? undefined : state, expired ? sessionExpired : status);
+  }
+  function forget() {
+    state = undefined;
+    expired = false;
+    clearTimeout(timer);
+    timer = undefined;
+    socket?.close();
+    publish('Sign in');
+  }
+  async function commit(
+    expected: State | undefined,
+    transform: (current: State | undefined) => State | undefined,
+    epoch?: number,
+  ) {
+    try {
+      state = await updateReplica(db, expected, transform, epoch);
+      publish();
+    } catch (error) {
+      if (error instanceof PartitionChanged) forget();
+      throw error;
+    }
   }
   async function change(fn: (s: State) => State) {
     if (!state) throw new Error('Sign in first.');
-    state = await updateReplica(db, state, (current) => current && fn(current));
-    publish();
+    await commit(state, (current) => current && fn(current));
   }
   async function send(path: string, init?: RequestInit) {
+    const expected = state;
     const response = await request(path, { ...init, credentials: 'include', redirect: 'error' });
     if (response.status === 401 || response.status === 403) {
-      await updateReplica(db, state, () => undefined);
-      state = undefined;
-      socket?.close();
-      publish('Sign in');
+      if (response.status === 401) {
+        // Reauthentication under the same policy can resume the durable outbox.
+        expired = true;
+        clearTimeout(timer);
+        timer = undefined;
+        socket?.close();
+        publish();
+      } else {
+        forget();
+        await updateReplica(db, expected, () => undefined);
+      }
       throw new Error('Session expired.');
     }
-    if (!response.ok && !(init?.method === 'POST' && [404, 409].includes(response.status)))
+    if (!response.ok && !(init?.method === 'POST' && [400, 404, 409, 413, 422].includes(response.status)))
       throw new Error('Sync failed.');
     return response;
   }
   async function pull() {
     let after = state?.cursor ?? 0;
     while (!stopped) {
+      const expected = state;
+      const epoch = await partitionEpoch(db);
       const response = await send('/v2/sync?after=' + after);
       const page: SyncPullResponse = await response.json();
-      if (state && !samePartition(state, page)) socket?.close();
-      if (page.mode === 'delta' && (!state || !samePartition(state, page) || page.refreshSnapshot)) {
-        if (state && !samePartition(state, page)) {
-          state = await updateReplica(db, state, () => emptyReplica(page.tenantId, page.policyFingerprint));
-          publish();
+      expired = false;
+      const changed = expected && !samePartition(expected, page);
+      if (changed) {
+        forget();
+        // A different tenant may have its own durable drafts. Bootstrap it
+        // separately so the previous tenant's transaction cannot replace them.
+        if (expected.tenantId !== page.tenantId) {
+          await commit(expected, () => undefined, epoch);
+          after = 0;
+          continue;
         }
+      }
+      if (page.mode === 'delta' && (!expected || changed || page.refreshSnapshot)) {
+        if (changed) await commit(expected, () => emptyReplica(page.tenantId, page.policyFingerprint), epoch);
         after = 0;
         continue;
       }
-      state = await updateReplica(db, state, (current) =>
-        applyPull(current ?? emptyReplica(page.tenantId, page.policyFingerprint), page),
+      await commit(
+        expected,
+        (current) => applyPull(current ?? emptyReplica(page.tenantId, page.policyFingerprint), page),
+        epoch,
       );
-      publish();
       if (!state || page.mode === 'snapshot' || state.cursor >= page.latestSeq) return;
       after = state.cursor;
     }
@@ -79,16 +121,31 @@ export function createSyncEngine(
   async function sync() {
     await pull();
     while (!stopped && state?.outbox.length) {
-      const item = state.outbox[0];
-      const response = await send('/v2/actions/' + item.action, {
+      const item = state.outbox.find((entry) => entry.status !== 'rejected');
+      if (!item) break;
+      const sentAt = state.cursor;
+      const response = await send('/v2/actions/' + item.action + '?sync=1', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...item.input,
           operation_id: item.operationId,
-          base_revision: item.baseRevision,
+          ...(item.action === 'schema_apply'
+            ? { base_version: item.baseRevision ?? item.input.base_version ?? 0 }
+            : { base_revision: item.baseRevision }),
         }),
       });
+      if ([400, 413, 422].includes(response.status)) {
+        const failure = await response.json().catch(() => null);
+        const error = typeof failure?.message === 'string' ? failure.message : 'Invalid action input.';
+        await change((s) => ({
+          ...s,
+          outbox: s.outbox.map((entry) => entry.operationId === item.operationId
+            ? { ...entry, status: 'rejected', error }
+            : entry),
+        }));
+        continue;
+      }
       const result = await response.json();
       if ((response.status === 404 || result.status === 'not_found') && item.action === 'trait_put') {
         // Treat deletion and loss of visibility identically. Retain the local
@@ -103,7 +160,7 @@ export function createSyncEngine(
           }),
         );
       } else if (response.status === 409 && result.details) {
-        await change((s) => rejectEdit(s, item.operationId, result.details));
+        await change((s) => rejectEdit(s, item.operationId, result.details, sentAt));
       } else if (response.ok && result.status !== 'not_found' && result.status !== 'conflict') {
         await change((s) => acknowledge(s, item.operationId));
       } else throw new Error('Write was rejected.');
@@ -111,7 +168,7 @@ export function createSyncEngine(
     }
   }
   function reconnect(subscribeOnly = false) {
-    if (stopped || timer || !state || !navigator.onLine) return;
+    if (stopped || expired || timer || !state || !navigator.onLine) return;
     timer = setTimeout(() => {
       timer = undefined;
       if (subscribeOnly) subscribe();
@@ -120,7 +177,7 @@ export function createSyncEngine(
     backoff = Math.min(30000, backoff * 2);
   }
   function subscribe() {
-    if (stopped || socket || !state || typeof WebSocket === 'undefined' || typeof location === 'undefined')
+    if (stopped || expired || socket || !state || typeof WebSocket === 'undefined' || typeof location === 'undefined')
       return;
     const url = new URL('/v2/sync/ws', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -155,6 +212,8 @@ export function createSyncEngine(
             subscribe();
           }
         } catch {
+          if (expired) return;
+          await refreshCached();
           if (state) {
             publish(navigator.onLine === false ? 'Offline' : 'Sync interrupted');
             reconnect();
@@ -165,28 +224,61 @@ export function createSyncEngine(
       })();
     return running;
   }
+  async function refreshCached() {
+    const cached = state;
+    if (!cached) return;
+    const current = await loadReplica(db, cached.tenantId, cached.policyFingerprint).catch(() => undefined);
+    if (state === cached) state = current;
+  }
+  function online() {
+    if (!expired) void wake();
+  }
   function offline() {
     socket?.close();
     publish('Offline');
   }
   return {
     wake,
-    start() {
-      window.addEventListener('online', wake);
+    async start() {
+      channel = partitionChannel(db);
+      if (channel) {
+        channel.onmessage = ({ data }) => {
+          if (state && samePartition(state, data)) forget();
+        };
+      }
+      await refreshCached();
+      if (stopped) return;
+      window.addEventListener('online', online);
       window.addEventListener('offline', offline);
       publish();
       void wake();
     },
     stop() {
       stopped = true;
+      channel?.close();
       clearTimeout(timer);
       socket?.close();
-      window.removeEventListener('online', wake);
+      window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);
+    },
+    async logout() {
+      const expected = state;
+      const response = await request('/v2/session/logout', {
+        method: 'POST', credentials: 'include', redirect: 'error',
+      });
+      if (!response.ok && response.status !== 401) throw new Error('Sign out failed.');
+      forget();
+      if (expected) await updateReplica(db, expected, () => undefined);
     },
     async edit(item: OutboxItem) {
       await change((s) => enqueue(s, item));
       await wake();
+    },
+    async discardRejected(id: string) {
+      await change((s) => ({
+        ...s,
+        outbox: s.outbox.filter((entry) => entry.operationId !== id || entry.status !== 'rejected'),
+      }));
     },
     async keepServer(id: string) {
       await change((s) => resolveEdit(s, id));
@@ -197,16 +289,19 @@ export function createSyncEngine(
       await wake();
     },
     async loadLazy(entity: string, name: string) {
+      const expected = state;
+      const epoch = await partitionEpoch(db);
       const response = await send(
         '/v2/sync/lazy?' + new URLSearchParams({ entity_id: entity, trait_name: name }),
       );
       const page: { traits: SyncTrait[]; tenantId: string; policyFingerprint: string } =
         await response.json();
-      if (state && samePartition(state, page)) await change((s) => hydrateLazy(s, page.traits));
+      if (expected && samePartition(expected, page))
+        await commit(expected, (s) => s && hydrateLazy(s, page.traits), epoch);
       else {
-        if (state) {
-          state = await updateReplica(db, state, () => emptyReplica(page.tenantId, page.policyFingerprint));
-          publish();
+        if (expected) {
+          forget();
+          await commit(expected, () => undefined, epoch);
         }
         await wake();
       }

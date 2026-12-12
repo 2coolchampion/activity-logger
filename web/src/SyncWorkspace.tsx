@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { recordKey, type SyncReplicaState, type SyncTrait } from '@activity-logger/core/sync';
 import { createWebActions } from './v2-actions';
 import { openReplica, loadReplica } from './sync/replica-db';
-import { createSyncEngine } from './sync/sync-engine';
+import { createSyncEngine, sessionExpired } from './sync/sync-engine';
 
 const partitionKey = 'activity-graph-session';
 function display(value: unknown) {
@@ -82,7 +82,7 @@ export default function SyncWorkspace() {
         setState(next);
         setStatus(label);
       });
-      engine.current.start();
+      await engine.current.start();
     }
     void start().catch(() => setError('Local storage is unavailable.'));
     return () => {
@@ -104,6 +104,7 @@ export default function SyncWorkspace() {
     return (
       <section>
         <h1>Graph workspace</h1>
+        {status === sessionExpired && <p role="status">{status}</p>}
         <form
           className="actions"
           onSubmit={(event) => {
@@ -119,12 +120,14 @@ export default function SyncWorkspace() {
           <label>
             Owner code <input name="code" type="password" required autoComplete="current-password" />
           </label>
-          <button disabled={!sync || status !== 'Sign in'}>Sign in</button>
+          <button disabled={!sync || (status !== 'Sign in' && status !== sessionExpired)}>Sign in</button>
         </form>
         {error && <p role="alert">{error}</p>}
       </section>
     );
-  const { snapshot, outbox, conflicts } = state;
+  const { snapshot, conflicts } = state;
+  const outbox = state.outbox.filter((item) => item.status !== 'rejected');
+  const rejected = state.outbox.filter((item) => item.status === 'rejected');
   return (
     <>
       <header>
@@ -142,12 +145,20 @@ export default function SyncWorkspace() {
           Create entity
         </button>
         <button onClick={() => run(sync.wake())}>Sync now</button>
+        <button onClick={() => {
+          if ((!state.outbox.length && !conflicts.length) ||
+            window.confirm('Signing out deletes pending edits and conflicts on this device. Sign out?'))
+            void run(sync.logout());
+        }}>
+          Sign out
+        </button>
         {!snapshot.schemas.length && (
           <button
             onClick={() =>
               run(
                 sync.edit({
                   action: 'schema_apply',
+                  baseRevision: 0,
                   operationId: crypto.randomUUID(),
                   input: { trait_name: '#summary', schema: { type: 'string' } },
                 }),
@@ -159,20 +170,30 @@ export default function SyncWorkspace() {
         )}
       </div>
       {error && <p role="alert">{error}</p>}
+      {rejected.map((item) => (
+        <section key={item.operationId} className="conflict">
+          <h2>Rejected edit · {String(item.input.trait_name ?? item.action)}</h2>
+          <p role="alert">{item.error}</p>
+          <pre>{display(item.input.data ?? item.input)}</pre>
+          <button onClick={() => run(sync.discardRejected(item.operationId))}>Discard rejected edit</button>
+        </section>
+      ))}
       {conflicts.map(({ local, serverSnapshot, currentRevision }) => (
         <section key={local.operationId} className="conflict">
           <h2>Conflict recovery · {String(local.input.trait_name)}</h2>
           <div className="views">
             <div>
-              Server version · revision {currentRevision}
-              <pre>{serverSnapshot ? display(serverSnapshot.data) : 'No server version available'}</pre>
+              Server version {serverSnapshot && '· revision ' + currentRevision}
+              <pre>{serverSnapshot ? display(local.action === 'schema_apply' ? serverSnapshot.schema : serverSnapshot.data) : 'No server version available'}</pre>
             </div>
             <div>
-              My pending version<pre>{display(local.input.data)}</pre>
+              My pending version<pre>{display(local.action === 'schema_apply' ? local.input.schema : local.input.data)}</pre>
             </div>
           </div>
           <div className="actions">
-            <button onClick={() => run(sync.keepServer(local.operationId))}>Keep server version</button>
+            <button onClick={() => run(sync.keepServer(local.operationId))}>
+              {serverSnapshot ? 'Keep server version' : 'Discard local edit'}
+            </button>
             <button onClick={() => run(sync.applyLocalOnLatest(local.operationId))}>
               Save my version on latest revision
             </button>

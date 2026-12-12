@@ -8,9 +8,10 @@ import {
 } from '@activity-logger/core';
 import { PostgresActionStore, withPgClient } from '@activity-logger/core/postgres';
 import { z } from 'zod';
+import { revokeSockets } from './sync-sockets';
 import { matchesOwnerCode, ownerId } from './owner-auth';
 
-type GraphEnv = Partial<Pick<DeployEnv, 'GRAPH_ACTIONS_ENABLED' | 'GRAPH_DB'>>;
+type GraphEnv = Partial<Pick<DeployEnv, 'GRAPH_ACTIONS_ENABLED' | 'GRAPH_DB' | 'TENANT_SYNC'>>;
 type SessionEnv = GraphEnv & Pick<DeployEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & { OWNER_ACCESS_CODE?: string };
 
 export function graphDatabase(env: GraphEnv) {
@@ -21,14 +22,15 @@ export function withStore<T>(db: Hyperdrive, run: (store: PostgresActionStore) =
   return withPgClient(db.connectionString, (client) => run(new PostgresActionStore(client)));
 }
 
-export function grantConnection(
+export async function grantConnection(
+  binding: GraphEnv['TENANT_SYNC'],
   db: Hyperdrive,
   ownerHash: string,
   scopes: readonly string[],
   connection: ActionAuthContext['connection'],
   expiresAtMs: number | null,
 ) {
-  return withStore(db, (store) =>
+  const granted = await withStore(db, (store) =>
     store.transaction(async (tx) => {
       const tenant = await tx.bindWorkerOwner(ownerHash);
       const auth: ActionAuthContext = {
@@ -45,6 +47,9 @@ export function grantConnection(
       return auth;
     }),
   );
+  if (granted.credentialEpoch > 1)
+    await revokeSockets(binding, granted.tenantId, { minCredentialEpoch: granted.credentialEpoch });
+  return granted;
 }
 
 const cookieName = '__Host-activity-session';
@@ -97,8 +102,10 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
     if (id) {
       const key = await sessionKey(id);
       const session = await env.OAUTH_KV.get<ActionAuthContext>(key, 'json');
-      if (session)
+      if (session) {
         await withStore(db, (store) => store.revokeConnectionPolicy(session.tenantId, session.connection.id));
+        await revokeSockets(env.TENANT_SYNC, session.tenantId, { connectionId: session.connection.id });
+      }
       await env.OAUTH_KV.delete(key);
     }
     return Response.json({ authenticated: false }, { headers: { 'Set-Cookie': cookie('', 0) } });
@@ -108,6 +115,7 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
   if (!body.success) throw new ActionValidationError();
   if (!matchesOwnerCode(body.data.code, env.OWNER_ACCESS_CODE)) throw new ActionAuthError();
   const auth = await grantConnection(
+    env.TENANT_SYNC,
     db,
     await ownerId(body.data.code),
     body.data.allow_secret === true ? graphScopes : graphScopes.filter((scope) => scope !== 'graph:read-secret'),

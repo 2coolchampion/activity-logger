@@ -95,7 +95,6 @@ interface Definition<
   Output extends z.ZodType<Record<string, unknown>>,
 > {
   strictRevision?: boolean;
-  syncOnly?: boolean;
   name: Name;
   description: string;
   inputSchema: Input;

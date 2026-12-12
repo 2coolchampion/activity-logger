@@ -33,7 +33,7 @@ export function createActionRegistry(modules: readonly ActionModule[]): ActionRe
 
 export function listAuthorizedActions(registry: ActionRegistry, scopes: readonly string[]) {
   return [...registry.values()]
-    .filter((a) => !a.syncOnly && satisfiesScopes(scopes, a.requiredScopes))
+    .filter((a) => satisfiesScopes(scopes, a.requiredScopes))
     .sort((a, b) => (a.name < b.name ? -1 : a.name === b.name ? 0 : 1));
 }
 
@@ -91,6 +91,9 @@ export async function executeAction(
     if (action.strictRevision && !tx.prepareMutation) throw new ActionForbiddenError();
     await tx.prepareMutation?.(verified, input, action.strictRevision === true);
     const response = await run();
+    // Strict creation can reach the handler when the record is absent but
+    // an endpoint is hidden. Match preparation's protected-record response.
+    if (action.strictRevision && response.status === 'not_found') throw new ActionNotFoundError();
     await tx.recordOperation(verified, id, {
       actionName: name,
       payloadSha256,

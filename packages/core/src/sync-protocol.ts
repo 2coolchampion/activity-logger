@@ -65,6 +65,8 @@ export interface OutboxItem {
   action: string;
   input: Record<string, unknown>;
   baseRevision?: number;
+  status?: 'rejected';
+  error?: string;
 }
 export interface ConflictDetails {
   entityId: string;
@@ -110,23 +112,45 @@ export function lazyIndex(rows: SyncTrait[]) {
 export function samePartition(a: Partition, b: Partition) {
   return a.tenantId === b.tenantId && a.policyFingerprint === b.policyFingerprint;
 }
+function reconcileConflicts(state: SyncReplicaState, removed = new Set<string>()) {
+  if (!state.conflicts.length) return state;
+  const { entities, traits, edges, schemas } = state.snapshot;
+  const visible = new Set([
+    ...entities.map(recordKey),
+    ...traits.filter((trait) => 'data' in trait).map(recordKey),
+    ...edges.map(recordKey),
+    ...schemas.map(recordKey),
+  ]);
+  const conflicts = state.conflicts.map((conflict) => {
+    const { serverSnapshot, recordKey: key, entityId } = conflict;
+    if (!serverSnapshot) return conflict;
+    if (!visible.has(key) || removed.has(key) || removed.has(entityId))
+      return { ...conflict, serverSnapshot: null };
+    return conflict;
+  });
+  return { ...state, conflicts };
+}
+
 export function applyPull(state: SyncReplicaState, pull: SyncPullResponse): SyncReplicaState {
   if (!samePartition(state, pull)) state = emptyReplica(pull.tenantId, pull.policyFingerprint);
   if (pull.mode === 'snapshot')
     return pull.snapshotSeq < state.cursor
       ? state
-      : { ...state, cursor: pull.snapshotSeq, snapshot: pull.snapshot };
+      : reconcileConflicts({ ...state, cursor: pull.snapshotSeq, snapshot: pull.snapshot });
   if (pull.afterSeq > state.cursor || pull.nextSeq <= state.cursor) return state;
   const entities = new Map(state.snapshot.entities.map((r) => [recordKey(r), r]));
   const traits = new Map(state.snapshot.traits.map((r) => [recordKey(r), r]));
   const edges = new Map(state.snapshot.edges.map((r) => [recordKey(r), r]));
   const schemas = new Map(state.snapshot.schemas.map((r) => [recordKey(r), r]));
+  const removed = new Set<string>();
   for (const { seq, recordKey: key, recordKind, payload } of pull.entries) {
     if (seq <= state.cursor) continue;
     if (recordKind === 'tombstone') {
+      removed.add(key);
       traits.delete(key);
       edges.delete(key);
-      if (entities.delete(key)) {
+      if (!key.includes('/')) {
+        entities.delete(key);
         for (const [k, t] of traits) if (t.entity_id === key || t.scope === 'entity:' + key) traits.delete(k);
         for (const [k, e] of edges)
           if (
@@ -141,7 +165,7 @@ export function applyPull(state: SyncReplicaState, pull: SyncPullResponse): Sync
     else schemas.set(key, payload as SyncSchema);
   }
   const rows = [...traits.values()];
-  return {
+  return reconcileConflicts({
     ...state,
     cursor: pull.nextSeq,
     snapshot: {
@@ -151,7 +175,7 @@ export function applyPull(state: SyncReplicaState, pull: SyncPullResponse): Sync
       schemas: [...schemas.values()],
       lazyTraitsByEntity: lazyIndex(rows),
     },
-  };
+  }, removed);
 }
 export function hydrateLazy(state: SyncReplicaState, rows: SyncTrait[]) {
   const loaded = new Map(rows.map((t) => [recordKey(t), t]));
@@ -174,11 +198,12 @@ export function enqueue(state: SyncReplicaState, item: OutboxItem) {
 export function acknowledge(state: SyncReplicaState, id: string) {
   return { ...state, outbox: state.outbox.filter((i) => i.operationId !== id) };
 }
-export function rejectEdit(state: SyncReplicaState, id: string, details: ConflictDetails) {
+export function rejectEdit(state: SyncReplicaState, id: string, details: ConflictDetails, sentAt = state.cursor) {
   const local = state.outbox.find((i) => i.operationId === id);
-  return local
-    ? { ...acknowledge(state, id), conflicts: [...state.conflicts, { ...details, local }] }
-    : state;
+  if (!local) return state;
+  const next = { ...acknowledge(state, id), conflicts: [...state.conflicts, { ...details, local }] };
+  // Another tab may have applied a redaction while the write was in flight.
+  return state.cursor > sentAt ? reconcileConflicts(next) : next;
 }
 export function resolveEdit(state: SyncReplicaState, id: string, newOperationId?: string) {
   const conflict = state.conflicts.find((c) => c.local.operationId === id);

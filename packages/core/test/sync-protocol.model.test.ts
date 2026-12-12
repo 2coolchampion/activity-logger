@@ -297,3 +297,21 @@ test('bounded breadth-first exploration with shortest counterexamples', () => {
     expect.arrayContaining([...events, 'bootstrap', 'reorder', 'conflict', 'replay']),
   );
 });
+
+test.each(['e/summary/global', 'e', 'snapshot', 'downgrade'])('redaction via %s removes conflict server content', (key) => {
+  const local = { operationId: 'edit', action: 'trait_put', input: { data: 'mine' } };
+  const state = rejectEdit(enqueue(real().replica, local), 'edit', {
+    recordKey: 'e/summary/global', entityId: 'e', expectedBaseRevision: 1, currentRevision: 2,
+    serverSnapshot: { data: 'no longer authorized' },
+  });
+  const replacement = snapshot(3, key !== 'downgrade');
+  replacement.snapshot.traits = [];
+  const result = applyPull(state, key === 'snapshot' || key === 'downgrade' ? replacement : {
+    tenantId: 't', policyFingerprint: 'full', compactionFloorSeq: 0, mode: 'delta',
+    afterSeq: 1, nextSeq: 3, latestSeq: 3,
+    entries: [{ seq: 3, recordKind: 'tombstone', opKind: 'delete', recordKey: key, revision: 3 }],
+  });
+  expect(JSON.stringify(result)).not.toContain('no longer authorized');
+  if (key === 'downgrade') expect(result.conflicts).toEqual([]);
+  else expect(result.conflicts).toMatchObject([{ local, serverSnapshot: null }]);
+});

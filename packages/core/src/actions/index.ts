@@ -27,15 +27,9 @@ export const actionModules = [
   edgeActionModule,
   graphReadActionModule,
 ] as const;
-const legacyActions = createActionRegistry(actionModules);
-export const actionRegistry: typeof legacyActions = new Map([
-  ...legacyActions,
-  ...syncActions
-    .filter((action) => !legacyActions.has(action.name))
-    .map((action) => [action.name, { ...action, syncOnly: true }] as const),
-]);
-export const syncActionRegistry: typeof legacyActions = new Map([
-  ...legacyActions,
+export const actionRegistry = createActionRegistry(actionModules);
+export const syncActionRegistry: typeof actionRegistry = new Map([
+  ...actionRegistry,
   ...syncActions.map((action) => [action.name, action] as const),
 ]);
 export type RegisteredAction =

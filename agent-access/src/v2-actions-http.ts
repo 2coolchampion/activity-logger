@@ -45,10 +45,9 @@ export async function handleActions(
   env: Partial<Pick<DeployEnv, 'TENANT_SYNC'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
   ctx: ExecutionContext,
 ) {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
+  const registry = searchParams.get('sync') === '1' ? syncActionRegistry : actionRegistry;
   if (pathname === '/v2/actions' && request.method === 'GET') {
-    const registry =
-      new URL(request.url).searchParams.get('sync') === '1' ? syncActionRegistry : actionRegistry;
     const actions = listAuthorizedActions(registry, auth.scopes).map(
       ({
         name,
@@ -85,7 +84,7 @@ export async function handleActions(
   });
   assertSafeJsonInput(input);
   return withStore(db, async (store) => {
-    const result = await executeAction(syncActionRegistry, name, input, auth, store);
+    const result = await executeAction(registry, name, input, auth, store);
     const seq = store.syncSeq;
     await notifyTenantSync(env, auth.tenantId, seq, ctx);
     return Response.json(result, { headers: seq ? { 'X-Sync-Seq': String(seq) } : {} });

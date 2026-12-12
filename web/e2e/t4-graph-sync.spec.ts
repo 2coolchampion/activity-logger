@@ -32,7 +32,7 @@ test('offline reload preserves edits and requires explicit recovery after a raci
       );
     await post('session/login', { code: servers.code });
     const action = (name: string, input: Record<string, unknown>) =>
-      post('actions/' + name, { ...input, operation_id: crypto.randomUUID() });
+      post('actions/' + name + '?sync=1', { ...input, operation_id: crypto.randomUUID() });
     const { entity_id } = await action('entity_create', {});
     for (const [trait_name, sync_policy, data] of [
       ['#summary', 'eager', 'Start'],

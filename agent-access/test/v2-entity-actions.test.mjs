@@ -77,6 +77,24 @@ test('one authorized operation across the UI, HTTP, CLI and MCP', { timeout: 120
   assert.equal(updated.status, 'updated');
   assert.equal(updated.revision, 2);
   assert.deepEqual(retry, updated);
+  for (const [entity_id, status, strict] of [
+    [created.entity_id, 'conflict', 409],
+    [crypto.randomUUID(), 'not_found', 404],
+  ]) {
+    const payload = { ...update, entity_id, operation_id: crypto.randomUUID() };
+    const receipt = await ui.invoke('entity_update', payload);
+    assert.equal(receipt.status, status);
+    assert.deepEqual(onlyText(await agent.call('entity_update', { ...payload, operation_id: crypto.randomUUID() })), receipt);
+    const response = await fetch(origin + '/v2/actions/entity_update?sync=1', {
+      method: 'POST',
+      headers: { authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, operation_id: crypto.randomUUID() }),
+    });
+    assert.equal(response.status, strict);
+    assert.equal((await response.json()).error, status);
+  }
+  const extended = await fetch(origin + '/v2/actions?sync=1', { headers: { authorization } });
+  assert.ok((await extended.json()).actions.some((a) => a.name === 'trait_put'));
   const stale = await agent.call('entity_update', { ...update, operation_id: crypto.randomUUID() });
   assert.deepEqual(onlyText(stale), { status: 'conflict', entity_id: created.entity_id, current_revision: 2 });
   assert.deepEqual(

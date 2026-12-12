@@ -12,7 +12,7 @@ import {
   type SyncSnapshot,
   type SyncTrait,
 } from '../index.ts';
-import { permissions } from './visibility.ts';
+import { allowed, permissions } from './visibility.ts';
 
 export interface PullOptions {
   afterSeq: number;
@@ -64,7 +64,7 @@ export async function pull(
   const latestSeq = Number(state?.last_seq ?? 0);
   const common = { ...(await partition(auth)), compactionFloorSeq: Number(state?.compaction_floor_seq ?? 0) };
   const args = [...permissions(auth), entityIds, includeLazy];
-  if (!afterSeq || afterSeq < common.compactionFloorSeq || afterSeq > latestSeq) {
+  async function bootstrap(): Promise<SyncPullResponse> {
     const snapshot: SyncSnapshot = {
       entities: [],
       traits: [],
@@ -86,6 +86,7 @@ export async function pull(
     snapshot.lazyTraitsByEntity = lazyIndex(snapshot.traits);
     return { ...common, mode: 'snapshot', snapshotSeq: latestSeq, snapshot };
   }
+  if (!afterSeq || afterSeq < common.compactionFloorSeq || afterSeq > latestSeq) return bootstrap();
   // Bound the raw page before redaction. nextSeq includes invisible changes,
   // while latestSeq can be arbitrarily far beyond this page.
   const { rows } = await db.query(
@@ -95,7 +96,14 @@ export async function pull(
    l.dependency_ids && $2::uuid[] AS excluded,
    ($4::uuid[] IS NULL OR l.entity_id=ANY($4) OR l.record_kind='schema') AS selected,
    ($3 OR NOT l.is_secret) AS readable, l.was_public,
-   r.key IS NOT NULL AND ($3 OR NOT r.is_secret) AND NOT (r.deps && $2) AS visible,
+   r.key IS NOT NULL AND ($3 OR NOT r.is_secret) AND NOT (r.deps && $2)
+   -- The log captured the dependencies of this exact payload. A resolver
+   -- slot can now point elsewhere even though its record key is unchanged.
+   AND NOT EXISTS (
+     SELECT 1 FROM unnest(l.dependency_ids) dep(id)
+     LEFT JOIN entities e ON e.tenant_id=l.tenant_id AND e.entity_id=dep.id
+     WHERE NOT ${allowed('e')}
+   ) AS visible,
    CASE WHEN NOT $5::boolean AND l.record_kind='trait' AND (l.sync_policy='lazy' OR r.policy='lazy')
      THEN l.payload_jsonb-'data' ELSE l.payload_jsonb END AS payload
    FROM page l LEFT JOIN graph_sync_records r ON r.tenant_id=l.tenant_id AND r.key=l.record_key
@@ -105,12 +113,20 @@ export async function pull(
   const entries: SyncDeltaEntry[] = [];
   let refreshSnapshot = false;
   for (const row of rows) {
-    if (row.excluded || !row.selected) continue;
+    if (row.excluded) continue;
+    const removal = (row.op_kind === 'delete' && row.readable) || (!row.readable && row.was_public);
+    if (!row.selected) {
+      // A filtered snapshot may include references to an unselected entity.
+      // Replace it on removal or restoration without exposing that entity's UUID.
+      if (row.record_kind === 'entity' && (removal || (row.refresh_snapshot && row.readable && row.visible)))
+        return bootstrap();
+      continue;
+    }
     const key = { seq: Number(row.seq), recordKey: row.record_key, revision: Number(row.revision) };
     if (row.readable && row.visible && row.op_kind !== 'delete') {
       entries.push({ ...key, recordKind: row.record_kind, opKind: row.op_kind, payload: row.payload });
       if (row.refresh_snapshot) refreshSnapshot = true;
-    } else if ((row.op_kind === 'delete' && row.readable) || (!row.readable && row.was_public)) {
+    } else if (removal) {
       entries.push({ ...key, recordKind: 'tombstone', opKind: 'delete' });
     }
   }

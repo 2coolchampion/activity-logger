@@ -19,7 +19,7 @@ export function notifyTenantSync(
   if (!binding || !seq) return;
   const send = async () => {
     const stub = binding.get(binding.idFromName(tenant));
-    await stub.fetch('https://tenant/notify', { method: 'POST', body: JSON.stringify({ seq }) });
+    await stub.fetch('https://tenant/notify', { method: 'POST', body: JSON.stringify({ seq, tenant }) });
   };
   // A missed hint is repaired by the next pull.
   const pending = send().catch(() => undefined);
@@ -38,7 +38,14 @@ export async function handleSync(request: Request, db: Hyperdrive, auth: ActionA
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket')
       return new Response(null, { status: 426 });
     const stub = env.TENANT_SYNC.get(env.TENANT_SYNC.idFromName(auth.tenantId));
-    return stub.fetch('https://tenant/ws', { headers: { Upgrade: 'websocket' } });
+    const identity = {
+      connectionId: auth.connection.id,
+      expiresAtMs: auth.expiresAtMs,
+      credentialEpoch: auth.credentialEpoch,
+    };
+    return stub.fetch('https://tenant/ws', {
+      headers: { Upgrade: 'websocket', 'X-Tenant': auth.tenantId, 'X-Credential': JSON.stringify(identity) },
+    });
   }
   const ids = z.array(z.uuid()).max(100).safeParse(q.getAll('entity_id'));
   if (!ids.success) throw new ActionValidationError();

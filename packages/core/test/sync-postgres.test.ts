@@ -2,6 +2,8 @@ import { Client } from 'pg';
 import { beforeEach, expect, test } from 'vitest';
 import {
   ActionForbiddenError,
+  applyPull,
+  emptyReplica,
   executeAction,
   graphScopes,
   syncActionRegistry,
@@ -171,4 +173,95 @@ test('an uncommitted sequence remains invisible and rollback leaves no gap', asy
   await create();
   expect(store.syncSeq).toBe(2);
   expect((await db.query('SELECT count(*)::int AS n FROM entities')).rows[0].n).toBe(2);
+});
+
+test('a redirected resolver slot never replays a historical target that is now hidden', async () => {
+  const container_id = await create();
+  const former = await create();
+  const current = await create();
+  const slot = { container_id, slot_key: 'focus' };
+  await call('resolver_slot_upsert', { ...slot, target_entity_id: former });
+  await call('resolver_slot_upsert', { ...slot, target_entity_id: current });
+  await call('entity_update', { entity_id: former, base_revision: 1, is_secret: true });
+  // Bound the page before the entity tombstone. The live slot is public.
+  const options = { afterSeq: 3, limit: 2 };
+  for (const reader of [
+    { ...auth, scopes: ['graph:read'] },
+    { ...auth, excludedEntityIds: [former] },
+  ]) {
+    const delta = await store.pullSync(reader, options);
+    expect(delta).toMatchObject({ mode: 'delta', nextSeq: 5 });
+    expect(JSON.stringify(delta)).not.toContain(former);
+    expect(JSON.stringify(delta)).toContain(current);
+  }
+  expect(JSON.stringify(await store.pullSync(auth, options))).toContain(former);
+});
+
+test.each(['secret', 'deleted'])('filtered replicas drop dependencies when a target becomes %s', async (change) => {
+  const entity_id = await create();
+  const target = await create();
+  const trait_name = '#summary';
+  await call('schema_apply', { trait_name, schema: {} });
+  await call('trait_put', { entity_id, trait_name, scope: 'entity:' + target, data: 'scoped' });
+  await call('edge_create', { source_id: entity_id, target_id: target, relation_type: 'owns' });
+  await call('resolver_slot_upsert', { container_id: entity_id, slot_key: 'focus', target_entity_id: target });
+  const reader = { ...auth, scopes: ['graph:read'] };
+  const filtered = (afterSeq: number) => store.pullSync(reader, { afterSeq, entityIds: [entity_id] });
+  const initial = applyPull(emptyReplica(auth.tenantId, ''), await filtered(0));
+  expect(initial.snapshot.entities).toHaveLength(1);
+  expect(initial.snapshot.edges).toHaveLength(2);
+  expect(initial.snapshot.traits).toHaveLength(1);
+  const input = { entity_id: target, base_revision: 1 };
+  if (change === 'secret') await call('entity_update', { ...input, is_secret: true });
+  else await call('entity_delete', input);
+  const page = await filtered(initial.cursor);
+  const next = applyPull(initial, page);
+  expect(next.snapshot).toMatchObject({ entities: [{ entity_id }], edges: [], traits: [] });
+  expect(JSON.stringify(page)).not.toContain(target);
+  expect(next.cursor).toBe(initial.cursor + 1);
+  if (change === 'secret') {
+    await call('entity_update', { entity_id: target, base_revision: 2, sync_policy: 'lazy' });
+    const hidden = await filtered(next.cursor);
+    expect(hidden).toMatchObject({ mode: 'delta', entries: [] });
+    await call('entity_update', { entity_id: target, base_revision: 3, is_secret: false });
+    const restored = applyPull(next, await filtered(next.cursor));
+    expect(restored.snapshot).toEqual(initial.snapshot);
+  }
+});
+
+test('CAS creation cannot distinguish absent and existing records behind hidden endpoints', async () => {
+  const source_id = await create();
+  const target_id = await create();
+  const trait_name = '#summary';
+  await call('schema_apply', { trait_name, schema: {} });
+  await call('entity_update', { entity_id: target_id, base_revision: 1, is_secret: true });
+  const limited = { ...auth, scopes: ['graph:read', 'graph:write'] };
+  for (const [name, input] of [
+    ['trait_put', { entity_id: source_id, scope: 'entity:' + target_id, trait_name, data: 'draft' }],
+    ['edge_create', { source_id, target_id, relation_type: 'owns' }],
+  ] as const) {
+    const attempt = () => call(name, { ...input, base_revision: 0 }, store, limited);
+    const hidden = { status: 404, code: 'not_found', message: 'Not found.' };
+    await expect(attempt()).rejects.toMatchObject(hidden);
+    await call(name, input);
+    await expect(attempt()).rejects.toMatchObject(hidden);
+  }
+});
+
+test('schema creation and replacement compare the locked active version', async () => {
+  const input = { trait_name: '#summary', base_version: 0, schema: { type: 'string' } };
+  await call('schema_apply', input);
+  await expect(call('schema_apply', { ...input, schema: {} }, peer)).rejects.toMatchObject({
+    status: 409,
+    details: {
+      recordKey: 'schema/#summary',
+      expectedBaseRevision: 0,
+      currentRevision: 1,
+      serverSnapshot: { active_version: 1, schema: input.schema },
+    },
+  });
+  expect(await call('schema_apply', { ...input, base_version: 1 })).toMatchObject({ active_version: 2 });
+  await expect(call('schema_apply', { ...input, base_version: 1 })).rejects.toMatchObject({
+    status: 409, details: { currentRevision: 2 },
+  });
 });

@@ -59,6 +59,7 @@ const common = { operation_id, trait_name: traitName, reason: z.string().optiona
 const applyInput = z.strictObject({
   ...common,
   schema: jsonObject,
+  base_version: z.int32().nonnegative().optional(),
   sync_policy: policy.default('eager'),
   description: z.string().optional(),
 });

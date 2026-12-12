@@ -205,6 +205,21 @@ export class PostgresActionStore implements ActionStore {
     );
   }
 
+  // A single live read covers every subscriber, including policies revoked
+  // outside the Worker and changes made while the Durable Object hibernated.
+  async activeSyncConnections(tenantId: string, ids: string[]) {
+    const { rows } = await this.db.query<{ connection_id: string; epoch: number; scopes: string[] }>(
+      `SELECT p.connection_id, p.credential_epoch::int AS epoch, p.scopes
+       FROM connection_policies p JOIN tenants t USING (tenant_id)
+       WHERE tenant_id=$1 AND p.connection_id=ANY($2::text[])
+         AND p.owner_hash=t.owner_hash AND p.credential_epoch=t.credential_epoch
+         AND p.revoked_at IS NULL AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp())`,
+      [tenantId, ids],
+    );
+    return new Map(rows.filter((r) => validScopes(r.scopes) && r.scopes.includes('graph:read'))
+      .map((r) => [r.connection_id, r.epoch]));
+  }
+
   async verifyConnectionPolicy(auth: ActionAuthContext): Promise<ActionAuthContext> {
     const { rows } = await this.db.query<{ scopes: string[]; excluded_entity_ids: string[] }>(
       `

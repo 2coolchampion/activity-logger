@@ -21,7 +21,7 @@ test('graph pull, visibility, CAS, hibernation and missed notifications', { time
     'Content-Type': 'application/json',
   };
   const post = (name, input = {}) =>
-    fetch(origin + '/v2/actions/' + name, {
+    fetch(origin + '/v2/actions/' + name + '?sync=1', {
       method: 'POST',
       headers,
       body: JSON.stringify({ operation_id: crypto.randomUUID(), ...input }),
@@ -94,4 +94,74 @@ test('graph pull, visibility, CAS, hibernation and missed notifications', { time
   assert.deepEqual(await tick(restarted), { type: 'sync_tick', seq: 7 });
   restarted.close();
   assert.equal((await pull('?after=6')).entries[0].seq, 7);
+});
+
+test('logout, policy expiry, revocation and credential rotation stop socket hints', { timeout: 120000 }, async (t) => {
+  const { worker, db } = await startGraph(t, { tenantSync: true });
+  const { origin } = worker;
+  async function login() {
+    const response = await fetch(origin + '/v2/session/login', {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: worker.ownerCode }),
+    });
+    assert.equal(response.status, 200);
+    return { Origin: origin, Cookie: response.headers.get('set-cookie').split(';')[0], 'Content-Type': 'application/json' };
+  }
+  const writer = await login();
+  const { connection_id } = (await db.query('SELECT connection_id FROM connection_policies')).rows[0];
+  for (const cause of ['logout', 'expiry', 'revocation', 'rotation']) {
+    const headers = await login();
+    const { rows } = await db.query('SELECT last_seq FROM tenant_sync_state');
+    const seq = Number(rows[0]?.last_seq ?? 0);
+    const socket = new WebSocket(origin.replace('http:', 'ws:') + '/v2/sync/ws', {
+      headers: { Origin: origin, Cookie: headers.Cookie },
+    });
+    const [initial] = await once(socket, seq > 0 ? 'message' : 'open', { signal: AbortSignal.timeout(10000) });
+    if (seq > 0) assert.deepEqual(JSON.parse(initial.data), { type: 'sync_tick', seq }, cause);
+    // Exercise both directions of Wrangler's hibernatable socket proxy before revoking access.
+    const pong = once(socket, 'message', { signal: AbortSignal.timeout(10000) });
+    socket.send('ping');
+    assert.equal((await pong)[0].data, 'pong', cause);
+    const events = [];
+    socket.addEventListener('message', ({ data }) => events.push(data));
+    const closed = once(socket, 'close', { signal: AbortSignal.timeout(10000) });
+    if (cause === 'logout') {
+      const response = await fetch(origin + '/v2/session/logout', { method: 'POST', headers });
+      assert.equal(response.status, 200);
+    } else if (cause === 'rotation') {
+      await db.query("UPDATE tenants SET owner_hash='old-owner'");
+      await login();
+    } else {
+      const field = cause === 'expiry' ? 'expires_at' : 'revoked_at';
+      await db.query('UPDATE connection_policies SET ' + field + '=now() WHERE connection_id<>$1', [connection_id]);
+      const response = await fetch(origin + '/v2/actions/entity_create', {
+        method: 'POST', headers: writer, body: JSON.stringify({ operation_id: crypto.randomUUID() }),
+      });
+      assert.equal(response.status, 200);
+    }
+    const [event] = await closed;
+    assert.equal(event.code, 1008, cause);
+    assert.deepEqual(events, [], cause);
+  }
+});
+
+test('socket delivery checks the hibernated credential before every tick', async () => {
+  const { deliver } = await import('../src/sync-sockets.ts');
+  const credential = { connectionId: 'reader', expiresAtMs: Date.now() + 60000, credentialEpoch: 2 };
+  const active = new Map([['reader', 2]]);
+  const events = [];
+  const socket = {
+    deserializeAttachment: () => credential,
+    send: (data) => events.push(JSON.parse(data)),
+    close: (code, reason) => events.push({ code, reason }),
+  };
+  deliver(socket, { seq: 5, active });
+  deliver(socket, { connectionId: 'reader' });
+  deliver(socket, { minCredentialEpoch: 3 });
+  deliver(socket, { seq: 6, active: new Map() });
+  credential.expiresAtMs = Date.now();
+  deliver(socket, { seq: 7, active });
+  const revoked = { code: 1008, reason: 'revoked' };
+  assert.deepEqual(events, [{ type: 'sync_tick', seq: 5 }, revoked, revoked, revoked, revoked]);
 });

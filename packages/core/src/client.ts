@@ -2,6 +2,7 @@ import { assertSafeJsonInput } from './actions/shared.ts';
 import { z } from 'zod';
 import {
   actionRegistry,
+  syncActionRegistry,
   ActionError,
   ActionConflictError,
   ActionNotFoundError,
@@ -48,12 +49,13 @@ export function createUiActionClient(options: ClientOptions) {
         .parse(await request(''));
     },
     async invoke<Name extends ActionName>(name: Name, input: Input<Name>): Promise<Output<Name>> {
-      const action = actionRegistry.get(name);
+      const sync = !actionRegistry.has(name);
+      const action = (sync ? syncActionRegistry : actionRegistry).get(name);
       if (!action) throw new ActionNotFoundError();
       assertSafeJsonInput(input);
       const parsed = action.inputSchema.safeParse(input);
       if (!parsed.success) throw new ActionValidationError();
-      const result = await request('/' + name, JSON.stringify(parsed.data));
+      const result = await request('/' + name + (sync ? '?sync=1' : ''), JSON.stringify(parsed.data));
       return action.outputSchema.parse(result) as Output<Name>;
     },
   };
