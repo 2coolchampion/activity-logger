@@ -1,0 +1,5 @@
+# Sync structured changes through a tenant sequence log
+
+Keep composition, ordering, View rules and other structured changes in Postgres. Check `baseRevision` to reject stale updates and append a monotonic per-tenant `seq` to `sync_log` in the same transaction as each mutation. After commit a hibernating Durable Object per tenant broadcasts only the latest sequence over WebSocket, so missed notifications never determine correctness. [#85](https://github.com/2coolchampion/activity-logger/issues/85) · [#86](https://github.com/2coolchampion/activity-logger/issues/86)
+
+On startup, reconnect or notification, pull changes after the local cursor, falling back to a snapshot after log compaction. The PWA uses an IndexedDB/SQLite read replica for immediate search, layout and previews, with a persistent IndexedDB outbox for reloads and brief outages. A generic schema or Entity `sync_policy` defaults to `eager` for current state and summaries, while bulky histories such as `#run-log` load on demand as `lazy`. [#89](https://github.com/2coolchampion/activity-logger/issues/89)

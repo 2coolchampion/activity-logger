@@ -1,0 +1,3 @@
+# Verify critical transitions with pure TypeScript models
+
+Model cursor and outbox recovery with revision conflicts, Span promotion and reconciliation, deletion impact choices and Playbook transitions as pure TypeScript state machines. Pair `fast-check` model tests in Vitest CI with deterministic breadth-first or depth-first exploration to expose failing interleavings, unreachable states and deadlocks without requiring the Spock DSL. In Phase 3, check actual `#run-log` traces against invariants such as a passing canary before every automatic model switch. [#89](https://github.com/2coolchampion/activity-logger/issues/89)

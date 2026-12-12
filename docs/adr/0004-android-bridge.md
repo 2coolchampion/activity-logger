@@ -1,0 +1,7 @@
+# Preserve Android journal sync through a graph adapter
+
+Migrate synced `RELEASE_SYNC` notes one-to-one from D1 to global `#text-note` Entities, retaining provenance, retired IDs and `client:android` metadata for legacy IDs, formatting, history and revisions. Keep `/v1/journal-staging/*` behind `android-journal-adapter.ts` so installed clients retain snapshot and cursor pulls, idempotent batch pushes, whole-note `baseRevision` checks and explicit conflict recovery. The phone still owns its offline journal and keeps SQLite and Drive v1/v2 restore unchanged. [#83](https://github.com/2coolchampion/activity-logger/issues/83) · [#90](https://github.com/2coolchampion/activity-logger/issues/90)
+
+Each journal has one write authority. At cutover, briefly fence writes, verify the final delta and switch `android-journal-adapter.ts` and legacy note tools together behind one flag, retaining D1 recovery data. Before any rollback, reconcile all accepted writes and authorization state and never route traffic back to a stale D1 copy.
+
+The [installed client](../../app/src/main/java/io/github/twocoolchampion/activitylogger/JournalNoteTransactions.kt) skips remote deletions and changes without provenance, and clears formatting on pulled edits. Append web and MCP edits with verified provenance to the Android change feed. Apply accepted phone edits as patches through the [text coordinator](0006-text-streams.md) to preserve rich content and Span anchors.
