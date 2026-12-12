@@ -1,7 +1,9 @@
+import { notifyTenantSync } from './v2-sync-http';
 import { handleStep0Request, type Step0Env } from './step0-routes';
 import { createAccessWorker, type AccessEnv } from './access-worker';
 import { ownerCodePattern } from './owner-auth';
-import { releaseStage, releaseStagingPath } from './release-staging';
+import { androidStage, androidJournal } from './android-journal-adapter';
+import { releaseStagingPath } from './release-staging';
 
 export { Step0TextStreamDurableObject } from './step0-text-stream-do';
 
@@ -32,7 +34,8 @@ const requiredSchema = JSON.stringify({
   synced_read_grants: ['id', 'owner', 'connection', 'journal', 'dataset', 'label', 'approved_at_ms', 'expires_at_ms', 'revoked_at_ms'],
 });
 
-const access = createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC_JOURNAL: journal, RELEASE_SYNC: db }) => {
+const access = createAccessWorker<Env>(async (env) => {
+  const { GRAPH_DB, RELEASE_SYNC_READS, RELEASE_SYNC_JOURNAL: journal, RELEASE_SYNC: db } = env;
   if (RELEASE_SYNC_READS !== 'true' || !db || !journal || !/^[A-Za-z0-9_-]{1,128}$/.test(journal)) return;
   try {
     // A migrated database still needs the configured journal's manifest. Its active
@@ -46,7 +49,8 @@ const access = createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC
                 WHERE name IN (SELECT value FROM json_each(required.value))) <> json_array_length(required.value)
         )`)
       .bind(journal, requiredSchema).first<{ ready: number }>();
-    if (provisioned?.ready === 1) return { db, journal, mode: 'release' };
+    if (provisioned?.ready === 1) return { ...await androidJournal(db, journal, GRAPH_DB,
+      (tenant, seq) => notifyTenantSync(env, tenant, seq)), mode: 'release' };
   } catch {
     // Leave synced access unavailable if the journal binding or schema cannot be verified.
     return;
@@ -68,7 +72,8 @@ export default {
     }
     const origin = request.headers.get('Origin');
     if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
-    return releaseStage(request, env.RELEASE_SYNC, journal, code);
+    return androidStage(request, env.RELEASE_SYNC, journal, code, env.GRAPH_DB,
+      (tenant, seq) => notifyTenantSync(env, tenant, seq, ctx));
   },
 } satisfies ExportedHandler<Env>;
 export { TenantSyncDurableObject } from './tenant-sync-do';

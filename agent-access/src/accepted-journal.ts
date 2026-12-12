@@ -87,37 +87,39 @@ export async function readAcceptedSnapshot(db: D1Database, journalId: string, vi
 
 async function acceptedChanges(db: D1Database, rows: FeedRow[]) {
   const migrations = await readMigrationPayloads(db, rows);
-  return rows.map((row, index) => {
-    if (row.text === null) return tombstone(row.note_id, row.revision);
-    const migration = migrations.get(index);
-    const provenance = row.created_by_connection ? (
-      row.operation_kind === 'edit' ? {
-        connectionId: row.created_by_connection,
-        clientName: row.created_by_client ?? null,
-        label: row.created_by_label ?? null,
-        createdAtMs: row.created_at_ms ?? null,
-        editedAtMs: row.edited_at_ms ?? null,
-        sourceEditedAtMs: row.source_created_at_ms ?? null,
-        acceptedAtMs: row.accepted_at_ms ?? null,
-        captureZone: row.capture_zone ?? null,
-      } : {
-        connectionId: row.created_by_connection,
-        clientName: row.created_by_client ?? null,
-        label: row.created_by_label ?? null,
-        createdAtMs: row.created_at_ms ?? null,
-        sourceCreatedAtMs: row.source_created_at_ms ?? null,
-        acceptedAtMs: row.accepted_at_ms ?? null,
-        captureZone: row.capture_zone ?? null,
-      }
-    ) : undefined;
-    return {
-      noteId: row.note_id,
-      revision: row.revision,
-      text: row.text,
-      ...(migration ? { migration } : {}),
-      ...(provenance ? { provenance } : {}),
-    };
-  });
+  return rows.map((row, index) => acceptedChange(row, migrations.get(index)));
+}
+
+export function acceptedChange(row: FeedRow, migration?: unknown) {
+  if (row.text === null) return tombstone(row.note_id, row.revision);
+
+  const provenance = row.created_by_connection ? (
+    row.operation_kind === 'edit' ? {
+      connectionId: row.created_by_connection,
+      clientName: row.created_by_client ?? null,
+      label: row.created_by_label ?? null,
+      createdAtMs: row.created_at_ms ?? null,
+      editedAtMs: row.edited_at_ms ?? null,
+      sourceEditedAtMs: row.source_created_at_ms ?? null,
+      acceptedAtMs: row.accepted_at_ms ?? null,
+      captureZone: row.capture_zone ?? null,
+    } : {
+      connectionId: row.created_by_connection,
+      clientName: row.created_by_client ?? null,
+      label: row.created_by_label ?? null,
+      createdAtMs: row.created_at_ms ?? null,
+      sourceCreatedAtMs: row.source_created_at_ms ?? null,
+      acceptedAtMs: row.accepted_at_ms ?? null,
+      captureZone: row.capture_zone ?? null,
+    }
+  ) : undefined;
+  return {
+    noteId: row.note_id,
+    revision: row.revision,
+    text: row.text,
+    ...(migration ? { migration } : {}),
+    ...(provenance ? { provenance } : {}),
+  };
 }
 
 export function tombstone(noteId: string, revision: number) {

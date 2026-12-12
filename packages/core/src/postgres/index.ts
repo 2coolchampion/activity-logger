@@ -1,14 +1,16 @@
+import { publishGraphEdit } from './android-graph.ts';
 import { PostgresTextStreams } from './text-streams.ts';
 export type { StreamJob } from './text-streams.ts';
 import { pull, lazy, partition, requireRead, type PullOptions } from './sync-read.ts';
 import { SyncWriter, lockSequence } from './sync-write.ts';
-import { allowed, permissions } from './visibility.ts';
+import { allowed, graphVisible, permissions } from './visibility.ts';
 import { edgeStore } from './edges.ts';
 import { traitStore } from './traits.ts';
 import { schemaStore } from './schemas.ts';
 import { Client } from 'pg';
 import {
   ActionAuthError,
+  ActionConflictError,
   ActionForbiddenError,
   validScopes,
   type ActionAuthContext,
@@ -66,8 +68,23 @@ export class PostgresActionStore implements ActionStore {
   get syncSeq() {
     return this.writer.seq;
   }
-  prepareMutation(...args: Parameters<SyncWriter['prepare']>) {
-    return this.writer.prepare(...args);
+  async prepareMutation(...args: Parameters<SyncWriter['prepare']>) {
+    await this.writer.prepare(...args);
+    const [auth, input] = args;
+    if (typeof input.entity_id !== 'string') return;
+    const metadata = input.trait_name === '#android-note-meta' || input.trait_name === '#text-note';
+    if (!metadata && input.is_secret === undefined && !args[2]) return;
+    // The legacy reader has no graph visibility model. Do not allow a
+    // policy change on a mapped note or its Spans while D1 serves reads.
+    const blocked = await this.db.query(
+      `SELECT 1 FROM android_notes n JOIN android_journal_authority a USING(tenant_id,journal)
+       WHERE n.tenant_id=$1 AND ((n.entity_id=$2 AND $3::boolean) OR
+         ((a.authority<>'postgres' OR NOT a.active) AND (n.entity_id=$2 OR EXISTS (
+           SELECT 1 FROM entity_text_spans m WHERE m.tenant_id=n.tenant_id AND m.entity_id=n.entity_id
+           AND m.span_entity_id=$2)))) LIMIT 1`,
+      [auth.tenantId, input.entity_id, metadata],
+    );
+    if (blocked.rowCount) throw new ActionConflictError('Journal record is managed by the bridge.');
   }
   deleteRecord(...args: Parameters<SyncWriter['remove']>) {
     return this.writer.remove(...args);
@@ -259,6 +276,9 @@ export class PostgresActionStore implements ActionStore {
   }
 
   async recordOperation(auth: ActionAuthContext, id: string, op: Operation) {
+    const archived = op.replayMeta?.entityIds?.[0];
+    if (archived && op.actionName === 'entity_delete' && op.response.status === 'deleted')
+      await publishGraphEdit(this.db, auth, archived, null, id);
     await this.writer.append(auth, id, op);
     await this.saveOperation(auth,id,op);
   }
@@ -307,8 +327,8 @@ export class PostgresActionStore implements ActionStore {
 
   async findEntity(tenant: string, id: string, lock: boolean) {
     const result = await this.db.query<Row>(
-      `SELECT ${entityFields} FROM entities
-      WHERE tenant_id=$1 AND entity_id=$2 AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`,
+      `SELECT ${entityFields} FROM entities e
+      WHERE tenant_id=$1 AND entity_id=$2 AND ${graphVisible('e')} AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`,
       [tenant, id],
     );
     return result.rows[0] && entity(result.rows[0]);
@@ -335,3 +355,4 @@ export class PostgresActionStore implements ActionStore {
     return entity(result.rows[0]);
   }
 }
+export * from './android-import.ts';

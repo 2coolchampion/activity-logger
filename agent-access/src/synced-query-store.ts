@@ -19,7 +19,10 @@ export type Connection = {
   clientName?: string;
   ownerLabel?: string | null;
 };
-export type SyncedJournal = { db: D1Database; journal: string };
+export type SyncedJournal = {
+  db: D1Database; journal: string;
+  postgres?: SyncedStore;
+};
 
 type CreatedSyncedNote = {
   note_id: string;
@@ -497,3 +500,9 @@ export async function editSyncedNote(
     },
   };
 }
+
+export const legacySyncedStore = {
+  ownerReview, ownerDecision, grantReadAccess, listGrants, renameGrant, revokeGrant,
+  makeRequest, startExecution, pageExecution, readExecution, createSyncedNote, editSyncedNote,
+};
+export type SyncedStore = typeof legacySyncedStore;

@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import { escapeHtml, labelHasControlCharacters, matchesOwnerCode, ownerId } from './owner-auth';
 import { ownerPage, ownerProof, readOwnerForm } from './owner-forms';
-import { approvalWindowMs, grantPath, listGrants, renameGrant, revokeGrant, type SyncedJournal } from './synced-query-store';
+import { approvalWindowMs, grantPath, type SyncedJournal, legacySyncedStore } from './synced-query-store';
 
 const grantId = z.uuid();
 const grantLabel = z.string().trim().min(1).max(120).refine((value) => !labelHasControlCharacters.test(value));
 
 export async function manageSyncedReadGrants(request: Request, url: URL, journal: SyncedJournal, code: string) {
+  const { listGrants, renameGrant, revokeGrant } = journal.postgres ?? legacySyncedStore;
   if (url.search) return page('<p>Page unavailable.</p>', 404);
   if (request.method === 'GET') return page(`
     <p>Enter your Activity Logger owner access code to see current grants.</p>

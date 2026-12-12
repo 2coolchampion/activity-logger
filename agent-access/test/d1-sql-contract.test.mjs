@@ -128,7 +128,7 @@ async function replacementObjects(db) {
 test('replays every RELEASE_SYNC migration and matches the D1 batch contract', async (t) => {
   const db = openDb(t);
   const versions = db.migrate(syncMigrations).map((file) => Number(file.slice(0, 4)));
-  assert.deepEqual(versions, Array.from({ length: 12 }, (_, index) => index + 1));
+  assert.deepEqual(versions, Array.from({ length: 13 }, (_, index) => index + 1));
   assert.deepEqual(await replacementObjects(db), []);
   assert.deepEqual((await db.prepare('PRAGMA foreign_key_check').all()).results, []);
 

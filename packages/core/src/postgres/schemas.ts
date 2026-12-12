@@ -3,7 +3,7 @@ import type { Client } from 'pg';
 import { ActionConflictError, recordKey, satisfiesScopes, ActionValidationError, type SchemaActionStore } from '../index.ts';
 type Schemas = SchemaActionStore['schemas'];
 type Listed = Awaited<ReturnType<Schemas['list']>>[number];
-export function schemaStore(db: Client): Schemas {
+export function schemaStore(db: Client, registeringAndroid = false): Schemas {
   return {
     // Replay only needs current visibility. Never put payloads in schema receipts.
     async candidates(auth, name, includeData) {
@@ -56,6 +56,13 @@ export function schemaStore(db: Client): Schemas {
       const author = [actorId, connection.id, connection.clientName, connection.label];
       // Serialize even the first publication. Trait writes hold FOR SHARE on the active pointer.
       await db.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))', key);
+      if (
+        !registeringAndroid &&
+        ['#text-note', '#android-note-meta'].includes(input.trait_name) &&
+        (await db.query('SELECT 1 FROM android_journal_authority WHERE tenant_id=$1 LIMIT 1', [tenantId]))
+          .rowCount
+      )
+        throw new ActionConflictError('Schema managed by the Android journal.');
       const previous = (
         await db.query(
           'SELECT active_version FROM trait_schemas WHERE tenant_id=$1 AND trait_name=$2 FOR UPDATE',
