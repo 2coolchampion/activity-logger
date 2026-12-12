@@ -66,6 +66,14 @@ Pull `GET /v2/sync?after=0` for bootstrap. Persist each page with its cursor, us
 
 Run `npm run build:web` at the repository root, then `npm run test:e2e -- t4-graph-sync.spec.ts` in `web/` with the disposable Postgres service described below and Chrome installed.
 
+### Live text and Span promotion
+
+Apply migration 0004 before enabling the graph routes. Bind both `TEXT_STREAMS` and `TENANT_SYNC` using the deployment template. Grant the runtime role SELECT on the replacement `graph_sync_records` view, `text_projection_integrity` and `text_projection_state`, plus SELECT, INSERT and UPDATE on `entity_text_streams`, `entity_text_spans` and `text_stream_commits`.
+
+Open `/?text=1` on the same origin, sign in with explicit secret access and create or select an Entity. The two editors share a stream and keep separate undo histories. Select a character to promote a Span. Streamer Mode replaces the live editors with read-only filtered projections. The tab keeps unacknowledged changes in session storage for reconnect and reload. Sign out after the changes finish syncing.
+
+Use `text_read`, `text_search`, `text_patch` and `text_promote` through the existing action clients or MCP. A first patch starts at revision 0. Write offsets are half-open UTF-16 ranges in the caller's projection. Restricted callers cannot change a redaction marker. Retry a write with the same operation ID and payload. A 409 requires reading the new revision and reviewing the range. A 503 `projection_pending` means no verified projection is available. This includes an Entity that has never received a patch. The coordinator retries interrupted commits by alarm. A persistent integrity failure requires investigation before returning text.
+
 ## Run local checks and tests
 
 Use Node.js 22.18 or later. On a clean checkout, run `npm ci` at the repository root for the linked core and text-stream workspaces, then run these commands from `agent-access/`.

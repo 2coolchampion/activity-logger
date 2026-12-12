@@ -8,14 +8,17 @@ import { createRehearsal } from './release-rehearsal-worker.mjs';
 
 // Hyperdrive reconstructs the connection URL. A disposable login keeps search_path
 // scoped to this test even when URL options are stripped.
-export async function startGraph(t, { tenantSync = false } = {}) {
+export async function startGraph(t, { tenantSync = false, textStreams = false } = {}) {
   const url = new URL(process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres');
   const db = new Client({ connectionString: url.href });
   await db.connect();
   const schema = 'actions_' + randomBytes(12).toString('hex');
   const dir = await mkdtemp(join(tmpdir(), 'graph-'));
+  let worker;
   t.after(async () => {
     try {
+      // Hooks run FIFO, so stop alarms before dropping the schema they query.
+      await worker?.stop();
       await db.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       await db.query(`DROP ROLE IF EXISTS ${schema}`);
     } finally {
@@ -32,13 +35,13 @@ export async function startGraph(t, { tenantSync = false } = {}) {
   await db.query(`GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA ${schema} TO ${schema}`);
   await db.query(`SET search_path TO ${schema}`);
   const config = JSON.parse(await readFile('wrangler.release-rehearsal.jsonc', 'utf8'));
-  if (tenantSync) {
+  if (tenantSync || textStreams) {
     const local = JSON.parse(await readFile('wrangler.jsonc', 'utf8'));
     config.durable_objects = local.durable_objects;
     config.migrations = local.migrations;
     await db.query(`GRANT DELETE ON traits, edges TO ${schema}`);
   }
-  config.main = resolve(config.main);
+  config.main = resolve(textStreams ? 'test/text-crash-worker.mjs' : config.main);
   config.d1_databases[0].migrations_dir = resolve('fixture-migrations');
   config.vars.GRAPH_ACTIONS_ENABLED = 'true';
   config.hyperdrive = [
@@ -46,7 +49,7 @@ export async function startGraph(t, { tenantSync = false } = {}) {
   ];
   const path = join(dir, 'wrangler.json');
   await writeFile(path, JSON.stringify(config), { mode: 0o600 });
-  const worker = await createRehearsal(t, path);
+  worker = await createRehearsal(t, path);
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', resolve('fixtures/release-rehearsal.sql'));
   await worker.start();

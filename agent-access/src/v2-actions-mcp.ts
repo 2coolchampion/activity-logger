@@ -1,3 +1,4 @@
+import { textAction } from './v2-text-http';
 import { notifyTenantSync } from './v2-sync-http';
 import {
   ActionError,
@@ -15,7 +16,7 @@ export function registerGraphTools(
   server: McpServer,
   db: Hyperdrive,
   auth: ActionAuthContext,
-  env: Partial<Pick<DeployEnv, 'TENANT_SYNC'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
+  env: Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
   ctx: ExecutionContext,
 ) {
   if (satisfiesScopes(auth.scopes, ['graph:read'])) {
@@ -29,6 +30,7 @@ export function registerGraphTools(
     });
   }
   for (const action of listAuthorizedActions(actionRegistry, auth.scopes)) {
+    if (!env.TEXT_STREAMS && action.name.startsWith('text_')) continue;
     server.registerTool(
       action.name,
       {
@@ -40,11 +42,13 @@ export function registerGraphTools(
       async (input) => {
         try {
           assertSafeJsonInput(input);
-          const validated = await withStore(db, async (store) => {
-            const result = await executeAction(actionRegistry, action.name, input, auth, store);
-            await notifyTenantSync(env, auth.tenantId, store.syncSeq, ctx);
-            return result;
-          });
+          const validated = action.name.startsWith('text_')
+            ? await textAction(env, db, auth, action.name, input)
+            : await withStore(db, async (store) => {
+                const result = await executeAction(actionRegistry, action.name, input, auth, store);
+                await notifyTenantSync(env, auth.tenantId, store.syncSeq, ctx);
+                return result;
+              });
           return {
             content: [{ type: 'text', text: JSON.stringify(validated) }],
             structuredContent: validated,

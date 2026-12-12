@@ -1,5 +1,6 @@
 import type { Client } from 'pg';
 import {
+  ActionError,
   ActionConflictError,
   ActionNotFoundError,
   canReadSecrets,
@@ -50,19 +51,71 @@ export class SyncWriter {
     ).rows[0];
   }
 
+  private async verifyProjections(tenant: string, ids: string[]) {
+    const result = await this.db.query(
+      `SELECT 1 FROM text_projection_state s
+       WHERE s.tenant_id=$1 AND s.entity_id=ANY($2::uuid[]) AND
+       (s.projection_status<>'ready' OR s.accepted_revision<>s.projected_revision
+        OR s.intact IS NOT TRUE) LIMIT 1`,
+      [tenant, ids],
+    );
+    if (result.rowCount) throw new ActionError(503, 'projection_pending', 'Text projection pending.');
+  }
+
+  // Persist overlap before sealing, including visibility changes to a Span Entity.
+  async sealProjection(tenant: string, id: string) {
+    await this.db.query(
+      `UPDATE entity_text_spans m SET label_redacted=true
+       WHERE m.tenant_id=$1 AND m.entity_id=$2 AND NOT m.label_redacted AND EXISTS (
+         SELECT 1 FROM entity_text_spans r JOIN entities p ON p.tenant_id=r.tenant_id AND p.entity_id=r.span_entity_id
+         WHERE r.tenant_id=m.tenant_id AND r.entity_id=m.entity_id
+         AND (r.is_secret OR p.is_secret OR p.deleted_at IS NOT NULL)
+         AND r.start_utf16<m.end_utf16 AND m.start_utf16<r.end_utf16)`,
+      [tenant, id],
+    );
+    await this.db.query(
+      `UPDATE entity_text_streams s SET projection_digest=i.digest
+      FROM text_projection_integrity i WHERE s.tenant_id=$1 AND s.entity_id=$2
+      AND s.tenant_id=i.tenant_id AND s.entity_id=i.entity_id`,
+      [tenant, id],
+    );
+  }
+
   async prepare(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean) {
     // Serialize before taking any endpoint locks. The counter and receipt
     // become visible together only when the surrounding transaction commits.
     await lockSequence(this.db, auth.tenantId);
     const key = identity(input);
     const row = (this.previous = key ? await this.lookup(auth.tenantId, key) : undefined);
-    if (!strict) return;
     if (
       row &&
       ((row.is_secret && !canReadSecrets(auth.scopes)) ||
         auth.excludedEntityIds.some((id) => row.deps.includes(id.toLowerCase())))
+    ) {
+      if (strict) throw new ActionNotFoundError();
+      return;
+    }
+    const affected = new Set(row?.deps ?? []);
+    for (const key of ['entity_id', 'source_id', 'target_id', 'container_id', 'target_entity_id']) {
+      if (typeof input[key] === 'string') affected.add(input[key]);
+    }
+    if (typeof input.scope === 'string' && input.scope.startsWith('entity:'))
+      affected.add(input.scope.slice(7));
+    if (affected.size) await this.verifyProjections(auth.tenantId, [...affected]);
+    if (
+      strict &&
+      row?.kind === 'entity' &&
+      (!canReadSecrets(auth.scopes) || auth.excludedEntityIds.length > 0) &&
+      (
+        await this.db.query(
+          `SELECT 1 FROM entity_text_spans m JOIN entities e ON e.tenant_id=m.tenant_id AND e.entity_id=m.span_entity_id
+       WHERE m.tenant_id=$1 AND m.entity_id=$2 AND ((NOT $4 AND (m.is_secret OR e.is_secret OR e.deleted_at IS NOT NULL)) OR e.entity_id=ANY($3::uuid[])) LIMIT 1`,
+          [auth.tenantId, row.entity_id, auth.excludedEntityIds, canReadSecrets(auth.scopes)],
+        )
+      ).rowCount
     )
       throw new ActionNotFoundError();
+    if (!strict) return;
     const base = Number(input.base_revision);
     // A missing and a protected record must be indistinguishable.
     if (!row && base !== 0) throw new ActionNotFoundError();
@@ -106,11 +159,21 @@ export class SyncWriter {
     return { revision, meta: { entityIds: row.deps, sawSecret: row.is_secret } };
   }
 
-  async append(auth: ActionAuthContext, id: string, { actionName, response }: Operation) {
+  async append(
+    auth: ActionAuthContext,
+    id: string,
+    { actionName, response }: Pick<Operation, 'actionName' | 'response'>,
+    created = false,
+  ) {
     if (response.status === 'not_found' || response.status === 'conflict') return;
     const deleted = response.status === 'deleted';
-    const old = this.previous;
-    const row = deleted ? old : await this.lookup(auth.tenantId, identity(response));
+    const old = created || actionName === 'text_stream' ? undefined : this.previous;
+    const row = deleted
+      ? old
+      : await this.lookup(
+          auth.tenantId,
+          actionName === 'text_stream' ? 'text/' + response.entity_id : identity(response),
+        );
     if (!row) throw new Error('Missing mutated graph record');
     const op = deleted ? 'delete' : row.kind === 'schema' ? actionName : 'upsert';
     const refresh =
@@ -143,5 +206,31 @@ export class SyncWriter {
       ],
     );
     this.seq = Number(result.rows[0].seq);
+    // A Span Entity's visibility is also part of its parent's read model.
+    // Publish a fresh invalidation even when the child itself is now hidden.
+    if (row.kind === 'entity' && old && (deleted || old.is_secret !== row.is_secret)) {
+      const parents = await this.db.query(
+        `SELECT DISTINCT m.entity_id FROM entity_text_spans m
+        JOIN entities e USING(tenant_id,entity_id)
+        WHERE m.tenant_id=$1 AND m.span_entity_id=$2 AND e.deleted_at IS NULL`,
+        [auth.tenantId, row.entity_id],
+      );
+      for (const parent of parents.rows) {
+        await this.verifyProjections(auth.tenantId, [parent.entity_id]);
+        // Redaction changes edit coordinates even when the Loro image is
+        // unchanged. Serialize the new revision with ordinary text commits.
+        await this.db.query(
+          `WITH advanced AS (
+             UPDATE entity_text_streams SET accepted_revision=accepted_revision+1,
+               projected_revision=projected_revision+1,updated_at=now()
+             WHERE tenant_id=$1 AND entity_id=$2 RETURNING projected_revision
+           ) INSERT INTO text_stream_commits(tenant_id,entity_id,operation_id,revision,response_json)
+             SELECT $1,$2,$3,projected_revision,jsonb_build_object('visibility',true) FROM advanced`,
+          [auth.tenantId, parent.entity_id, id],
+        );
+        await this.sealProjection(auth.tenantId, parent.entity_id);
+        await this.append(auth, id, { actionName: 'text_stream', response: parent });
+      }
+    }
   }
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { recordKey, type SyncReplicaState, type SyncTrait } from '@activity-logger/core/sync';
 import { createWebActions } from './v2-actions';
-import { openReplica, loadReplica } from './sync/replica-db';
+import { clearTextQueues, openReplica, loadReplica } from './sync/replica-db';
 import { createSyncEngine, sessionExpired } from './sync/sync-engine';
 
 const partitionKey = 'activity-graph-session';
@@ -78,7 +78,10 @@ export default function SyncWorkspace() {
       engine.current = createSyncEngine(db, cached, (next, label) => {
         if (next)
           sessionStorage.setItem(partitionKey, JSON.stringify([next.tenantId, next.policyFingerprint]));
-        else sessionStorage.removeItem(partitionKey);
+        else {
+          sessionStorage.removeItem(partitionKey);
+          if (label === 'Sign in' || label === sessionExpired) clearTextQueues(sessionStorage);
+        }
         setState(next);
         setStatus(label);
       });
@@ -148,7 +151,7 @@ export default function SyncWorkspace() {
         <button onClick={() => {
           if ((!state.outbox.length && !conflicts.length) ||
             window.confirm('Signing out deletes pending edits and conflicts on this device. Sign out?'))
-            void run(sync.logout());
+            void run(sync.logout().then(() => clearTextQueues(sessionStorage)));
         }}>
           Sign out
         </button>

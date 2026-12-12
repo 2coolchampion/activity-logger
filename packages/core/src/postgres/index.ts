@@ -1,3 +1,5 @@
+import { PostgresTextStreams } from './text-streams.ts';
+export type { StreamJob } from './text-streams.ts';
 import { pull, lazy, partition, requireRead, type PullOptions } from './sync-read.ts';
 import { SyncWriter, lockSequence } from './sync-write.ts';
 import { allowed, permissions } from './visibility.ts';
@@ -55,6 +57,7 @@ function entity(row: Row): Entity {
 
 export class PostgresActionStore implements ActionStore {
   readonly schemas;
+  readonly text;
   readonly traits;
   readonly edges;
   readonly graphRead;
@@ -71,6 +74,7 @@ export class PostgresActionStore implements ActionStore {
   }
   constructor(db: Client) {
     this.writer = new SyncWriter(db);
+    this.text = new PostgresTextStreams(db, this.writer, this);
     this.db = db;
     this.graphRead = {
       entities: async (auth: ActionAuthContext, ids: string[]) => {
@@ -115,7 +119,7 @@ export class PostgresActionStore implements ActionStore {
     });
   }
   pullSync(auth: ActionAuthContext, options: PullOptions) {
-    return this.readSync(auth, (verified) => pull(this.db, verified, options));
+    return this.readSync(auth, (verified) => pull(this.db, verified, options, this.text.checkRevision));
   }
   lazyResponse(auth: ActionAuthContext, id: string, names?: string[]) {
     return this.readSync(auth, async (verified) => ({
@@ -256,6 +260,10 @@ export class PostgresActionStore implements ActionStore {
 
   async recordOperation(auth: ActionAuthContext, id: string, op: Operation) {
     await this.writer.append(auth, id, op);
+    await this.saveOperation(auth,id,op);
+  }
+
+  async saveOperation(auth: ActionAuthContext, id: string, op: Operation) {
     const { connection } = auth;
     await this.db.query(
       `INSERT INTO action_operations

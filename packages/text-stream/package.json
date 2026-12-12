@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./loro": "./src/loro-adapter.ts",
+    "./contract": "./src/contract.ts",
     "./postgres": "./src/postgres-projection.ts"
   },
   "scripts": {

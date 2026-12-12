@@ -60,5 +60,5 @@ export async function createRehearsal(t, config, entry) {
     }
     throw new Error('The local release rehearsal Worker did not start');
   }
-  return { dir, origin, ownerCode, fixtureKey, start, wrangle, wrangleAsync };
+  return { dir, origin, ownerCode, fixtureKey, start, stop, wrangle, wrangleAsync };
 }

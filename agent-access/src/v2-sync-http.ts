@@ -1,3 +1,4 @@
+import { checkStream } from './v2-text-http';
 import {
   ActionForbiddenError,
   ActionValidationError,
@@ -7,7 +8,7 @@ import {
 import { z } from 'zod';
 import { withStore } from './owner-session';
 
-type SyncEnv = Partial<Pick<DeployEnv, 'TENANT_SYNC'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>;
+type SyncEnv = Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>;
 
 export function notifyTenantSync(
   env: SyncEnv,
@@ -30,6 +31,8 @@ export function notifyTenantSync(
 export async function handleSync(request: Request, db: Hyperdrive, auth: ActionAuthContext, env: SyncEnv) {
   if (!satisfiesScopes(auth.scopes, ['graph:read'])) throw new ActionForbiddenError();
   const { pathname, searchParams: q } = new URL(request.url);
+  if (q.get('streamer_mode') === '1')
+    auth = { ...auth, scopes: auth.scopes.filter((s) => s !== 'graph:read-secret') };
   if (request.method !== 'GET') return new Response(null, { status: 405 });
   if (pathname === '/v2/sync/ws') {
     if (auth.transport === 'ui' && request.headers.get('Origin') !== env.PUBLIC_ORIGIN)
@@ -60,14 +63,15 @@ export async function handleSync(request: Request, db: Hyperdrive, auth: ActionA
   if (pathname !== '/v2/sync') return new Response(null, { status: 404 });
   const include = q.get('include_lazy') ?? 'false';
   if (!['true', 'false', '1', '0'].includes(include)) throw new ActionValidationError();
-  return Response.json(
-    await withStore(db, (s) =>
-      s.pullSync(auth, {
-        afterSeq: Number(q.get('after') ?? 0),
-        limit: q.has('limit') ? Number(q.get('limit')) : undefined,
-        includeLazy: include === 'true' || include === '1',
-        entityIds: ids.data.length ? ids.data : undefined,
-      }),
-    ),
-  );
+  const page = await withStore(db, (s) => {
+    if (env.TEXT_STREAMS)
+      s.text.checkRevision = (id, revision) => checkStream(env, auth, id, revision);
+    return s.pullSync(auth, {
+      afterSeq: Number(q.get('after') ?? 0),
+      limit: q.has('limit') ? Number(q.get('limit')) : undefined,
+      includeLazy: include === 'true' || include === '1',
+      entityIds: ids.data.length ? ids.data : undefined,
+    });
+  });
+  return Response.json(page);
 }

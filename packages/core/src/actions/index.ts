@@ -1,3 +1,4 @@
+import { textActionModule } from './text-streams.ts';
 import { syncActions } from './sync.ts';
 import { entityActionModule } from './entities.ts';
 import { schemaActionModule } from './schemas.ts';
@@ -7,6 +8,7 @@ import { graphReadActionModule } from './graph-read.ts';
 import { createActionRegistry } from './registry.ts';
 
 export * from './contract.ts';
+export * from './text-streams.ts';
 export * from './registry.ts';
 export {
   entityActionModule,
@@ -26,6 +28,7 @@ export const actionModules = [
   traitActionModule,
   edgeActionModule,
   graphReadActionModule,
+  textActionModule,
 ] as const;
 export const actionRegistry = createActionRegistry(actionModules);
 export const syncActionRegistry: typeof actionRegistry = new Map([
