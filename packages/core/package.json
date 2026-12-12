@@ -8,6 +8,7 @@
     "./actions": "./src/actions/index.ts",
     "./actions/entities": "./src/actions/entities.ts",
     "./scopes": "./src/scopes.ts",
+    "./layout": "./src/layout/index.ts",
     "./sync": "./src/sync-protocol.ts",
     "./secret-redaction": "./src/secret-redaction.ts",
     "./text-stream-model": "./src/text-stream-protocol.ts",

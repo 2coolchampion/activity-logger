@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
 
+const CanvasWorkspace = lazy(() => import('./canvas/CanvasWorkspace'));
 const TextWorkspace = lazy(() => import('./TextWorkspace'));
 const SyncWorkspace = lazy(() => import('./SyncWorkspace'));
 const Workspace = lazy(() => import('./Workspace'));
@@ -8,11 +9,15 @@ export default function App() {
   const query = new URLSearchParams(location.search);
   const enabled = import.meta.env.VITE_STEP0_ENABLED === 'true' || query.get('step0') === '1';
   return (
-    <main>
+    <main className={query.get('canvas') === '1' ? 'canvas-shell' : undefined}>
       <div className="brand">
         <img src="/journal.svg" width="32" alt="" /> Activity Logger
       </div>
-      {query.get('text') === '1' ? (
+      {query.get('canvas') === '1' ? (
+        <Suspense fallback={<p>Opening canvas…</p>}>
+          <CanvasWorkspace />
+        </Suspense>
+      ) : query.get('text') === '1' ? (
         <Suspense fallback={<p>Opening text…</p>}>
           <TextWorkspace />
         </Suspense>

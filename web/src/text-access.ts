@@ -4,6 +4,28 @@ type Tab = Pick<Storage, 'removeItem'>;
 export const expiryKey = 'text-expires';
 export const selectedKey = 'text-selection';
 export const modeKey = 'text-streamer';
+const pendingMode = 'pending';
+
+export function isStreamerMode(tab: Pick<Storage, 'getItem'>) {
+  const value = tab.getItem(modeKey);
+  return value === '1' || value === pendingMode;
+}
+
+// Canvas cannot drain a live editor's outbox. Defer the usual reload purge
+// when those edits predate the switch, keeping the text view masked.
+export function setCanvasStreamerMode(tab: Tab & Pick<Storage, 'setItem'>, enabled: boolean) {
+  const pending = enabled && !streamerMode(tab, 'enable');
+  if (pending) tab.removeItem(selectedKey);
+  tab.setItem(modeKey, pending ? pendingMode : enabled ? '1' : '0');
+}
+
+export function restoreTextMode(tab: Tab & Pick<Storage, 'getItem'>) {
+  if (tab.getItem(modeKey) === pendingMode) {
+    tab.removeItem(selectedKey);
+    return true;
+  }
+  return isStreamerMode(tab) && streamerMode(tab, 'reload');
+}
 
 export function rememberSelection(
   tab: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>,
@@ -11,7 +33,7 @@ export function rememberSelection(
   mask: boolean,
 ) {
   const id = current && !current.is_secret ? current.entity_id : '';
-  if (id && !mask && tab.getItem(modeKey) !== '1' && Number(tab.getItem(expiryKey)) > Date.now())
+  if (id && !mask && !isStreamerMode(tab) && Number(tab.getItem(expiryKey)) > Date.now())
     tab.setItem(selectedKey, id);
   else tab.removeItem(selectedKey);
   return id;

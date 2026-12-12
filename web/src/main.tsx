@@ -8,7 +8,7 @@ createRoot(document.getElementById('root')!).render(<App />);
 if (
   import.meta.env.PROD &&
   'serviceWorker' in navigator &&
-  ['sync', 'text'].some((key) => new URLSearchParams(location.search).get(key) === '1')
+  ['sync', 'text', 'canvas'].some((key) => new URLSearchParams(location.search).get(key) === '1')
 ) {
   void navigator.serviceWorker.register('/graph-shell.js');
 }
