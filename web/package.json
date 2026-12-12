@@ -11,6 +11,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@activity-logger/core": "*",
     "@activity-logger/text-stream": "*",
     "loro-crdt": "1.20.0",
     "prosemirror-commands": "1.7.2",

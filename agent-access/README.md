@@ -35,9 +35,28 @@ From `agent-access/`, install dependencies with `npm ci` and sign in to the owne
 
 4. Verify `/health`, OAuth sign-in, and a scoped MCP query against the activated journal. Use a disposable D1 database and KV namespace for local test data.
 
+## Optional Entity actions
+
+Keep `GRAPH_ACTIONS_ENABLED` set to `"false"` until the graph database is ready. When deploying without Hyperdrive, remove the placeholder `hyperdrive` entry. Existing journal access uses only D1 and OAuth KV.
+
+For graph access, use a dedicated Postgres 16 database or schema for this single-owner deployment. Run the following from the repository root with `DATABASE_URL` pointing to the direct Postgres endpoint on port 5432.
+
+```sh
+node --input-type=module <<'JS'
+import { runCoreMigrations } from '@activity-logger/core/migrations';
+import { withPgClient } from '@activity-logger/core/postgres';
+if (!process.env.DATABASE_URL) throw new Error('Set DATABASE_URL');
+await withPgClient(process.env.DATABASE_URL, runCoreMigrations);
+JS
+```
+
+Bind `GRAPH_DB` to Hyperdrive for that database and set the flag to `"true"`. The first successful graph sign-in assigns the deployment's owner tenant. Subsequent sign-ins after an owner-code change retain this tenant and advance its credential epoch. The Worker rejects old owner hashes immediately.
+
+OAuth clients request the existing `/mcp` resource for both MCP and HTTP actions. Discover permitted actions with `GET /v2/actions`. Send JSON to `POST /v2/actions/:name` and reuse the same operation ID and payload when retrying a write. Reading secrets requires explicit consent for both `graph:read` and `graph:read-secret`. Owner web sessions use a same-origin login and a 12-hour secure cookie.
+
 ## Run local checks and tests
 
-Use Node.js 22.18 or later. On a clean checkout, run `npm ci` at the repository root for the linked text-stream workspace, then run these commands from `agent-access/`.
+Use Node.js 22.18 or later. On a clean checkout, run `npm ci` at the repository root for the linked core and text-stream workspaces, then run these commands from `agent-access/`.
 
 ```sh
 npm ci
@@ -48,6 +67,7 @@ npm test
 
 - `npm run check` runs `wrangler types --check`, strict TypeScript (`tsc --noEmit`), Biome v2, Knip, and dependency-cruiser.
 - The fast D1 contract suite uses in-memory SQLite to replay migrations and verify journal SQL.
+- The graph integration tests need disposable Postgres 16 with schema and login role creation privileges. Set `DATABASE_URL` or use local Postgres on port 5432 with database, user, and password all set to `postgres`. Run `npm run check:core && npm run test:core` from the repository root.
 - `npm test` runs the full suite, including disposable local Wrangler tests for OAuth, MCP, and the journal lifecycle.
 
 ## Disposable Step 0 text streams

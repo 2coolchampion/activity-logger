@@ -63,6 +63,20 @@ jobs:
   agent-access:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     defaults:
       run:
         working-directory: agent-access
@@ -77,10 +91,17 @@ jobs:
             agent-access/package-lock.json
       - run: npm ci
         working-directory: .
+      - run: npm run check:core && npm run test:core
+        working-directory: .
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - run: npm run check:text-stream && npm run test:text-stream
         working-directory: .
       - run: npm run check:web && npm run test:web && npm run build:web
         working-directory: .
       - run: npm ci
       - run: npm run check
+      - run: node --test test/d1-sql-contract.test.mjs
       - run: npm test
+        env:
+          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres

@@ -1,0 +1,225 @@
+import { Client } from 'pg';
+import {
+  ActionAuthError,
+  ActionForbiddenError,
+  validScopes,
+  type ActionAuthContext,
+  type ActionStore,
+  type Entity,
+  type EntityChanges,
+  type Operation,
+} from '../index.ts';
+
+export async function withPgClient<T>(connectionString: string, fn: (client: Client) => Promise<T>) {
+  const client = new Client({ connectionString });
+  try {
+    await client.connect();
+    return await fn(client);
+  } finally {
+    await client.end();
+  }
+}
+
+interface Tenant {
+  tenantId: string;
+  ownerHash: string;
+  credentialEpoch: number;
+}
+const tenantFields =
+  'tenant_id AS "tenantId", owner_hash AS "ownerHash", credential_epoch::int AS "credentialEpoch"';
+const entityFields = `entity_id, revision, is_secret, sync_policy, verified_at, stale_after,
+  source_sensor_id, created_at, updated_at`;
+type Row = Omit<Entity, 'created_at' | 'updated_at' | 'verified_at' | 'stale_after' | 'revision'> & {
+  created_at: Date;
+  updated_at: Date;
+  verified_at: Date | null;
+  stale_after: Date | null;
+  revision: string;
+};
+function entity(row: Row): Entity {
+  return {
+    ...row,
+    revision: Number(row.revision),
+    verified_at: row.verified_at?.toISOString() ?? null,
+    stale_after: row.stale_after?.toISOString() ?? null,
+    created_at: row.created_at.toISOString(),
+    updated_at: row.updated_at.toISOString(),
+  };
+}
+
+export class PostgresActionStore implements ActionStore {
+  private readonly db: Client;
+  constructor(db: Client) {
+    this.db = db;
+  }
+
+  // One client per request. Permission checks, reads and writes all bypass Hyperdrive's query cache.
+  async transaction<T>(run: (store: this) => Promise<T>): Promise<T> {
+    await this.db.query('BEGIN');
+    try {
+      const result = await run(this);
+      await this.db.query('COMMIT');
+      return result;
+    } catch (error) {
+      await this.db.query('ROLLBACK');
+      throw error;
+    }
+  }
+
+  async ensureTenantForOwner(ownerHash: string): Promise<Tenant> {
+    const result = await this.db.query<Tenant>(
+      `INSERT INTO tenants(owner_hash) VALUES ($1)
+      ON CONFLICT (owner_hash) DO UPDATE SET owner_hash=excluded.owner_hash RETURNING ${tenantFields}`,
+      [ownerHash],
+    );
+    return result.rows[0]!;
+  }
+
+  async rotateTenantOwner(tenantId: string, hash: string): Promise<Tenant> {
+    const result = await this.db.query<Tenant>(
+      `UPDATE tenants SET owner_hash=$2, credential_epoch=credential_epoch+1,
+      updated_at=now() WHERE tenant_id=$1 RETURNING ${tenantFields}`,
+      [tenantId, hash],
+    );
+    if (!result.rows[0]) throw new ActionAuthError();
+    return result.rows[0];
+  }
+
+  // Only call after successful owner authentication. This deployment has one configured owner.
+  async bindWorkerOwner(hash: string): Promise<Tenant> {
+    const result = await this.db.query<Tenant>(
+      `INSERT INTO tenants(owner_hash,worker_owner) VALUES ($1,true)
+      ON CONFLICT (worker_owner) DO UPDATE SET owner_hash=excluded.owner_hash, updated_at=now(),
+        credential_epoch=tenants.credential_epoch + (tenants.owner_hash <> excluded.owner_hash)::int
+      RETURNING ${tenantFields}`,
+      [hash],
+    );
+    return result.rows[0]!;
+  }
+
+  async upsertConnectionPolicy(auth: ActionAuthContext) {
+    if (!validScopes(auth.scopes)) throw new ActionForbiddenError();
+    await this.db.query(
+      `INSERT INTO connection_policies
+      (tenant_id,connection_id,owner_hash,credential_epoch,scopes,excluded_entity_ids,expires_at,revoked_at)
+      VALUES ($1,$2,$3,$4,$5,$6,to_timestamp($7::double precision/1000),to_timestamp($8::double precision/1000))
+      ON CONFLICT (tenant_id,connection_id) DO UPDATE SET
+      owner_hash=excluded.owner_hash, credential_epoch=excluded.credential_epoch, scopes=excluded.scopes,
+      excluded_entity_ids=excluded.excluded_entity_ids, expires_at=excluded.expires_at,
+      revoked_at=excluded.revoked_at, updated_at=now()`,
+      [
+        auth.tenantId,
+        auth.connection.id,
+        auth.ownerHash,
+        auth.credentialEpoch,
+        auth.scopes,
+        auth.excludedEntityIds,
+        auth.expiresAtMs,
+        auth.revokedAtMs,
+      ],
+    );
+  }
+
+  async revokeConnectionPolicy(tenantId: string, connectionId: string) {
+    await this.db.query(
+      `UPDATE connection_policies SET revoked_at=now(),updated_at=now()
+      WHERE tenant_id=$1 AND connection_id=$2`,
+      [tenantId, connectionId],
+    );
+  }
+
+  async verifyConnectionPolicy(auth: ActionAuthContext): Promise<ActionAuthContext> {
+    const { rows } = await this.db.query<{ scopes: string[]; excluded_entity_ids: string[] }>(
+      `
+      SELECT p.scopes,p.excluded_entity_ids FROM connection_policies p JOIN tenants t USING(tenant_id)
+      WHERE tenant_id=$1 AND p.connection_id=$2 AND t.owner_hash=$3 AND t.credential_epoch=$4
+        AND p.owner_hash=t.owner_hash AND p.credential_epoch=t.credential_epoch AND p.revoked_at IS NULL
+        AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp()) FOR SHARE OF t,p`,
+      [auth.tenantId, auth.connection.id, auth.ownerHash, auth.credentialEpoch],
+    );
+    const policy = rows[0];
+    if (!policy) throw new ActionAuthError();
+    if (!validScopes(policy.scopes) || !validScopes(auth.scopes)) throw new ActionForbiddenError();
+    return {
+      ...auth,
+      scopes: auth.scopes.filter((s) => policy.scopes.includes(s)),
+      excludedEntityIds: [...auth.excludedEntityIds, ...policy.excluded_entity_ids],
+    };
+  }
+
+  async lockOperation(tenantId: string, operationId: string) {
+    // Lock even absent receipts. Concurrent retries wait for the first transaction to commit.
+    await this.db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [tenantId + ':' + operationId]);
+    const result = await this.db.query<Operation>(
+      `SELECT action_name AS "actionName",
+      payload_sha256 AS "payloadSha256",response_json AS response FROM action_operations
+      WHERE tenant_id=$1 AND operation_id=$2`,
+      [tenantId, operationId],
+    );
+    return result.rows[0];
+  }
+
+  async recordOperation(auth: ActionAuthContext, id: string, op: Operation) {
+    const { connection } = auth;
+    await this.db.query(
+      `INSERT INTO action_operations
+      (tenant_id,operation_id,action_name,payload_sha256,actor_id,connection_id,client_name,connection_label,
+       transport,entity_id,result_revision,response_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [
+        auth.tenantId,
+        id,
+        op.actionName,
+        op.payloadSha256,
+        auth.actorId,
+        connection.id,
+        connection.clientName,
+        connection.label,
+        auth.transport,
+        op.response.entity_id,
+        op.response.revision,
+        op.response,
+      ],
+    );
+  }
+
+  async insertEntity(tenant: string, values: EntityChanges) {
+    const result = await this.db.query<Row>(
+      `INSERT INTO entities
+      (tenant_id,is_secret,sync_policy,verified_at,stale_after,source_sensor_id)
+      VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${entityFields}`,
+      [
+        tenant,
+        values.is_secret ?? false,
+        values.sync_policy ?? 'eager',
+        values.verified_at,
+        values.stale_after,
+        values.source_sensor_id,
+      ],
+    );
+    return entity(result.rows[0]!);
+  }
+
+  async findEntity(tenant: string, id: string, lock: boolean) {
+    const result = await this.db.query<Row>(
+      `SELECT ${entityFields} FROM entities
+      WHERE tenant_id=$1 AND entity_id=$2 AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`,
+      [tenant, id],
+    );
+    return result.rows[0] && entity(result.rows[0]);
+  }
+
+  async updateEntity(tenant: string, id: string, revision: number, values: EntityChanges) {
+    const params: unknown[] = [tenant, id, revision];
+    const assignments = ['revision=revision+1', 'updated_at=clock_timestamp()'];
+    for (const key of ['is_secret', 'sync_policy', 'verified_at', 'stale_after', 'source_sensor_id'] as const) {
+      if (values[key] !== undefined) assignments.push(key + '=$' + params.push(values[key]));
+    }
+    const result = await this.db.query<Row>(
+      `UPDATE entities SET ${assignments.join(',')}
+      WHERE tenant_id=$1 AND entity_id=$2 AND revision=$3 AND deleted_at IS NULL RETURNING ${entityFields}`,
+      params,
+    );
+    if (!result.rows[0]) throw new Error('Lost locked Entity revision');
+    return entity(result.rows[0]);
+  }
+}

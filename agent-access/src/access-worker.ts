@@ -8,7 +8,12 @@ import OAuthProvider, {
   type OAuthHelpers,
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
-import { createMcpHandler } from '@modelcontextprotocol/server';
+import { ActionAuthError, ActionForbiddenError, ActionValidationError, graphScopes, validScopes,
+  type ActionAuthContext, type GraphScope } from '@activity-logger/core';
+import { authenticateOwnerSession, grantConnection, graphDatabase, sessionRoute, withStore } from './owner-session';
+import { handleActions, privateResponse } from './v2-actions-http';
+import { registerGraphTools } from './v2-actions-mcp';
+import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
 import { escapeHtml, labelHasControlCharacters, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
 import { reviewSyncedQuery } from './synced-approval';
 import { manageSyncedReadGrants } from './synced-grant-management';
@@ -20,6 +25,8 @@ import {
 // Secrets, local overrides, and the helper injected by OAuthProvider are not Wrangler bindings.
 export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
   OAUTH_PROVIDER: OAuthHelpers;
+  GRAPH_ACTIONS_ENABLED?: string;
+  GRAPH_DB?: Hyperdrive;
   OWNER_ACCESS_CODE?: string;
   ENABLE_DCR?: string;
 };
@@ -30,14 +37,26 @@ const retiredScope = 'notes:read';
 const offlineScope = 'offline_access';
 const syncedCredentialIdleSeconds = 31 * 24 * 60 * 60;
 
-type RequestedScopes = { read: boolean; write: boolean };
+type RequestedScopes = { read: boolean; write: boolean; graph: GraphScope[] };
 
 const syncedScopes = [syncedScope, syncedWriteScope, offlineScope];
 
-function requestedScopes(scopes: string[]): RequestedScopes | null {
-  if (scopes.some((scope) => !syncedScopes.includes(scope))) return null;
+const descriptions: Record<GraphScope, string> = {
+  'graph:read': 'Read Entities except those marked #secret.',
+  'graph:read-secret': 'Also read Entities marked #secret.',
+  'graph:write': 'Create Entities and change Entity metadata.',
+  'schema:write': 'Publish changes to Trait schemas.',
+  'ui:context': 'Read the current user interface context.',
+  'ui:control': 'Control the user interface.',
+};
+
+function requestedScopes(scopes: string[], sync: SyncedAccess | undefined, db?: Hyperdrive): RequestedScopes | null {
+  if (!validScopes(scopes)) return null;
+  const graph = graphScopes.filter(scope => scopes.includes(scope));
   const write = scopes.includes(syncedWriteScope);
-  return { read: scopes.includes(syncedScope) || !write, write };
+  const read = scopes.includes(syncedScope) || (!write && !graph.length);
+  if ((!db && graph.length) || (!sync && (read || write))) return null;
+  return { read, write, graph };
 }
 
 export function createAccessWorker<Env extends AccessEnv>(
@@ -46,14 +65,31 @@ export function createAccessWorker<Env extends AccessEnv>(
     request: Parameters<NonNullable<ExportedHandler<Env>['fetch']>>[0], env: Env, sync: SyncedJournal,
   ) => Promise<Response> | undefined,
 ) {
-  return {
+  const worker = {
     async fetch(request, env, ctx) {
       const url = new URL(request.url);
       if (url.origin !== env.PUBLIC_ORIGIN) return new Response('Use the configured service origin.', { status: 400 });
       if (url.pathname === '/health' && request.method === 'GET') return new Response('ok');
 
       const origin = request.headers.get('Origin');
-      if (origin && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
+      if (origin !== null && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
+      const db = graphDatabase(env);
+      const actions = url.pathname === '/v2/actions' || url.pathname.startsWith('/v2/actions/');
+      const session = url.pathname === '/v2/session' || url.pathname.startsWith('/v2/session/');
+      const identityHeaders = ['X-Tenant-Id', 'X-Actor-Id', 'X-Connection-Id', 'X-Scopes'];
+      if (db && (actions || session || url.pathname === '/mcp') && identityHeaders.some(h => request.headers.has(h))) {
+        throw new ActionValidationError();
+      }
+      if (actions || session) {
+        if (!db) return new Response(null, {status:404});
+        if (!env.OWNER_ACCESS_CODE || !ownerCodePattern.test(env.OWNER_ACCESS_CODE)) throw new ActionAuthError();
+        if (session) return sessionRoute(request, env, db);
+        if (!request.headers.has('Authorization') && request.headers.has('Cookie')) {
+          const auth = await authenticateOwnerSession(request, env);
+          if (!auth) throw new ActionAuthError();
+          return handleActions(request, db, auth);
+        }
+      }
       const sync = await resolveSync(env);
       const fixtureResponse = sync?.mode === 'fixture' && fixtureRoute?.(request, env, sync);
       if (fixtureResponse) return fixtureResponse;
@@ -71,12 +107,14 @@ export function createAccessWorker<Env extends AccessEnv>(
 
       const provider = new OAuthProvider<Env>({
         apiRoute: '/mcp',
+        onError: () => undefined,
         apiHandler: {
           async fetch(req, _bindings, context) {
             if (new URL(req.url).pathname !== '/mcp') return new Response('Not found.', { status: 404 });
             if (!configuredOwnerCode) return new Response('The owner access code has not been configured.', { status: 503 });
             const { auth, props } = context as OAuthResourceContext<{
               connection?: Connection;
+              graph?: ActionAuthContext;
               syncedJournal?: string;
               credentialExpiresAtMs?: number;
             }>;
@@ -87,18 +125,38 @@ export function createAccessWorker<Env extends AccessEnv>(
                 headers: { 'WWW-Authenticate': `Bearer error="invalid_token", resource_metadata="${url.origin}/.well-known/oauth-protected-resource/mcp"` },
               });
             }
+            const connection = props?.connection;
             const syncedRead = auth.scope.includes(syncedScope);
             const syncedWrite = auth.scope.includes(syncedWriteScope);
-            const connection = props?.connection;
-            const wrongReleaseJournal = sync?.mode === 'release' && props?.syncedJournal !== sync.journal;
-            if (auth.scope.includes(retiredScope) || (!syncedRead && !syncedWrite) ||
-                !sync || !connection || wrongReleaseJournal) {
+            const hasSynced = (syncedRead || syncedWrite) && sync &&
+              (sync.mode !== 'release' || props?.syncedJournal === sync.journal);
+            if (!connection || !validScopes(auth.scope)) return insufficientScope(auth, [syncedScope]);
+            let graph: ActionAuthContext | undefined;
+            if (db && props.graph && graphScopes.some(scope => auth.scope.includes(scope))) {
+              const grant = props.graph;
+              if (grant.ownerHash !== owner || grant.connection.id !== connection.id) throw new ActionAuthError();
+              // CLI is a self-reported HTTP transport hint. It cannot change identity or permissions.
+              const transport = !actions ? 'mcp' : request.headers.get('X-Action-Transport') === 'cli' ? 'cli' : 'http';
+              graph = await withStore(db, store => store.transaction(tx => tx.verifyConnectionPolicy({
+                ...grant, transport, scopes: auth.scope.filter(scope => grant.scopes.includes(scope)),
+                expiresAtMs: auth.expiresAt === undefined ? null : auth.expiresAt * 1000,
+              })));
+            }
+            if (actions) {
+              if (!graph || !db) throw new ActionForbiddenError();
+              return handleActions(request, db, graph);
+            }
+            if (!hasSynced && !graph) {
               return insufficientScope(auth, [syncedWrite && !syncedRead ? syncedWriteScope : syncedScope]);
             }
-            const handler = createMcpHandler(() => createSyncedQueryServer(
-              sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null,
-              { canRead: syncedRead, canWrite: syncedWrite },
-            ), { maxRequestBodySize: syncedWrite ? 640 * 1024 : 64 * 1024 });
+            const handler = createMcpHandler(() => {
+              const server = hasSynced && sync ? createSyncedQueryServer(
+                sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null,
+                { canRead: syncedRead, canWrite: syncedWrite },
+              ) : new McpServer({ name: 'activity-logger', version: '0.1.0' });
+              if (db && graph) registerGraphTools(server, db, graph);
+              return server;
+            }, { maxRequestBodySize: syncedWrite ? 640 * 1024 : 64 * 1024 });
             return handler.fetch(req);
           },
         },
@@ -107,13 +165,16 @@ export function createAccessWorker<Env extends AccessEnv>(
         tokenEndpoint: '/oauth/token',
         clientRegistrationEndpoint: env.ENABLE_DCR === 'true' ? '/oauth/register' : undefined,
         clientIdMetadataDocumentEnabled: true,
-        scopesSupported: sync ? syncedScopes : [],
+        scopesSupported: db ? [...(sync ? syncedScopes : [offlineScope]), ...graphScopes] : sync ? syncedScopes : [],
         requiredScopes: sync ? [syncedScope] : [],
         accessTokenTTL: 15 * 60,
         refreshTokenTTL: 7 * 24 * 60 * 60,
         tokenExchangeCallback: ({ scope, requestedScope, props }) => {
           if (scope.includes(retiredScope)) {
             throw new OAuthError('invalid_grant', { description: 'Selected-copy access has been retired.' });
+          }
+          if (!validScopes(requestedScope)) {
+            throw new OAuthError('invalid_scope', { description: 'Invalid scope combination.' });
           }
           if (!sync) return;
           if ((!scope.includes(syncedScope) && !scope.includes(syncedWriteScope)) ||
@@ -123,27 +184,39 @@ export function createAccessWorker<Env extends AccessEnv>(
           // Certify only an access token issued with that refresh window.
           const credentialExpiresAtMs = (Math.floor(Date.now() / 1000) + syncedCredentialIdleSeconds) * 1000;
           return {
-            accessTokenProps: { connection: props.connection, syncedJournal: props.syncedJournal, credentialExpiresAtMs },
+            accessTokenProps: { ...props, credentialExpiresAtMs },
             refreshTokenTTL: syncedCredentialIdleSeconds,
             refreshTokenIdleTTL: syncedCredentialIdleSeconds,
           };
         },
         resourceMetadata: { resource: `${url.origin}/mcp`, authorization_servers: [url.origin] },
       });
-      return provider.fetch(request, env, ctx);
+      // The provider additionally checks the request path against the token audience.
+      // Both transports share the existing /mcp resource. Dispatch the original action
+      // request only from the verified handler, never from the consent fallback.
+      const resource = actions ? new Request(url.origin + '/mcp', { headers: { Authorization: request.headers.get('Authorization') ?? '' } }) : request;
+      return provider.fetch(resource, env, ctx);
+    },
+  } satisfies ExportedHandler<Env>;
+  return {
+    fetch(request, env, ctx) {
+      const path = new URL(request.url).pathname;
+      const run = () => worker.fetch(request, env, ctx);
+      return path === '/mcp' || path.startsWith('/v2/') ? privateResponse(run) : run();
     },
   } satisfies ExportedHandler<Env>;
 }
 
 async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | undefined) {
   if (new URL(request.url).pathname !== '/authorize') return new Response('Not found.', { status: 404 });
-  if (!sync) return new Response('Synced access is unavailable.', { status: 503 });
+  const db = graphDatabase(env);
+  if (!sync && !db) return new Response('Synced access is unavailable.', { status: 503 });
   const oauth = env.OAUTH_PROVIDER;
 
   try {
     if (request.method === 'GET') {
       const authorization = await oauth.parseAuthRequest(request);
-      const requested = requestedScopes(authorization.scope);
+      const requested = requestedScopes(authorization.scope, sync, db);
       if (!requested) {
         return Response.redirect(authorizationErrorRedirect(authorization, 'invalid_scope'), 302);
       }
@@ -193,29 +266,41 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     }
 
     const approved = await oauth.approveConsent(request, handle);
-    const requested = requestedScopes(approved.request.scope);
+    const requested = requestedScopes(approved.request.scope, sync, db);
     if (!requested) {
       return new Response('This sign-in scope is unavailable.', { status: 400 });
     }
-    const scope: string[] = [];
+    if (requested.graph.includes('graph:read-secret') && form.get('grant_secret') !== '1') {
+      return Response.json({ error: 'invalid_scope' }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
+    }
+    const scope: string[] = [...requested.graph];
     if (requested.read) scope.push(syncedScope);
-    if (requested.write || form.get('grant_write') === '1') scope.push(syncedWriteScope);
+    if (requested.write || (requested.read && form.get('grant_write') === '1')) scope.push(syncedWriteScope);
     if (approved.request.scope.includes(offlineScope)) scope.push(offlineScope);
     const details = await oauth.describeConsent(approved.request);
     const id = crypto.randomUUID();
     const clientName = details.clientName.slice(0, 100);
-    const connection: Connection = {
+    const connection: ActionAuthContext['connection'] = {
       id,
       clientName,
       ownerLabel,
       label: ownerLabel ? `${ownerLabel} (${clientName})` : `${clientName} · ${id.slice(0, 8)}`,
     };
+    const owner = await ownerId(code);
+    let graph: ActionAuthContext | undefined;
+    if (db && requested.graph.length) {
+      try {
+        graph = await grantConnection(db, owner, scope, connection, null);
+      } catch {
+        return new Response('Graph access unavailable.', { status: 503, headers: { 'Cache-Control': 'no-store' } });
+      }
+    }
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request,
-      userId: await ownerId(code),
+      userId: owner,
       metadata: {},
       scope,
-      props: { connection, ...(sync.mode === 'release' ? { syncedJournal: sync.journal } : {}) },
+      props: { connection, graph, ...(sync?.mode === 'release' ? { syncedJournal: sync.journal } : {}) },
       // Two consented grants for the same harness client must have independent connection identities.
       revokeExistingGrants: false,
     });
@@ -237,7 +322,9 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   const clientDomain = details.clientDomain
     ? `Client domain <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : 'This client supplied its own name.';
-  const permissionText = requested.write && requested.read
+  const permissionText = !requested.write && !requested.read
+    ? 'use the following permissions?'
+    : requested.write && requested.read
     ? 'create and edit text notes in your synced journal and request approval for synced-text queries? You can also give this connection 30 days of read access from a query approval page.'
     : requested.write
       ? 'create and edit text notes in your synced journal? This connection will not be able to read existing notes.'
@@ -252,12 +339,14 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   <h1>Connect to Activity Logger</h1>
   <p>Allow <strong>${escapeHtml(details.clientName)}</strong> to ${permissionText}</p>
   ${requested.write ? '<p><strong>Write permission requested:</strong> This connection will be able to create and edit text notes attributed to this connection.</p>' : ''}
+  ${requested.graph.map(scope => `<p><strong>${scope}</strong> ${descriptions[scope]}</p>`).join('')}
   <p>${clientDomain} Sign-in returns to <strong>${escapeHtml(details.redirectHost)}</strong>.</p>
   ${details.redirectIsLoopback ? '<p>Continue if you just started connecting from an app on your computer.</p>' : ''}
   <form method="post">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>
-    ${!requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
+    ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret Entities</label></p>' : ''}
+    ${requested.read && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>
     <button name="decision" value="approve">${approveLabel}</button>
     <button name="decision" value="deny">Deny</button>

@@ -1,0 +1,118 @@
+import type { z } from 'zod';
+import type { Scope } from '../scopes.ts';
+import type { EntityActionStore } from './entities.ts';
+
+export interface ActionAuthContext {
+  tenantId: string;
+  actorId: string;
+  ownerHash: string;
+  credentialEpoch: number;
+  transport: 'ui' | 'http' | 'cli' | 'mcp';
+  connection: { id: string; clientName: string; ownerLabel: string | null; label: string };
+  scopes: readonly string[];
+  excludedEntityIds: readonly string[];
+  expiresAtMs: number | null;
+  revokedAtMs: number | null;
+}
+
+export class ActionError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.name = new.target.name;
+  }
+}
+export class ActionAuthError extends ActionError {
+  constructor() {
+    super(401, 'unauthorized', 'Sign in again.');
+  }
+}
+export class ActionValidationError extends ActionError {
+  constructor() {
+    super(400, 'invalid_input', 'Invalid action input.');
+  }
+}
+export class ActionConflictError extends ActionError {
+  constructor(message: string) {
+    super(409, 'conflict', message);
+  }
+}
+export class ActionNotFoundError extends ActionError {
+  constructor() {
+    super(404, 'not_found', 'Not found.');
+  }
+}
+export class ActionForbiddenError extends ActionError {
+  constructor() {
+    super(403, 'forbidden', 'Insufficient permission.');
+  }
+}
+
+export interface Operation {
+  actionName: string;
+  payloadSha256: string;
+  response: Record<string, unknown>;
+}
+export interface ActionStore extends EntityActionStore {
+  transaction<T>(run: (store: ActionStore) => Promise<T>): Promise<T>;
+  verifyConnectionPolicy?(auth: ActionAuthContext): Promise<ActionAuthContext>;
+  lockOperation(tenantId: string, operationId: string): Promise<Operation | undefined>;
+  recordOperation(auth: ActionAuthContext, operationId: string, operation: Operation): Promise<void>;
+}
+
+interface ActionContext {
+  auth: ActionAuthContext;
+  store: ActionStore;
+}
+
+interface Definition<
+  Name extends string,
+  Input extends z.ZodObject,
+  Output extends z.ZodType<Record<string, unknown>>,
+> {
+  name: Name;
+  description: string;
+  inputSchema: Input;
+  outputSchema: Output;
+  requiredScopes: readonly Scope[];
+  secretScope?: 'graph:read-secret';
+  sensitivity: 'secret-aware' | 'standard';
+  idempotency: 'none' | 'operation_id';
+  annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: false };
+  // Recheck resource visibility on a replay, even if the caller still has write access.
+  replay?(receipt: z.output<Output>, ctx: ActionContext): Promise<z.output<Output>>;
+  handler(input: z.output<Input>, ctx: ActionContext): Promise<z.input<Output>>;
+}
+
+export type AnyActionDefinition = Definition<string, z.ZodObject, z.ZodType<Record<string, unknown>>>;
+
+type StrictObject = z.ZodObject<z.core.$ZodShape, z.core.$strict>;
+type ActionOutput = StrictObject | z.ZodDiscriminatedUnion<readonly StrictObject[]>;
+
+export function defineAction<
+  const Name extends string,
+  Input extends StrictObject,
+  Output extends ActionOutput,
+>(definition: Definition<Name, Input, Output>) {
+  return definition;
+}
+
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(
+          Object.keys(item)
+            .sort()
+            .map((key) => [key, item[key]]),
+        )
+      : item,
+  );
+}
+
+export async function sha256Hex(text: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
