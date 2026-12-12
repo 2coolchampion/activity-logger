@@ -42,6 +42,10 @@ test('local canvas keeps native editors and protected search offline', async ({ 
   await expect(editors).toHaveCount(2);
   await checkWidths();
   await page.setViewportSize({ width: 2100, height: 890 });
+  const stage = page.locator('.canvas-stage');
+  await expect(stage).toHaveAttribute('data-viewport-width', '2100');
+  await expect(stage).toHaveAttribute('data-viewport-height', String(await stage.evaluate(el => el.clientHeight)));
+  await expect(stage).toHaveAttribute('data-history-pending', 'false');
   await expect(page.locator('[data-lod=candy]').first()).toBeVisible();
   const positions = () => page.locator('[data-slot=periphery]').evaluateAll(nodes =>
     nodes.map(node => [node.getAttribute('data-entity'), (node as HTMLElement).style.transform]));
@@ -52,11 +56,14 @@ test('local canvas keeps native editors and protected search offline', async ({ 
   await editor.click();
   await page.keyboard.press('Control+End');
   await page.keyboard.type(' offline');
+  expect(await positions()).toEqual(before);
   await page.keyboard.press('Control+Shift+ArrowLeft');
   const selection = () => page.evaluate(() => document.getSelection()?.toString());
   expect(await selection()).toBe('offline');
+  expect(await positions()).toEqual(before);
   await page.keyboard.press('Control+c');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('offline');
+  expect(await positions()).toEqual(before);
   await page.keyboard.press('End');
   await page.keyboard.press('Control+v');
   await expect(editor).toContainText('offlineoffline');

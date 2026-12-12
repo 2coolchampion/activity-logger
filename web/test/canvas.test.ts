@@ -21,6 +21,31 @@ test('co-open pairs persist across connections and concurrent reversed opens cou
   expect(ranked.find(item => item.entityId === 'map')!.score).toBeGreaterThan(ranked.find(item => item.entityId === 'tide')!.score);
 });
 
+test('resize reflows Candy rows while retaining periphery order across the co-open update', () => {
+  const focusIds = ['field', 'route'];
+  const source = { items: sampleJournal(nowMs), focusIds, edges, nowMs };
+  const input = {
+    mode: 'focus' as const, focusIds, viewport: { width: 2000, height: 851 },
+    rankedCandidates: rankCandidates({ ...source, coOpenAffinities: [] }),
+  };
+  const previousLayout = centerOriginLayoutEngine(input);
+  const settled = {
+    ...input, previousLayout,
+    rankedCandidates: rankCandidates({ ...source, coOpenAffinities: [{ from: 'field', to: 'route', count: 1 }] }),
+  };
+  expect(centerOriginLayoutEngine(settled)).toEqual(previousLayout);
+  const resized = centerOriginLayoutEngine({ ...settled, viewport: { width: 2100, height: 791 } });
+  expect(resized.placements.map(p => p.entityId)).toEqual(previousLayout.placements.map(p => p.entityId));
+  const heightOnly = centerOriginLayoutEngine({ ...input, previousLayout, viewport: { width: 2000, height: 791 } });
+  for (const id of ['sky', 'wind']) {
+    const [before, shorter, after] = [previousLayout, heightOnly, resized].map(layout =>
+      layout.placements.find(p => p.entityId === id)!);
+    expect(after.y).not.toBe(before.y);
+    expect(after.y).toBe(shorter.y);
+    expect(after.x - before.x).toBe(50);
+  }
+});
+
 test('Cmd+K and compact mode retain the focus pair until explicit promotion', () => {
   const pair = navigate(initialState, { type: 'promote', id: 'route' });
   const search = navigate(pair, { type: 'query', value: '#journal' });

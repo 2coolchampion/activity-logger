@@ -49,12 +49,16 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
   const [nowMs] = useState(Date.now);
   const [drafts] = useState(() => new Map<string, Draft>(sampleJournal(nowMs).map(source => [source.entityId, { source }])));
   const [history, setHistory] = useState<CoOpenAffinity[]>();
+  const [historyWrites, setHistoryWrites] = useState(0);
   const [pendingHistory, setPendingHistory] = useState<CoOpenAffinity[]>();
   useEffect(() => {
-    if (!pendingHistory) return;
-    const timer = setTimeout(() => setHistory(pendingHistory), 150);
+    if (historyWrites || !pendingHistory) return;
+    const timer = setTimeout(() => {
+      setHistory(pendingHistory);
+      setPendingHistory(undefined);
+    }, 150);
     return () => clearTimeout(timer);
-  }, [pendingHistory]);
+  }, [historyWrites, pendingHistory]);
   const [viewport, resize] = useState({ width: 0, height: 0, chPx: 9 });
   const [scroll, setScroll] = useState({ x: 0, y: 0 });
   const stage = useRef<HTMLDivElement>(null);
@@ -148,8 +152,12 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
     hooks.onSelectEntity?.(id);
     hooks.onPromoteToFocus?.(id);
     const partner = focusIds.at(-1);
-    if (partner && byId.has(partner) && !focusIds.includes(id))
-      void coOpenHistory([partner, id]).then(setPendingHistory, () => {});
+    if (partner && byId.has(partner) && !focusIds.includes(id)) {
+      setHistoryWrites(count => count + 1);
+      void coOpenHistory([partner, id])
+        .then(setPendingHistory, () => {})
+        .finally(() => setHistoryWrites(count => count - 1));
+    }
     dispatch({ type: 'promote', id });
   }
   function changePrivacy(key: keyof CanvasPrivacy) {
@@ -174,6 +182,8 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
       <button aria-pressed={narrow} onClick={() => changePrivacy('narrow')}>Narrow access</button>
     </nav>
     <div className="canvas-stage" ref={stage} data-mode={mode} data-ready={!!history && viewport.width > 0}
+      data-viewport-width={viewport.width} data-viewport-height={viewport.height}
+      data-history-pending={!history || historyWrites > 0 || !!pendingHistory}
       onScroll={e => setScroll({ x: e.currentTarget.scrollLeft, y: e.currentTarget.scrollTop })}>
       <span className="canvas-ruler" ref={ruler} />
       <div className="canvas-plane" style={{ height: extent }}>
