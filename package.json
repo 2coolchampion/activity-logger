@@ -8,6 +8,8 @@
     "web"
   ],
   "scripts": {
+    "test:core": "npm --workspace @activity-logger/core run test",
+    "check:core": "npm --workspace @activity-logger/core run check",
     "test:text-stream": "npm --workspace @activity-logger/text-stream run test",
     "check:text-stream": "npm --workspace @activity-logger/text-stream run check",
     "build:web": "npm --workspace @activity-logger/web run build",

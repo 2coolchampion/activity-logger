@@ -1,0 +1,53 @@
+import { z } from 'zod';
+import {
+  actionRegistry,
+  ActionError,
+  ActionNotFoundError,
+  ActionValidationError,
+  type RegisteredAction,
+} from './actions/index.ts';
+
+type Action<Name> = Extract<RegisteredAction, { name: Name }>;
+type ActionName = RegisteredAction['name'];
+type Input<Name> = z.input<Action<Name>['inputSchema']>;
+type Output<Name> = z.output<Action<Name>['outputSchema']>;
+
+export interface ClientOptions {
+  baseUrl: string;
+  fetch: typeof fetch;
+  token?: string;
+}
+
+export function createUiActionClient(options: ClientOptions) {
+  const url = options.baseUrl.replace(/\/$/, '') + '/v2/actions';
+  async function request(path: string, body?: string) {
+    const headers = new Headers();
+    if (options.token) headers.set('Authorization', 'Bearer ' + options.token);
+    if (body) headers.set('Content-Type', 'application/json');
+    const init = {
+      method: body ? 'POST' : 'GET',
+      credentials: 'include',
+      headers,
+      body,
+      redirect: 'error',
+    } as const;
+    const response = await options.fetch(url + path, init);
+    if (!response.ok) throw new ActionError(response.status, 'request_failed', 'Action request failed.');
+    return response.json();
+  }
+  return {
+    async discover() {
+      return z
+        .strictObject({ actions: z.array(z.object({ name: z.string() }).passthrough()) })
+        .parse(await request(''));
+    },
+    async invoke<Name extends ActionName>(name: Name, input: Input<Name>): Promise<Output<Name>> {
+      const action = actionRegistry.get(name);
+      if (!action) throw new ActionNotFoundError();
+      const parsed = action.inputSchema.safeParse(input);
+      if (!parsed.success) throw new ActionValidationError();
+      const result = await request('/' + name, JSON.stringify(parsed.data));
+      return action.outputSchema.parse(result) as Output<Name>;
+    },
+  };
+}

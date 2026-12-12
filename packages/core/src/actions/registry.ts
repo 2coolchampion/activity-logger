@@ -1,0 +1,91 @@
+import { satisfiesScopes } from '../scopes.ts';
+import {
+  ActionAuthError,
+  ActionConflictError,
+  ActionForbiddenError,
+  ActionNotFoundError,
+  ActionValidationError,
+  canonicalJson,
+  sha256Hex,
+  type ActionAuthContext,
+  type ActionStore,
+  type AnyActionDefinition,
+} from './contract.ts';
+
+export interface ActionModule {
+  id: string;
+  actions: readonly AnyActionDefinition[];
+}
+export type ActionRegistry = ReadonlyMap<string, AnyActionDefinition>;
+
+export function createActionRegistry(modules: readonly ActionModule[]): ActionRegistry {
+  const registry = new Map<string, AnyActionDefinition>();
+  for (const module of modules) {
+    for (const action of module.actions) {
+      if (registry.has(action.name)) throw new Error('Duplicate action name');
+      registry.set(action.name, action);
+    }
+  }
+  return registry;
+}
+
+export function listAuthorizedActions(registry: ActionRegistry, scopes: readonly string[]) {
+  return [...registry.values()]
+    .filter((a) => satisfiesScopes(scopes, a.requiredScopes))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name === b.name ? 0 : 1));
+}
+
+function authorize(auth: ActionAuthContext, action: AnyActionDefinition) {
+  if (
+    !auth?.tenantId ||
+    !auth.actorId ||
+    !auth.ownerHash ||
+    !auth.connection?.id ||
+    !Number.isSafeInteger(auth.credentialEpoch) ||
+    auth.credentialEpoch < 1 ||
+    auth.revokedAtMs !== null ||
+    (auth.expiresAtMs !== null && !(auth.expiresAtMs > Date.now()))
+  )
+    throw new ActionAuthError();
+  if (!satisfiesScopes(auth.scopes, action.requiredScopes)) throw new ActionForbiddenError();
+}
+
+export async function executeAction(
+  registry: ActionRegistry,
+  name: string,
+  rawInput: unknown,
+  auth: ActionAuthContext,
+  store: ActionStore,
+) {
+  const action = registry.get(name);
+  if (!action) throw new ActionNotFoundError();
+  authorize(auth, action);
+  return store.transaction(async (tx) => {
+    const verified = tx.verifyConnectionPolicy ? await tx.verifyConnectionPolicy(auth) : auth;
+    authorize(verified, action);
+    const parsed = action.inputSchema.safeParse(rawInput);
+    if (!parsed.success) throw new ActionValidationError();
+    const input = parsed.data;
+    const ctx = { auth: verified, store: tx };
+    const run = async () => action.outputSchema.parse(await action.handler(input, ctx));
+    if (action.idempotency === 'none') return run();
+    const id = input.operation_id;
+    if (typeof id !== 'string') throw new ActionValidationError();
+    const payloadSha256 = await sha256Hex(canonicalJson(input));
+    const prior = await tx.lockOperation(verified.tenantId, id);
+    if (prior) {
+      const original = registry.get(prior.actionName);
+      if (!original) throw new ActionForbiddenError();
+      authorize(verified, original);
+      const receipt = original.outputSchema.parse(prior.response);
+      if (original.canReplay && !(await original.canReplay(receipt, ctx))) throw new ActionForbiddenError();
+      if (prior.actionName !== name || prior.payloadSha256 !== payloadSha256) {
+        throw new ActionConflictError('operation_id was already used for a different request.');
+      }
+      return receipt;
+    }
+    const response = await run();
+    await tx.recordOperation(verified, id, { actionName: name, payloadSha256, response });
+    return response;
+  });
+}
