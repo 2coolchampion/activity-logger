@@ -3,7 +3,7 @@ import { PostgresTextStreams } from './text-streams.ts';
 export type { StreamJob } from './text-streams.ts';
 import { pull, lazy, partition, requireRead, type PullOptions } from './sync-read.ts';
 import { SyncWriter, lockSequence } from './sync-write.ts';
-import { allowed, permissions } from './visibility.ts';
+import { allowed, graphVisible, permissions } from './visibility.ts';
 import { edgeStore } from './edges.ts';
 import { traitStore } from './traits.ts';
 import { schemaStore } from './schemas.ts';
@@ -327,8 +327,8 @@ export class PostgresActionStore implements ActionStore {
 
   async findEntity(tenant: string, id: string, lock: boolean) {
     const result = await this.db.query<Row>(
-      `SELECT ${entityFields} FROM entities
-      WHERE tenant_id=$1 AND entity_id=$2 AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`,
+      `SELECT ${entityFields} FROM entities e
+      WHERE tenant_id=$1 AND entity_id=$2 AND ${graphVisible('e')} AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`,
       [tenant, id],
     );
     return result.rows[0] && entity(result.rows[0]);

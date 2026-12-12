@@ -1,3 +1,6 @@
+import { verifyAndroidBackup, type AndroidDriveCopy } from './android-backup.ts';
+import { requireAndroidSize } from './android-size.ts';
+import { patchAndroidSnapshot, SnapshotConflict } from './android-diff.ts';
 import type { Client } from 'pg';
 import { LoroDoc } from 'loro-crdt';
 import { loroEngine } from '@activity-logger/text-stream';
@@ -5,7 +8,13 @@ import { ActionConflictError, canonicalJson, sha256Hex, type ActionAuthContext }
 import { PostgresActionStore } from './index.ts';
 import { lockSequence, SyncWriter } from './sync-write.ts';
 import { projections, ready } from './text-streams.ts';
-import { legacyMetadata, saveAndroidMetadata, saveFeed, saveReceipt } from './android-graph.ts';
+import {
+  androidSchemasIntact,
+  legacyMetadata,
+  saveAndroidMetadata,
+  saveFeed,
+  saveReceipt,
+} from './android-graph.ts';
 import {
   androidDigest,
   androidFeedRow,
@@ -17,6 +26,8 @@ import {
 } from './android-source.ts';
 
 export * from './android-source.ts';
+export * from './android-backup.ts';
+export { requireAndroidSize };
 
 function actor(tenantId: string, op?: AndroidOperation): ActionAuthContext {
   return {
@@ -43,39 +54,6 @@ export async function androidTransaction<T>(db: Client, key: AndroidKey, run: ()
     await lockSequence(db, key.tenantId);
     return run();
   });
-}
-
-// Trim unchanged scalars. A unique unchanged marked run inside the replacement
-// splits the edit so changes on both sides do not destroy its character IDs.
-function patch(doc: ReturnType<typeof loroEngine.create>, next: string) {
-  const before = doc.text;
-  let left = 0,
-    right = before.length,
-    end = next.length;
-  while (left < right && left < end && before[left] === next[left]) left++;
-  if (!before.slice(0, left).isWellFormed()) left--;
-  while (right > left && end > left && before[right - 1] === next[end - 1]) {
-    right--;
-    end--;
-  }
-  if (!before.slice(right).isWellFormed()) {
-    right++;
-    end++;
-  }
-  const gaps = [];
-  let start = left;
-  for (const span of doc.project().spans) {
-    if (span.startUtf16 < left || span.endUtf16 > right) continue;
-    const anchor = before.slice(span.startUtf16, span.endUtf16);
-    const at = next.indexOf(anchor, start);
-    if (at < 0 || at + anchor.length > end || next.indexOf(anchor, at + 1) !== -1) continue;
-    gaps.push({ left, right: span.startUtf16, text: next.slice(start, at) });
-    left = span.endUtf16;
-    start = at + anchor.length;
-  }
-  gaps.push({ left, right, text: next.slice(start, end) });
-  for (const gap of gaps.reverse()) doc.replace(gap.left, gap.right, gap.text);
-  if (doc.text !== next) throw Error('Unsafe journal edit');
 }
 
 // Remote plain-text edits clear formatting but retain the last accepted phone history.
@@ -114,6 +92,7 @@ async function projectAndroidNote(db: Client, key: AndroidKey, source: AndroidEx
     op.journal !== journal
   )
     throw Error('Invalid journal transition');
+  requireAndroidSize(op.result_text);
   const operation_id =
     'android:' + (await sha256Hex(canonicalJson([journal, op.note_id, op.operation_id, op.result_revision])));
   const entity_id: string = prior?.entity_id ?? (await store.insertEntity(tenantId, {})).entity_id;
@@ -136,7 +115,7 @@ async function projectAndroidNote(db: Client, key: AndroidKey, source: AndroidEx
     const doc = loroEngine.create(new Uint8Array(prior.snapshot_bytes));
     try {
       const version = doc.version();
-      patch(doc, op.result_text);
+      patchAndroidSnapshot(doc, op.result_text);
       bytes = doc.exportUpdate(version);
     } finally {
       doc.dispose();
@@ -156,7 +135,7 @@ async function projectAndroidNote(db: Client, key: AndroidKey, source: AndroidEx
 async function withdraw(db: Client, auth: ActionAuthContext, entity_id: string, operation_id: string) {
   const writer = new SyncWriter(db);
   const tenantId = auth.tenantId;
-  await writer.prepare({ ...auth, scopes: [...auth.scopes, 'graph:read-secret'] }, { entity_id }, false);
+  await writer.prepare({ ...auth, scopes: [...auth.scopes, 'graph:read-secret'] }, { entity_id }, false, true);
   const { revision } = await writer.remove(tenantId, 'entity_delete', { entity_id });
   await writer.append(auth, operation_id, {
     actionName: 'entity_delete',
@@ -215,7 +194,12 @@ export async function readAndroidPostgres(db: Client, key: AndroidKey): Promise<
   };
 }
 
-export async function androidVisibility(db: Client, key: AndroidKey, source: AndroidExport) {
+export async function androidVisibility(
+  db: Client,
+  key: AndroidKey,
+  source: AndroidExport,
+  mode: 'read' | 'policy' = 'read',
+) {
   const { rows } = await db.query(
     `SELECT n.note_id,n.entity_id,p.*,s.plain_text,e.is_secret,e.deleted_at,
     EXISTS(SELECT 1 FROM entity_text_spans m JOIN entities child ON child.tenant_id=m.tenant_id AND child.entity_id=m.span_entity_id
@@ -243,11 +227,12 @@ export async function androidVisibility(db: Client, key: AndroidKey, source: And
     // D1 delta pages retain public revisions preceding a tombstone. Frozen
     // approval reads and current snapshots still exclude the retired note.
     const publicHistory = head.operation_kind === 'delete' && !withdrawn && !row.is_secret && !row.protected;
-    const text = hidden
-      ? ''
-      : row.protected
-        ? (await projections(db, actor(key.tenantId), [row.entity_id]))[0]?.plain_text
-        : row.plain_text;
+    const text =
+      hidden || mode === 'policy'
+        ? ''
+        : row.protected
+          ? (await projections(db, actor(key.tenantId), [row.entity_id]))[0]?.plain_text
+          : row.plain_text;
     if (text === undefined) throw Error('Missing projection');
     visibility.set(row.note_id, { hidden, protected: row.protected, text, publicHistory });
   }
@@ -288,8 +273,22 @@ export async function appendAndroidOperation(
   op: AndroidOperation,
 ) {
   if (op.accepted) {
-    await projectAndroidNote(db, key, source, op);
-    await saveFeed(db, key.tenantId, op);
+    try {
+      await projectAndroidNote(db, key, source, op);
+      await saveFeed(db, key.tenantId, op);
+    } catch (error) {
+      // Alignment is checked before the coordinator reserves a revision.
+      // Retain the failed operation so Android and MCP retries agree.
+      if (!(error instanceof SnapshotConflict)) throw error;
+      const head = androidHeads(source).get(op.note_id);
+      if (!head) throw error;
+      op.accepted = 0;
+      op.cursor = null;
+      op.result_revision = head.result_revision;
+      op.result_text = op.operation_kind === 'edit' ? head.result_text : null;
+      if (op.operation_kind === 'edit') op.edited_at_ms = null;
+      else op.accepted_at_ms = null;
+    }
   }
   await saveReceipt(db, key, op);
 }
@@ -334,6 +333,7 @@ export async function verifyAndroidImportParity(db: Client, key: AndroidKey, sou
   try {
     const heads = validateSource(source);
     if (!source.active) mismatches.add('inactive');
+    if (!(await androidSchemasIntact(db, key.tenantId))) mismatches.add('schema');
     const actual = await readAndroidPostgres(db, key);
     for (const field of Object.keys(actual) as (keyof AndroidExport)[])
       compare(field, actual[field], source[field]);
@@ -341,7 +341,15 @@ export async function verifyAndroidImportParity(db: Client, key: AndroidKey, sou
       `SELECT n.note_id,n.entity_id,n.synced_revision::float8,n.deleted_revision::float8,
       n.created_at_ms::float8,n.edited_at_ms::float8,n.capture_zone,n.unknown_date,n.unknown_edit_date,n.format_json,
       n.edit_history,n.provenance,p.intact,p.projection_status,p.accepted_revision,p.projected_revision,s.plain_text,
-      e.deleted_at IS NOT NULL AS retired,g.data_jsonb AS global_data,m.data_jsonb AS meta,m.is_secret
+      e.deleted_at IS NOT NULL AS retired,e.is_secret AS entity_secret,g.is_secret AS global_secret,
+      EXISTS(SELECT 1 FROM entity_text_spans marker JOIN entities child
+        ON child.tenant_id=marker.tenant_id AND child.entity_id=marker.span_entity_id
+        WHERE marker.tenant_id=n.tenant_id AND marker.entity_id=n.entity_id AND
+        (marker.is_secret OR marker.label='#secret' OR child.is_secret OR child.deleted_at IS NOT NULL
+         OR NOT EXISTS (SELECT 1 FROM text_stream_commits c WHERE c.tenant_id=n.tenant_id AND c.entity_id=n.entity_id
+           AND c.span_id=marker.span_id AND c.span_entity_id=marker.span_entity_id))) AS unexpected_marker,
+      g.data_jsonb AS global_data,m.data_jsonb AS meta,m.is_secret,
+      g.schema_version AS global_version,m.schema_version AS meta_version
       FROM android_notes n JOIN entities e USING(tenant_id,entity_id)
       LEFT JOIN text_projection_state p USING(tenant_id,entity_id) LEFT JOIN entity_text_streams s USING(tenant_id,entity_id)
       LEFT JOIN traits g ON g.tenant_id=n.tenant_id AND g.entity_id=n.entity_id AND g.trait_name='#text-note' AND g.scope_key='global'
@@ -360,8 +368,14 @@ export async function verifyAndroidImportParity(db: Client, key: AndroidKey, sou
       const { global, android } = legacyMetadata(op, source.batches, previousHistory(source, op));
       for (const [field, value] of Object.entries({ ...global, ...android })) compare(field, row[field], value);
       compare('traits', [row.global_data, row.meta, row.is_secret], [global, android, true]);
+      compare(
+        'visibility',
+        [row.entity_secret, row.global_secret, row.unexpected_marker],
+        [false, false, false],
+      );
       compare('retirement', row.retired, op.operation_kind === 'delete');
       compare('text', row.plain_text, op.result_text);
+      requireAndroidSize(row.plain_text);
       if (!row.intact || row.projection_status !== 'ready' || row.projected_revision !== row.accepted_revision)
         mismatches.add('projection');
     }
@@ -412,14 +426,11 @@ export async function verifyAndroidImportParity(db: Client, key: AndroidKey, sou
 }
 
 export interface AndroidImportOptions {
+  transitionGeneration?: number;
   chunkSize?: number;
   afterChunk?: (processed: number) => Promise<void>;
   expectedDigest?: string;
-  drive?: {
-    version: 1 | 2;
-    manifest: unknown;
-    verify: (version: 1 | 2, manifest: unknown, source: AndroidExport) => Promise<boolean>;
-  };
+  drive?: AndroidDriveCopy;
 }
 export async function importAndroidJournal(
   db: Client,
@@ -435,7 +446,7 @@ export async function importAndroidJournal(
     !Number.isSafeInteger(size) ||
     size < 1 ||
     (options.expectedDigest !== undefined && digest !== options.expectedDigest) ||
-    (drive && (![1, 2].includes(drive.version) || !(await drive.verify(drive.version, drive.manifest, source))))
+    (drive && !(await verifyAndroidBackup(drive, source)))
   )
     throw Error('Invalid import proof');
   const heads = validateSource(source);
@@ -444,7 +455,7 @@ export async function importAndroidJournal(
   const total = heads.length + receipts.length;
   let processed = 0;
   do {
-    processed = await androidTransaction(db, key, async () => {
+    const progress = await androidTransaction(db, key, async () => {
       await db.query(
         'INSERT INTO android_journal_authority(tenant_id,journal) VALUES($1,$2) ON CONFLICT DO NOTHING',
         args,
@@ -456,7 +467,15 @@ export async function importAndroidJournal(
         USING(tenant_id,journal) WHERE tenant_id=$1 AND journal=$2 FOR UPDATE OF a`,
         args,
       );
-      if ((state.fenced_from ?? state.authority) !== 'd1') throw Error('Import fenced');
+      if (
+        state.publication_pending ||
+        (state.fenced_from ?? state.authority) !== 'd1' ||
+        (state.authority === 'fenced' ? Number(state.transition_generation) : undefined) !==
+          options.transitionGeneration
+      )
+        throw Error('Import fenced');
+      if (source.active && !processed && !(await androidSchemasIntact(db, key.tenantId, actor(key.tenantId))))
+        return null;
       if (state.phase === 'complete' && state.source_digest === digest) return total;
       const from = state.source_digest === digest ? Number(state.processed) : 0;
       const until = Math.min(total, from + size);
@@ -488,6 +507,8 @@ export async function importAndroidJournal(
       );
       return until;
     });
+    if (progress === null) return { ready: false, digest: null, mismatches: ['schema'] };
+    processed = progress;
     await options.afterChunk?.(processed);
   } while (processed < total);
   return androidTransaction(db, key, async () => {

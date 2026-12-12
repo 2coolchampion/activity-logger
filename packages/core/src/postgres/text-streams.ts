@@ -1,3 +1,4 @@
+import { requireAndroidSize } from './android-size.ts';
 import { graphJournal, publishGraphEdit } from './android-graph.ts';
 import type { Client } from 'pg';
 import type { PostgresActionStore } from './index.ts';
@@ -109,7 +110,7 @@ export class PostgresTextStreams implements TextStore {
   }
   async parent(auth: ActionAuthContext, id: string, streamer = false) {
     const result = await this.db.query(
-      `SELECT 1 FROM entities e WHERE tenant_id=$1 AND ${allowed('e')} AND entity_id=$4 FOR SHARE`,
+      `SELECT 1 FROM entities e WHERE tenant_id=$1 AND ${allowed('e', this.journalInbound)} AND entity_id=$4 FOR SHARE`,
       [auth.tenantId, auth.excludedEntityIds, !streamer && canReadSecrets(auth.scopes), id],
     );
     if (!result.rowCount) throw new ActionNotFoundError();
@@ -299,7 +300,18 @@ export class PostgresTextStreams implements TextStore {
       }
       if (projection.spans.some((s) => s.spanId !== receipt.span_id && !known.has(s.spanId)))
         throw new ActionValidationError();
-      if (!this.journalInbound) await graphJournal(this.db, tenant, id, projection.plainText);
+      if (!this.journalInbound && (await graphJournal(this.db, tenant, id, projection.plainText))) {
+        // Reject before the DO accepts an outbox job, including promotions
+        // and raw WebSocket updates that change a protected range.
+        const visible = redactProjection({
+          ...projection,
+          spans: projection.spans.map((s) => ({
+            ...s,
+            isSecret: s.isSecret || !!known.get(s.spanId)?.hidden || !!known.get(s.spanId)?.is_secret,
+          })),
+        });
+        requireAndroidSize(visible.plainText);
+      }
       job = {
         auth,
         receipt,

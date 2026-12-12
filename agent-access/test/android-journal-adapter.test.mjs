@@ -449,3 +449,164 @@ test('opaque cursor pages before a deletion remain identical after reconciliatio
     assert.deepEqual(await phone('changes?limit=1&after=' + before.cursor), first);
     assert.deepEqual(await phone('changes?after=' + first.cursor), last);
   }));
+
+test('archiving a secret Entity never makes its private edit history replayable on D1', () =>
+  fixture(async ({ db, d1, key, web, store, entity_id, edit }) => {
+    const prior = await readAndroidD1(d1, journal);
+    await store.upsertConnectionPolicy(web);
+    await edit({ base_revision: 1, start_utf16: 0, end_utf16: 0, text: 'private ' });
+    await executeAction(
+      syncActionRegistry,
+      'entity_update',
+      { operation_id: randomUUID(), entity_id, base_revision: 1, is_secret: true },
+      web,
+      store,
+    );
+    await executeAction(
+      syncActionRegistry,
+      'entity_delete',
+      { operation_id: randomUUID(), entity_id, base_revision: 2 },
+      web,
+      store,
+    );
+    await assert.rejects(reconcileAndroidRollback(db, d1, key), /Graph protection/);
+    assert.deepEqual(await readAndroidD1(d1, journal), prior);
+  }));
+
+test('lost rollback publication excludes opposite transitions and cannot reopen a later fence', () =>
+  fixture(async ({ db, d1, key }) => {
+    let stale;
+    const delayed = new Proxy(d1, {
+      get(target, name) {
+        if (name !== 'prepare') return target[name];
+        return (sql) => {
+          const statement = target.prepare(sql);
+          if (!sql.includes('UPDATE android_route SET authority=')) return statement;
+          return {
+            bind(...args) {
+              stale = statement.bind(...args);
+              return {
+                run() {
+                  throw Error('lost publication');
+                },
+              };
+            },
+          };
+        };
+      },
+    });
+    await assert.rejects(reconcileAndroidRollback(db, delayed, key), /lost publication/);
+    await assert.rejects(cutoverAndroid(db, d1, key), /outstanding/);
+    await resumeAndroidAuthority(db, d1, key);
+    await db.query("UPDATE android_notes SET capture_zone='wrong'");
+    assert.equal((await cutoverAndroid(db, d1, key)).ready, false);
+    assert.equal((await stale.run()).meta.changes, 0);
+    assert.equal((await d1.prepare('SELECT authority FROM android_route').first()).authority, 'fenced');
+    await d1.prepare('UPDATE android_route SET transition_generation=transition_generation-1').run();
+    await assert.rejects(resumeAndroidAuthority(db, d1, key), /generation/);
+  }));
+
+test('rollback invalidates cached graph data and D1 return to local keeps it inaccessible', () =>
+  fixture(async ({ db, d1, key, phone, web, store, entity_id }) => {
+    await store.upsertConnectionPolicy(web);
+    const first = await store.pullSync(web, { afterSeq: 0 });
+    assert.equal(first.snapshot.textStreams.length, 1);
+    await reconcileAndroidRollback(db, d1, key);
+    const gone = await store.pullSync(web, { afterSeq: first.snapshotSeq });
+    assert.equal(gone.mode, 'snapshot');
+    assert.deepEqual(gone.snapshot.entities, []);
+    assert.deepEqual(gone.snapshot.traits, []);
+    assert.equal(gone.snapshot.textStreams, undefined);
+    await phone('rollback', '');
+    await assert.rejects(store.text.read(web, entity_id, false));
+    assert.deepEqual(await store.text.search(web, 'alpha', false), []);
+    assert.ok(!(await store.findEntity(key.tenantId, entity_id, false)));
+  }));
+
+test('repeated words keep their anchored character and ambiguous deletions produce durable conflicts', () =>
+  fixture(async ({ edit, phone, web, store, entity_id, pg, adapter }) => {
+    await edit({ base_revision: 1, start_utf16: 0, end_utf16: 10, text: 'A x x Z' });
+    const span = await edit({
+      base_revision: 2,
+      start_utf16: 2,
+      end_utf16: 3,
+      label: 'first',
+      is_secret: false,
+    });
+    assert.deepEqual(await phone('live-batches', body(2, 'B x x Y', 2)), { acknowledged: 2 });
+    const current = await store.text.read(web, entity_id, false);
+    assert.equal(current.spans[0].span_id, span.span_id);
+    assert.equal(current.spans[0].start_utf16, 2);
+    assert.equal(current.spans[0].end_utf16, 3);
+    for (let i = 0; i < 2; i++)
+      assert.deepEqual(await phone('live-batches', body(3, 'B x Y', 3)), {
+        acknowledged: 3,
+        conflictRevision: 3,
+      });
+    assert.equal(
+      (
+        await pg.editSyncedNote(adapter, connection, {
+          operationId: randomUUID(),
+          noteId: 'phone',
+          baseRevision: 3,
+          text: 'B x Y',
+          sourceEditedAtMs: null,
+        })
+      ).status,
+      'conflict',
+    );
+    assert.deepEqual(await store.text.read(web, entity_id, false), current);
+  }));
+
+test('bridge schemas resist apply and rollback, and parity verifies the active definition', () =>
+  fixture(async ({ web, store, phone, db, key }) => {
+    await store.upsertConnectionPolicy(web);
+    for (const trait_name of ['#text-note', '#android-note-meta']) {
+      const input = { operation_id: randomUUID(), trait_name };
+      await assert.rejects(
+        executeAction(
+          syncActionRegistry,
+          'schema_apply',
+          { ...input, schema: { type: 'string' }, base_version: 1 },
+          web,
+          store,
+        ),
+        { status: 409 },
+      );
+      await assert.rejects(
+        executeAction(
+          syncActionRegistry,
+          'schema_rollback',
+          { ...input, operation_id: randomUUID(), target_version: 1 },
+          web,
+          store,
+        ),
+        { status: 409 },
+      );
+    }
+    assert.deepEqual(await phone('live-batches', body(2, 'still writable', 1)), { acknowledged: 2 });
+    await db.query("UPDATE trait_schema_versions SET schema_jsonb='{}' WHERE trait_name='#android-note-meta'");
+    const report = await verifyAndroidImportParity(db, key, await readAndroidPostgres(db, key));
+    assert.equal(report.ready, false);
+    assert.ok(report.mismatches.includes('schema'));
+  }));
+
+test('redaction expansion is checked on promotion and later Span visibility changes', () =>
+  fixture(async ({ edit, web, store, entity_id }) => {
+    await store.upsertConnectionPolicy(web);
+    await edit({ base_revision: 1, start_utf16: 0, end_utf16: 10, text: 'a'.repeat(512 * 1024) });
+    const mark = { base_revision: 2, start_utf16: 0, end_utf16: 1 };
+    await assert.rejects(edit({ ...mark, label: '#secret', is_secret: true }), { status: 409 });
+    const span = await edit({ ...mark, label: 'word', is_secret: false });
+    await assert.rejects(
+      executeAction(
+        syncActionRegistry,
+        'entity_update',
+        { operation_id: randomUUID(), entity_id: span.span_entity_id, base_revision: 1, is_secret: true },
+        web,
+        store,
+      ),
+      { status: 409 },
+    );
+    assert.equal((await store.text.read(web, entity_id, false)).spans[0].is_secret, false);
+  }));

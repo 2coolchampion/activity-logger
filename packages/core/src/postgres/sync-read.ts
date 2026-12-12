@@ -31,7 +31,8 @@ export async function partition(auth: ActionAuthContext) {
   };
 }
 
-const authorized = `tenant_id=$1 AND NOT (deps && $2::uuid[]) AND ($3 OR NOT is_secret)`;
+const authorized = `tenant_id=$1 AND NOT (deps && $2::uuid[]) AND ($3 OR NOT is_secret)
+ AND NOT EXISTS (SELECT 1 FROM android_hidden_entities h WHERE h.tenant_id=$1 AND h.entity_id=ANY(deps))`;
 const projection = `CASE WHEN kind='trait' AND policy='lazy' AND NOT $5::boolean
  THEN payload-'data' ELSE payload END`;
 export async function lazy(
@@ -110,7 +111,8 @@ export async function pull(
    l.dependency_ids && $2::uuid[] AS excluded,
    ($4::uuid[] IS NULL OR l.entity_id=ANY($4) OR l.record_kind='schema') AS selected,
    ($3 OR NOT l.is_secret) AS readable, l.was_public,
-   r.key IS NOT NULL AND ($3 OR NOT r.is_secret) AND NOT (r.deps && $2)
+   NOT EXISTS (SELECT 1 FROM android_hidden_entities h WHERE h.tenant_id=l.tenant_id AND h.entity_id=ANY(r.deps))
+   AND r.key IS NOT NULL AND ($3 OR NOT r.is_secret) AND NOT (r.deps && $2)
    -- The log captured the dependencies of this exact payload. A resolver
    -- slot can now point elsewhere even though its record key is unchanged.
    AND NOT EXISTS (
@@ -124,6 +126,7 @@ export async function pull(
    ORDER BY l.seq`,
     [...args, afterSeq, limit],
   );
+  if (rows.some((r) => r.record_kind === 'tombstone' && r.refresh_snapshot)) return bootstrap();
   const textIds = rows
     .filter((r) => r.record_kind === 'text_stream' && r.selected && r.visible && r.readable)
     .map((r) => r.record_key.slice(5));

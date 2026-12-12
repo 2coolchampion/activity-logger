@@ -4,8 +4,12 @@ import { canReadSecrets, type ActionAuthContext } from '../index.ts';
 export function permissions(auth: ActionAuthContext) {
   return [auth.tenantId, auth.excludedEntityIds, canReadSecrets(auth.scopes)];
 }
-export function allowed(alias: string) {
-  return `(${alias}.entity_id IS NOT NULL AND ${alias}.deleted_at IS NULL AND
+export function graphVisible(alias: string) {
+  return `NOT EXISTS (SELECT 1 FROM android_hidden_entities hidden
+    WHERE hidden.tenant_id=${alias}.tenant_id AND hidden.entity_id=${alias}.entity_id)`;
+}
+export function allowed(alias: string, inbound = false) {
+  return `(${alias}.entity_id IS NOT NULL AND ${inbound ? 'true' : graphVisible(alias)} AND ${alias}.deleted_at IS NULL AND
  NOT (${alias}.entity_id=ANY($2::uuid[])) AND ($3::boolean OR NOT ${alias}.is_secret))`;
 }
 

@@ -7,6 +7,7 @@ import {
   type AndroidKey,
   type AndroidOperation,
 } from './android-source.ts';
+import { requireAndroidSize } from './android-size.ts';
 import { traitStore } from './traits.ts';
 import { schemaStore } from './schemas.ts';
 import { SyncWriter } from './sync-write.ts';
@@ -50,6 +51,44 @@ const definitions = [
   ],
 ] as const;
 
+export async function androidSchemasIntact(db: Client, tenant: string, register?: ActionAuthContext) {
+  for (const [name, , required] of definitions) {
+    const {
+      rows: [catalog],
+    } = await db.query(
+      `SELECT active_version,s.sync_policy,v.schema_jsonb,v.sync_policy AS version_policy
+      FROM trait_schemas s JOIN trait_schema_versions v USING(tenant_id,trait_name)
+      WHERE tenant_id=$1 AND trait_name=$2 AND active_version=version`,
+      [tenant, name],
+    );
+    if (!catalog && register) {
+      const operation_id = 'android:register:' + name;
+      await schemaStore(db, true).change(register, {
+        trait_name: name,
+        schema: { type: 'object', required: [...required] },
+        operation_id,
+        base_version: 0,
+        sync_policy: 'eager',
+      });
+      await new SyncWriter(db).append(
+        register,
+        operation_id,
+        { actionName: 'schema_apply', response: { trait_name: name } },
+        true,
+      );
+      continue;
+    }
+    if (
+      catalog?.active_version !== 1 ||
+      catalog.sync_policy !== 'eager' ||
+      catalog.version_policy !== 'eager' ||
+      canonicalJson(catalog.schema_jsonb) !== canonicalJson({ type: 'object', required })
+    )
+      return false;
+  }
+  return true;
+}
+
 export async function saveAndroidMetadata(
   db: Client,
   auth: ActionAuthContext,
@@ -89,25 +128,7 @@ export async function saveAndroidMetadata(
   if (!result.rowCount) throw new ActionConflictError('Journal revision changed.');
   const writer = new SyncWriter(db);
   const traits = traitStore(db);
-  for (const [trait_name, scope, required] of definitions) {
-    const schema = { type: 'object', required: [...required] };
-    const catalog = await traits.active(tenant, trait_name);
-    if (!catalog) {
-      await schemaStore(db).change(auth, {
-        trait_name,
-        schema,
-        operation_id: op.operation_id,
-        base_version: 0,
-        sync_policy: 'eager',
-      });
-      await writer.append(
-        auth,
-        op.operation_id,
-        { actionName: 'schema_apply', response: { trait_name } },
-        true,
-      );
-    } else if (catalog.active_version !== 1 || canonicalJson(catalog.schema) !== canonicalJson(schema))
-      throw Error('Incompatible Android schema');
+  for (const [trait_name, scope] of definitions) {
     const response = { entity_id: id, trait_name, scope };
     // Edit history may duplicate text later marked secret. Never expose it to restricted graph reads.
     await traits.save(
@@ -174,18 +195,13 @@ export async function graphJournal(db: Client, tenant: string, id: string, text:
   const {
     rows: [note],
   } = await db.query(
-    `SELECT n.*,a.authority,a.active FROM android_notes n
+    `SELECT n.*,a.authority,a.active,a.publication_pending FROM android_notes n
     JOIN android_journal_authority a USING(tenant_id,journal) WHERE tenant_id=$1 AND entity_id=$2`,
     [tenant, id],
   );
-  if (
-    note &&
-    (note.authority !== 'postgres' ||
-      !note.active ||
-      note.retired_at ||
-      new TextEncoder().encode(text).length > 524288)
-  )
-    throw new ActionConflictError('Journal unavailable or note too large.');
+  if (note && (note.authority !== 'postgres' || !note.active || note.publication_pending || note.retired_at))
+    throw new ActionConflictError('Journal unavailable.');
+  if (note) requireAndroidSize(text);
   return note;
 }
 

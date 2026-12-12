@@ -62,7 +62,7 @@ function guardedD1(db: D1Database, journal: string): D1Database {
 
 type Notify = (tenant: string, seq: number) => Promise<void> | void;
 type Connect = <T>(fn: (db: Client) => Promise<T>) => Promise<T>;
-function journalRun(connect: Connect, key: AndroidKey, notify?: Notify): JournalRun {
+function journalRun(connect: Connect, key: AndroidKey, generation: number, notify?: Notify): JournalRun {
   return async (fn) => {
     let seq: number | undefined;
     const result = await connect((db) =>
@@ -71,8 +71,8 @@ function journalRun(connect: Connect, key: AndroidKey, notify?: Notify): Journal
           rows: [state],
         } = await db.query(
           `SELECT authority FROM android_journal_authority
-      WHERE tenant_id=$1 AND journal=$2 FOR UPDATE`,
-          [key.tenantId, key.journal],
+      WHERE tenant_id=$1 AND journal=$2 AND transition_generation=$3 AND NOT publication_pending FOR UPDATE`,
+          [key.tenantId, key.journal, generation],
         );
         if (state?.authority !== 'postgres') throw Error('Journal fenced');
         const source = await readAndroidPostgres(db, key);
@@ -114,9 +114,9 @@ function journalRun(connect: Connect, key: AndroidKey, notify?: Notify): Journal
 
 function readRoute(db: D1Database, journal: string) {
   return db
-    .prepare('SELECT tenant_id,authority FROM android_route WHERE journal=?')
+    .prepare('SELECT tenant_id,authority,transition_generation FROM android_route WHERE journal=?')
     .bind(journal)
-    .first<{ tenant_id: string; authority: string }>();
+    .first<{ tenant_id: string; authority: string; transition_generation: number }>();
 }
 
 function unavailable() {
@@ -139,6 +139,7 @@ export async function androidJournal(
   const run = journalRun(
     (fn) => withPgClient(graph.connectionString, fn),
     { tenantId: route.tenant_id, journal },
+    route.transition_generation,
     notify,
   );
   return { db: guarded, journal, run, postgres: androidSyncedStore(run, approvalWindowMs, grantDeadline) };

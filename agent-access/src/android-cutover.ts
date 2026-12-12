@@ -16,55 +16,75 @@ import {
 // can initiate a change of authority. Retry interrupted transitions in the same direction.
 async function fence(db: Client, d1: D1Database, key: AndroidKey, from: 'd1' | 'postgres') {
   const { tenantId, journal } = key;
-  await androidTransaction(db, key, async () => {
+  const generation = await androidTransaction(db, key, async () => {
     if (from === 'd1')
       await db.query(
         'INSERT INTO android_journal_authority(tenant_id,journal) VALUES($1,$2) ON CONFLICT DO NOTHING',
         [tenantId, journal],
       );
     const result = await db.query(
-      `UPDATE android_journal_authority SET authority='fenced',fenced_from=$3,fenced_at=now()
-      WHERE tenant_id=$1 AND journal=$2 AND coalesce(fenced_from,authority)=$3`,
+      `UPDATE android_journal_authority SET authority='fenced',fenced_from=$3,fenced_at=now(),
+        transition_generation=transition_generation+CASE WHEN authority='fenced' THEN 0 ELSE 1 END
+       WHERE tenant_id=$1 AND journal=$2 AND coalesce(fenced_from,authority)=$3 AND NOT publication_pending
+       RETURNING transition_generation`,
       [tenantId, journal, from],
     );
-    if (!result.rowCount) throw Error('Unexpected authority');
+    if (!result.rowCount) throw Error('Unexpected authority or outstanding publication');
+    return Number(result.rows[0].transition_generation);
   });
+  // The first transition alone may create the route. A retry can only
+  // observe its own fence or advance the exact preceding published writer.
   const changed = await d1
     .prepare(
-      `INSERT INTO android_route(journal,tenant_id,authority) VALUES(?,?,'fenced')
-    ON CONFLICT(journal) DO UPDATE SET authority='fenced' WHERE tenant_id=excluded.tenant_id AND authority IN (?,'fenced')`,
+      `INSERT INTO android_route(journal,tenant_id,authority,transition_generation)
+      SELECT ?1,?2,'fenced',?3 WHERE ?3=1 OR EXISTS(SELECT 1 FROM android_route WHERE journal=?1)
+      ON CONFLICT(journal) DO UPDATE SET authority='fenced',transition_generation=?3
+      WHERE tenant_id=?2 AND ((authority=?4 AND transition_generation=?3-1)
+        OR (authority='fenced' AND transition_generation=?3))`,
     )
-    .bind(journal, tenantId, from)
+    .bind(journal, tenantId, generation, from)
     .run();
   if (!changed.meta.changes) throw Error('Route mismatch');
+  return generation;
 }
 
-async function publish(d1: D1Database, key: AndroidKey, target: string) {
+async function publish(db: Client, d1: D1Database, key: AndroidKey, target: string, generation: number) {
   const result = await d1
-    .prepare("UPDATE android_route SET authority=? WHERE journal=? AND tenant_id=? AND authority='fenced'")
-    .bind(target, key.journal, key.tenantId)
+    .prepare(
+      `UPDATE android_route SET authority=?1 WHERE journal=?2 AND tenant_id=?3
+      AND transition_generation=?4 AND authority IN ('fenced',?1)`,
+    )
+    .bind(target, key.journal, key.tenantId, generation)
     .run();
-  if (!result.meta.changes) throw Error('Route remains fenced');
+  if (!result.meta.changes) throw Error('Route generation mismatch');
+  await androidTransaction(db, key, async () => {
+    const ack = await db.query(
+      `UPDATE android_journal_authority SET publication_pending=false
+      WHERE tenant_id=$1 AND journal=$2 AND authority=$3 AND transition_generation=$4`,
+      [key.tenantId, key.journal, target, generation],
+    );
+    if (!ack.rowCount) throw Error('Publication superseded');
+  });
 }
 
 export async function cutoverAndroid(db: Client, d1: D1Database, key: AndroidKey) {
-  await fence(db, d1, key, 'd1');
+  const generation = await fence(db, d1, key, 'd1');
   const source = await readAndroidD1(d1, key.journal);
-  const imported = await importAndroidJournal(db, key, source);
+  const imported = await importAndroidJournal(db, key, source, { transitionGeneration: generation });
   if (!imported.ready) return imported;
   const report = await androidTransaction(db, key, async () => {
     const final = await verifyAndroidImportParity(db, key, await readAndroidD1(d1, key.journal));
     if (final.ready) {
       const changed = await db.query(
-        `UPDATE android_journal_authority SET authority='postgres',fenced_from=NULL,
-        cutover_at=now(),reconciliation_required=false WHERE tenant_id=$1 AND journal=$2 AND fenced_from='d1'`,
-        [key.tenantId, key.journal],
+        `UPDATE android_journal_authority SET authority='postgres',fenced_from=NULL,publication_pending=true,
+        cutover_at=now(),reconciliation_required=false WHERE tenant_id=$1 AND journal=$2 AND fenced_from='d1' AND transition_generation=$3`,
+        [key.tenantId, key.journal, generation],
       );
       if (!changed.rowCount) throw Error('Cutover fenced');
     }
     return final;
   });
-  if (report.ready) await publish(d1, key, 'postgres');
+  if (report.ready) await publish(db, d1, key, 'postgres', generation);
   return report;
 }
 
@@ -109,13 +129,19 @@ function differences(d1: D1Database, prior: AndroidExport, next: AndroidExport) 
 }
 
 export async function reconcileAndroidRollback(db: Client, d1: D1Database, key: AndroidKey) {
-  await fence(db, d1, key, 'postgres');
+  const generation = await fence(db, d1, key, 'postgres');
   await androidTransaction(db, key, async () => {
+    const current = await db.query(
+      `SELECT 1 FROM android_journal_authority WHERE tenant_id=$1 AND journal=$2
+      AND fenced_from='postgres' AND transition_generation=$3 FOR UPDATE`,
+      [key.tenantId, key.journal, generation],
+    );
+    if (!current.rowCount) throw Error('Rollback superseded');
     const source = await readAndroidPostgres(db, key);
-    const policy = await androidVisibility(db, key, source);
+    const policy = await androidVisibility(db, key, source, 'policy');
     // D1 has no Span policy. Do not release historical plaintext on rollback.
-    for (const [id, live] of policy) {
-      if (live.protected || (live.hidden && !source.retired.some((r) => r.note_id === id)))
+    for (const live of policy.values()) {
+      if (live.protected || (live.hidden && !live.publicHistory))
         throw Error('Graph protection requires Postgres');
     }
     if (!source.active || !(await verifyAndroidImportParity(db, key, source)).ready)
@@ -137,38 +163,34 @@ export async function reconcileAndroidRollback(db: Client, d1: D1Database, key: 
     const report = await verifyAndroidImportParity(db, key, restored);
     if (!report.ready || report.digest !== (await androidDigest(source))) throw Error('Reconciliation failed');
     const changed = await db.query(
-      `UPDATE android_journal_authority SET authority='d1',fenced_from=NULL,
+      `UPDATE android_journal_authority SET authority='d1',fenced_from=NULL,publication_pending=true,
       reconciled_at=now(),reconciled_digest=$3,reconciliation_required=false
-      WHERE tenant_id=$1 AND journal=$2 AND fenced_from='postgres'`,
-      [key.tenantId, key.journal, report.digest],
+      WHERE tenant_id=$1 AND journal=$2 AND fenced_from='postgres' AND transition_generation=$4`,
+      [key.tenantId, key.journal, report.digest, generation],
     );
     if (!changed.rowCount) throw Error('Rollback fenced');
   });
-  await publish(d1, key, 'd1');
+  await publish(db, d1, key, 'd1', generation);
 }
 
 // Recover a lost publication response, or explicitly abort a failed fence.
 // The caller cannot choose a target. It is always the last committed writer.
 export async function resumeAndroidAuthority(db: Client, d1: D1Database, key: AndroidKey) {
-  await androidTransaction(db, key, async () => {
-    const {
-      rows: [state],
-    } = await db.query(
-      `SELECT coalesce(fenced_from,authority) AS writer FROM android_journal_authority
-      WHERE tenant_id=$1 AND journal=$2 FOR UPDATE`,
-      [key.tenantId, key.journal],
+  const route = await d1
+    .prepare('SELECT authority,transition_generation FROM android_route WHERE tenant_id=? AND journal=?')
+    .bind(key.tenantId, key.journal)
+    .first<{ authority: string; transition_generation: number }>();
+  if (!route) throw Error('Missing route');
+  const writer = await androidTransaction(db, key, async () => {
+    const result = await db.query(
+      `UPDATE android_journal_authority SET authority=coalesce(fenced_from,authority),
+      fenced_from=NULL,publication_pending=true WHERE tenant_id=$1 AND journal=$2 AND transition_generation=$3
+      AND (authority='fenced' OR publication_pending) AND ($4='fenced' OR authority=$4)
+      RETURNING authority`,
+      [key.tenantId, key.journal, route.transition_generation, route.authority],
     );
-    if (!state) throw Error('Missing authority');
-    const route = await d1
-      .prepare('SELECT authority FROM android_route WHERE tenant_id=? AND journal=?')
-      .bind(key.tenantId, key.journal)
-      .first<{ authority: string }>();
-    if (route?.authority === 'fenced') await publish(d1, key, state.writer);
-    else if (route?.authority !== state.writer) throw Error('Route mismatch');
-    await db.query(
-      `UPDATE android_journal_authority SET authority=$3,fenced_from=NULL
-      WHERE tenant_id=$1 AND journal=$2`,
-      [key.tenantId, key.journal, state.writer],
-    );
+    if (!result.rowCount) throw Error('Route generation mismatch or no transition');
+    return String(result.rows[0].authority);
   });
+  await publish(db, d1, key, writer, route.transition_generation);
 }

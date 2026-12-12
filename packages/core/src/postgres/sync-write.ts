@@ -1,3 +1,4 @@
+import { checkAndroidProjectionSize } from './android-size.ts';
 import type { Client } from 'pg';
 import {
   ActionError,
@@ -81,11 +82,24 @@ export class SyncWriter {
     );
   }
 
-  async prepare(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean) {
+  async prepare(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean, inbound = false) {
     // Serialize before taking any endpoint locks. The counter and receipt
     // become visible together only when the surrounding transaction commits.
     await lockSequence(this.db, auth.tenantId);
     const key = identity(input);
+    // Check before constructing a conflict response containing a server snapshot.
+    if (
+      !inbound &&
+      key &&
+      (
+        await this.db.query(
+          `SELECT 1 FROM graph_sync_records r JOIN android_hidden_entities h
+      ON h.tenant_id=r.tenant_id AND h.entity_id=ANY(r.deps) WHERE r.tenant_id=$1 AND r.key=$2 LIMIT 1`,
+          [auth.tenantId, key],
+        )
+      ).rowCount
+    )
+      throw new ActionNotFoundError();
     const row = (this.previous = key ? await this.lookup(auth.tenantId, key) : undefined);
     if (
       row &&
@@ -228,6 +242,7 @@ export class SyncWriter {
              SELECT $1,$2,$3,projected_revision,jsonb_build_object('visibility',true) FROM advanced`,
           [auth.tenantId, parent.entity_id, id],
         );
+        await checkAndroidProjectionSize(this.db, auth.tenantId, parent.entity_id);
         await this.sealProjection(auth.tenantId, parent.entity_id);
         await this.append(auth, id, { actionName: 'text_stream', response: parent });
       }

@@ -1,5 +1,10 @@
 import { sameCheckpoint } from './migration-activation';
-import { androidHeads, androidMigration, type AndroidOperation } from '@activity-logger/core/postgres';
+import {
+  requireAndroidSize,
+  androidHeads,
+  androidMigration,
+  type AndroidOperation,
+} from '@activity-logger/core/postgres';
 import { z } from 'zod';
 import { acceptedChange, tombstone } from './accepted-journal';
 import { newOperation, type JournalSession, type JournalRun } from './android-synced-store';
@@ -26,6 +31,7 @@ function pull({ source, visibility }: JournalSession, query: URLSearchParams, sn
       : heads.get(op.note_id)?.result_text === op.result_text
         ? live.text
         : '[REDACTED]';
+    if (text !== null) requireAndroidSize(text);
     return acceptedChange(
       { ...op, revision: op.result_revision, text },
       live.protected ? undefined : androidMigration(op, source.batches),

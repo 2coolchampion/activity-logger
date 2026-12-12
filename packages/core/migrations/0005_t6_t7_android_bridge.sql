@@ -2,6 +2,8 @@ CREATE TABLE android_journal_authority (
   tenant_id uuid REFERENCES tenants ON DELETE RESTRICT,
   journal text,
   authority text NOT NULL DEFAULT 'd1' CHECK (authority IN ('d1','fenced','postgres')),
+  transition_generation bigint NOT NULL DEFAULT 0 CHECK (transition_generation >= 0),
+  publication_pending boolean NOT NULL DEFAULT false,
   fenced_from text CHECK (fenced_from IN ('d1','postgres')),
   fenced_at timestamptz,
   cutover_at timestamptz,
@@ -88,3 +90,33 @@ CREATE TABLE android_change_feed (
 );
 CREATE TRIGGER android_keep_feed BEFORE UPDATE OR DELETE ON android_change_feed
   FOR EACH ROW EXECUTE FUNCTION android_immutable();
+
+-- Imported notes and promoted children stay private until publication.
+CREATE VIEW android_hidden_entities AS
+WITH RECURSIVE hidden(tenant_id,entity_id) AS (
+  SELECT n.tenant_id,n.entity_id FROM android_notes n
+  JOIN android_journal_authority a USING(tenant_id,journal)
+  WHERE NOT a.active OR a.authority<>'postgres' OR a.publication_pending OR n.retired_at IS NOT NULL
+  UNION
+  SELECT m.tenant_id,m.span_entity_id FROM entity_text_spans m JOIN hidden h USING(tenant_id,entity_id)
+)
+SELECT * FROM hidden;
+
+-- Force a fresh snapshot across a change of writer, even for filtered pulls.
+-- A single invalidation covers the journal's notes, Span children and incident edges.
+CREATE FUNCTION android_invalidate_sync() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  WITH advanced AS (
+    UPDATE tenant_sync_state SET last_seq=last_seq+1,updated_at=now()
+    WHERE tenant_id=NEW.tenant_id RETURNING last_seq
+  )
+  INSERT INTO sync_log(tenant_id,seq,record_kind,record_key,op_kind,revision,sync_policy,payload_jsonb,
+    actor_id,connection_id,dependency_ids,was_public,refresh_snapshot)
+  SELECT NEW.tenant_id,last_seq,'tombstone','android/authority','delete',last_seq,'eager','{}',
+    'android-bridge','android','{}',false,true FROM advanced;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER android_visibility_change AFTER UPDATE ON android_journal_authority
+  FOR EACH ROW WHEN ((OLD.authority='postgres' AND OLD.active AND NOT OLD.publication_pending)
+    IS DISTINCT FROM (NEW.authority='postgres' AND NEW.active AND NOT NEW.publication_pending))
+  EXECUTE FUNCTION android_invalidate_sync();
