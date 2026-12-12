@@ -1,0 +1,18 @@
+{
+  "name": "activity-logger-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "web"
+  ],
+  "scripts": {
+    "test:text-stream": "npm --workspace @activity-logger/text-stream run test",
+    "check:text-stream": "npm --workspace @activity-logger/text-stream run check",
+    "build:web": "npm --workspace @activity-logger/web run build",
+    "check:web": "npm --workspace @activity-logger/web run check",
+    "test:web": "npm --workspace @activity-logger/web run test",
+    "test:e2e": "npm --workspace @activity-logger/web run test:e2e"
+  }
+}

@@ -1,9 +1,12 @@
+import { handleStep0Request, type Step0Env } from './step0-routes';
 import { createAccessWorker, type AccessEnv } from './access-worker';
 import { ownerCodePattern } from './owner-auth';
 import { releaseStage, releaseStagingPath } from './release-staging';
 
+export { Step0TextStreamDurableObject } from './step0-text-stream-do';
+
 // The local config uses this entry point without the release-only bindings.
-type Env = AccessEnv & Partial<Omit<DeployEnv, keyof AccessEnv>>;
+type Env = AccessEnv & Step0Env & Partial<Omit<DeployEnv, keyof AccessEnv>>;
 
 // Keep this list aligned with synced queries and accepted journal reads and writes.
 const requiredSchema = JSON.stringify({
@@ -52,6 +55,8 @@ const access = createAccessWorker<Env>(async ({ RELEASE_SYNC_READS, RELEASE_SYNC
 
 export default {
   fetch(request, env, ctx) {
+    const step0 = handleStep0Request(request, env);
+    if (step0) return step0;
     const url = new URL(request.url);
     if (!url.pathname.startsWith(`${releaseStagingPath}/`)) return access.fetch(request, env, ctx);
     const journal = env.RELEASE_SYNC_JOURNAL;

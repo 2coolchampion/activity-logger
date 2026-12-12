@@ -1,0 +1,10 @@
+{
+  "name": "Activity Logger",
+  "short_name": "Logger",
+  "description": "Write and inspect shared text notes in Activity Logger.",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#124c43",
+  "background_color": "#f6f6ef",
+  "icons": [{ "src": "/journal.svg", "type": "image/svg+xml", "sizes": "any" }]
+}

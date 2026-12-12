@@ -37,7 +37,7 @@ From `agent-access/`, install dependencies with `npm ci` and sign in to the owne
 
 ## Run local checks and tests
 
-Use Node.js 22.18 or later from `agent-access/`.
+Use Node.js 22.18 or later. On a clean checkout, run `npm ci` at the repository root for the linked text-stream workspace, then run these commands from `agent-access/`.
 
 ```sh
 npm ci
@@ -49,3 +49,24 @@ npm test
 - `npm run check` runs `wrangler types --check`, strict TypeScript (`tsc --noEmit`), Biome v2, Knip, and dependency-cruiser.
 - The fast D1 contract suite uses in-memory SQLite to replay migrations and verify journal SQL.
 - `npm test` runs the full suite, including disposable local Wrangler tests for OAuth, MCP, and the journal lifecycle.
+
+## Disposable Step 0 text streams
+
+Run `node scripts/step0-benchmark.mjs` from `agent-access/` with the disposable Postgres instance configured in `wrangler.step0.jsonc`. This starts a temporary local Worker on port 8794 and creates a random benchmark stream in the disposable database. The checked-in token is public and intended only for local testing. Keep the disposable config off public networks.
+
+Use `node scripts/step0-benchmark.mjs --in-process` for a standalone workerd run with in-memory DO storage, including two WebSocket editors. This mode omits Postgres and HTTP startup. Both modes measure WASM initialization separately in Node V8 using the emitted module. Linux process RSS and VmHWM include the runtime and all isolates, so they cannot establish compliance with the 128 MiB per-isolate limit.
+
+For manual testing, start `node_modules/.bin/wrangler dev --local --config wrangler.step0.jsonc`. Routes live under `/v1/step0/streams/{streamId}/`.
+
+- `GET projection` returns redacted text and markers. Only `?scope=graph:read-secret` with a valid `X-Step0-Owner-Token` returns intact text. Use its revision when promoting.
+- Owner requests to `POST promote` take `{baseRevision, spanId, startUtf16, endUtf16, isSecret?, label?}`. Offsets are half-open. A stale selection returns 409. Resolve the selection again against the latest text.
+- Owner requests to `POST bench` replace a range with `{startUtf16, endUtf16, text}`. `GET bench` reports revision and snapshot size. `POST reload` restores the accepted snapshot from DO storage. A pending SQL projection retries via a DO alarm.
+- `GET ws` upgrades with the owner header or browser protocols `['step0', 'step0-owner.' + token]`. Set `binaryType = 'arraybuffer'`. Import the first binary snapshot and subsequent binary updates. Send only locally generated updates. The server echoes accepted updates to every editor, including the sender.
+
+From the repository root, run `npm run check:text-stream` and `npm run test:text-stream`. Set `STEP0_POSTGRES_URL` to the disposable database URL to include the SQL rebuild test.
+
+For the browser spike, run the local Worker above and `npm --workspace web run dev` from the repository root in another terminal. Open `http://127.0.0.1:5173/?step0=1`. Use `&stream=another-id` for a fresh stream. The shell also accepts `VITE_STEP0_ENABLED=true` and `VITE_STEP0_ORIGIN` (default `http://127.0.0.1:8787`). Each mounted view owns a separate connection and undo history. Reloading discards local history.
+
+Run `npm run test:e2e` with disposable Postgres running. The tests start their own local servers and create random streams. Both the browser harness and HTTP benchmark honor `STEP0_POSTGRES_URL` as a local Hyperdrive override. With a database, projection reads come from Postgres and reload rebuilds the derived rows from the SQL snapshot after restoring DO storage.
+
+The HTTP benchmark subtracts a hello-world workerd peak and samples Linux CPU ticks around the 100 cycles. The difference includes drivers and DO overhead. Both modes repeat the Node workload to check whether WASM pages stabilize after disposal. A stable buffer size alone cannot rule out leaks.
