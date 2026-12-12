@@ -1,3 +1,7 @@
+import { allowed, permissions } from './visibility.ts';
+import { edgeStore } from './edges.ts';
+import { traitStore } from './traits.ts';
+import { schemaStore } from './schemas.ts';
 import { Client } from 'pg';
 import {
   ActionAuthError,
@@ -48,9 +52,27 @@ function entity(row: Row): Entity {
 }
 
 export class PostgresActionStore implements ActionStore {
+  readonly schemas;
+  readonly traits;
+  readonly edges;
+  readonly graphRead;
   private readonly db: Client;
   constructor(db: Client) {
     this.db = db;
+    this.graphRead = {
+      entities: async (auth: ActionAuthContext, ids: string[]) => {
+        const { rows } = await db.query<Row>(
+          `SELECT ${entityFields} FROM entities e
+           WHERE tenant_id=$1 AND ${allowed('e')} AND entity_id=ANY($4::uuid[])
+           ORDER BY array_position($4,entity_id)`,
+          [...permissions(auth), ids],
+        );
+        return rows.map(entity);
+      },
+    };
+    this.edges = edgeStore(db);
+    this.traits = traitStore(db);
+    this.schemas = schemaStore(db);
   }
 
   // One client per request. Permission checks, reads and writes all bypass Hyperdrive's query cache.

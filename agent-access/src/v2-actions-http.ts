@@ -48,7 +48,7 @@ export async function handleActions(request: Request, db: Hyperdrive, auth: Acti
         sensitivity,
         annotations,
         idempotency,
-        inputSchema: z.toJSONSchema(inputSchema),
+        inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
         outputSchema: z.toJSONSchema(outputSchema),
       }),
     );

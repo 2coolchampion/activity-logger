@@ -19,8 +19,8 @@ test('discovery is deterministic and legacy permissions never grant graph access
   expect(names('notes:synced-write', 'notes:synced-query', 'offline_access')).toEqual([]);
   expect(names('graph:read-secret', 'graph:write')).toEqual([]);
   expect(names('graph:read', 'notes:read')).toEqual([]);
-  expect(names('graph:read')).toEqual(['entity_get']);
-  expect(names('graph:write', 'graph:read')).toEqual(['entity_create', 'entity_get', 'entity_update']);
+  expect(names('graph:read')).toEqual(['edge_traverse', 'entity_get', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'schema_list', 'trait_list']);
+  expect(names('graph:write', 'graph:read')).toEqual(['edge_traverse', 'edge_upsert', 'entity_create', 'entity_get', 'entity_update', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'resolver_slot_upsert', 'schema_list', 'trait_list', 'trait_set']);
 });
 
 const connectionString = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres';

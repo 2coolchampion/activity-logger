@@ -42,10 +42,10 @@ type RequestedScopes = { read: boolean; write: boolean; graph: GraphScope[] };
 const syncedScopes = [syncedScope, syncedWriteScope, offlineScope];
 
 const descriptions: Record<GraphScope, string> = {
-  'graph:read': 'Read Entities except those marked #secret.',
-  'graph:read-secret': 'Also read Entities marked #secret.',
-  'graph:write': 'Create Entities and change Entity metadata.',
-  'schema:write': 'Publish changes to Trait schemas.',
+  'graph:read': 'Read schemas and graph data except items marked #secret.',
+  'graph:read-secret': 'Also read graph data marked #secret.',
+  'graph:write': 'Create Entities and change Entity metadata, Traits, Edges and Resolver Slots.',
+  'schema:write': 'Publish and roll back Trait schemas and see affected Entity IDs.',
   'ui:context': 'Read the current user interface context.',
   'ui:control': 'Control the user interface.',
 };
@@ -349,7 +349,7 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   <form method="post">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>
-    ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret Entities</label></p>' : ''}
+    ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret graph data</label></p>' : ''}
     ${requested.read && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>
     <button name="decision" value="approve">${approveLabel}</button>

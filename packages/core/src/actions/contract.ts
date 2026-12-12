@@ -1,3 +1,7 @@
+import type { GraphReadActionStore } from './graph-read.ts';
+import type { EdgeActionStore } from './edges.ts';
+import type { TraitActionStore } from './traits.ts';
+import type { SchemaActionStore } from './schemas.ts';
 import type { z } from 'zod';
 import type { Scope } from '../scopes.ts';
 import type { EntityActionStore } from './entities.ts';
@@ -56,7 +60,8 @@ export interface Operation {
   payloadSha256: string;
   response: Record<string, unknown>;
 }
-export interface ActionStore extends EntityActionStore {
+export interface ActionStore
+  extends EntityActionStore, SchemaActionStore, TraitActionStore, EdgeActionStore, GraphReadActionStore {
   transaction<T>(run: (store: ActionStore) => Promise<T>): Promise<T>;
   verifyConnectionPolicy?(auth: ActionAuthContext): Promise<ActionAuthContext>;
   lockOperation(tenantId: string, operationId: string): Promise<Operation | undefined>;
@@ -81,7 +86,12 @@ interface Definition<
   secretScope?: 'graph:read-secret';
   sensitivity: 'secret-aware' | 'standard';
   idempotency: 'none' | 'operation_id';
-  annotations: { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: false };
+  annotations: {
+    readOnlyHint: boolean;
+    destructiveHint: boolean;
+    idempotentHint: boolean;
+    openWorldHint: false;
+  };
   // Recheck resource visibility on a replay, even if the caller still has write access.
   canReplay?(receipt: z.output<Output>, ctx: ActionContext): Promise<boolean>;
   handler(input: z.output<Input>, ctx: ActionContext): Promise<z.input<Output>>;

@@ -10,7 +10,13 @@
     "./scopes": "./src/scopes.ts",
     "./postgres": "./src/postgres/index.ts",
     "./migrations": "./src/migrations/index.ts",
-    "./cli": "./src/cli/index.ts"
+    "./cli": "./src/cli/index.ts",
+    "./actions/schemas": "./src/actions/schemas.ts",
+    "./scope-key": "./src/scope-key.ts",
+    "./schema-validator": "./src/schema-validator.ts",
+    "./actions/traits": "./src/actions/traits.ts",
+    "./actions/edges": "./src/actions/edges.ts",
+    "./actions/graph-read": "./src/actions/graph-read.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",
