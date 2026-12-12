@@ -72,7 +72,15 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-          cache-dependency-path: agent-access/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            agent-access/package-lock.json
+      - run: npm ci
+        working-directory: .
+      - run: npm run check:text-stream && npm run test:text-stream
+        working-directory: .
+      - run: npm run check:web && npm run test:web && npm run build:web
+        working-directory: .
       - run: npm ci
       - run: npm run check
       - run: npm test

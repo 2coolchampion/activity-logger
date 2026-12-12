@@ -7,7 +7,7 @@
 local.properties
 
 # Local Worker files
-/node_modules/
+node_modules/
 /.wrangler/
 .dev.vars.local
 /agent-access/wrangler.deploy.jsonc
@@ -33,3 +33,8 @@ Thumbs.db
 Desktop.ini
 *.swp
 *~
+
+# Web build and browser tests
+/web/dist/
+playwright-report/
+test-results/
