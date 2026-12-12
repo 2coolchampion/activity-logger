@@ -1,3 +1,4 @@
+import { assertSafeJsonInput } from './shared.ts';
 import { satisfiesScopes } from '../scopes.ts';
 import {
   ActionAuthError,
@@ -8,6 +9,7 @@ import {
   canonicalJson,
   sha256Hex,
   type ActionAuthContext,
+  type ActionContext,
   type ActionStore,
   type AnyActionDefinition,
 } from './contract.ts';
@@ -57,6 +59,7 @@ export async function executeAction(
   auth: ActionAuthContext,
   store: ActionStore,
 ) {
+  assertSafeJsonInput(rawInput);
   const action = registry.get(name);
   if (!action) throw new ActionNotFoundError();
   authorize(auth, action);
@@ -66,7 +69,7 @@ export async function executeAction(
     const parsed = action.inputSchema.safeParse(rawInput);
     if (!parsed.success) throw new ActionValidationError();
     const input = parsed.data;
-    const ctx = { auth: verified, store: tx };
+    const ctx: ActionContext = { auth: verified, store: tx };
     const run = async () => action.outputSchema.parse(await action.handler(input, ctx));
     if (action.idempotency === 'none') return run();
     const id = input.operation_id;
@@ -78,14 +81,20 @@ export async function executeAction(
       if (!original) throw new ActionForbiddenError();
       authorize(verified, original);
       const receipt = original.outputSchema.parse(prior.response);
-      if (original.canReplay && !(await original.canReplay(receipt, ctx))) throw new ActionForbiddenError();
+      if (original.canReplay && !(await original.canReplay(receipt, ctx, prior.replayMeta)))
+        throw new ActionForbiddenError();
       if (prior.actionName !== name || prior.payloadSha256 !== payloadSha256) {
         throw new ActionConflictError('operation_id was already used for a different request.');
       }
       return receipt;
     }
     const response = await run();
-    await tx.recordOperation(verified, id, { actionName: name, payloadSha256, response });
+    await tx.recordOperation(verified, id, {
+      actionName: name,
+      payloadSha256,
+      response,
+      replayMeta: ctx.replayMeta,
+    });
     return response;
   });
 }

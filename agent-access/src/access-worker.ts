@@ -8,12 +8,12 @@ import OAuthProvider, {
   type OAuthHelpers,
   type OAuthResourceContext,
 } from '@cloudflare/workers-oauth-provider';
-import { ActionAuthError, ActionForbiddenError, ActionValidationError, graphScopes, validScopes,
+import { ActionAuthError, ActionForbiddenError, ActionValidationError, assertSafeJsonInput, graphScopes, validScopes,
   type ActionAuthContext, type GraphScope } from '@activity-logger/core';
 import { authenticateOwnerSession, grantConnection, graphDatabase, sessionRoute, withStore } from './owner-session';
 import { handleActions, privateResponse } from './v2-actions-http';
 import { registerGraphTools } from './v2-actions-mcp';
-import { McpServer, createMcpHandler } from '@modelcontextprotocol/server';
+import { McpServer, createMcpHandler, readRequestBody } from '@modelcontextprotocol/server';
 import { escapeHtml, labelHasControlCharacters, matchesOwnerCode, ownerCodePattern, ownerId } from './owner-auth';
 import { reviewSyncedQuery } from './synced-approval';
 import { manageSyncedReadGrants } from './synced-grant-management';
@@ -42,10 +42,10 @@ type RequestedScopes = { read: boolean; write: boolean; graph: GraphScope[] };
 const syncedScopes = [syncedScope, syncedWriteScope, offlineScope];
 
 const descriptions: Record<GraphScope, string> = {
-  'graph:read': 'Read Entities except those marked #secret.',
-  'graph:read-secret': 'Also read Entities marked #secret.',
-  'graph:write': 'Create Entities and change Entity metadata.',
-  'schema:write': 'Publish changes to Trait schemas.',
+  'graph:read': 'Read schemas and graph data except items marked #secret.',
+  'graph:read-secret': 'Also read graph data marked #secret.',
+  'graph:write': 'Create Entities and change Entity metadata, Traits, Edges and Resolver Slots.',
+  'schema:write': 'Publish and roll back Trait schemas and see affected Entity IDs.',
   'ui:context': 'Read the current user interface context.',
   'ui:control': 'Control the user interface.',
 };
@@ -149,6 +149,7 @@ export function createAccessWorker<Env extends AccessEnv>(
             if (!hasSynced && !graph) {
               return insufficientScope(auth, [syncedWrite && !syncedRead ? syncedWriteScope : syncedScope]);
             }
+            const maxRequestBodySize = syncedWrite ? 640 * 1024 : 64 * 1024;
             const handler = createMcpHandler(() => {
               const server = hasSynced && sync ? createSyncedQueryServer(
                 sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null,
@@ -156,8 +157,19 @@ export function createAccessWorker<Env extends AccessEnv>(
               ) : new McpServer({ name: 'activity-logger', version: '0.1.0' });
               if (db && graph) registerGraphTools(server, db, graph);
               return server;
-            }, { maxRequestBodySize: syncedWrite ? 640 * 1024 : 64 * 1024 });
-            return handler.fetch(req);
+            }, { maxRequestBodySize });
+            // The SDK parses tool arguments before invoking the registered callback.
+            if (req.method !== 'POST') return handler.fetch(req);
+            const body = await readRequestBody(req, maxRequestBodySize);
+            if (body.tooLarge) return new Response(null, { status: 413 });
+            let parsedBody: unknown;
+            try {
+              parsedBody = JSON.parse(body.text);
+            } catch {
+              throw new ActionValidationError();
+            }
+            assertSafeJsonInput(parsedBody);
+            return handler.fetch(req, { parsedBody });
           },
         },
         defaultHandler: { fetch: (req, bindings) => consent(req, bindings, sync) },
@@ -349,7 +361,7 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   <form method="post">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>
-    ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret Entities</label></p>' : ''}
+    ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret graph data</label></p>' : ''}
     ${requested.read && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>
     <button name="decision" value="approve">${approveLabel}</button>

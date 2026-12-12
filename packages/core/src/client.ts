@@ -1,3 +1,4 @@
+import { assertSafeJsonInput } from './actions/shared.ts';
 import { z } from 'zod';
 import {
   actionRegistry,
@@ -44,6 +45,7 @@ export function createUiActionClient(options: ClientOptions) {
     async invoke<Name extends ActionName>(name: Name, input: Input<Name>): Promise<Output<Name>> {
       const action = actionRegistry.get(name);
       if (!action) throw new ActionNotFoundError();
+      assertSafeJsonInput(input);
       const parsed = action.inputSchema.safeParse(input);
       if (!parsed.success) throw new ActionValidationError();
       const result = await request('/' + name, JSON.stringify(parsed.data));

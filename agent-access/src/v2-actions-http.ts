@@ -3,6 +3,7 @@ import {
   ActionForbiddenError,
   ActionValidationError,
   actionRegistry,
+  assertSafeJsonInput,
   executeAction,
   listAuthorizedActions,
   type ActionAuthContext,
@@ -48,7 +49,7 @@ export async function handleActions(request: Request, db: Hyperdrive, auth: Acti
         sensitivity,
         annotations,
         idempotency,
-        inputSchema: z.toJSONSchema(inputSchema),
+        inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
         outputSchema: z.toJSONSchema(outputSchema),
       }),
     );
@@ -63,5 +64,6 @@ export async function handleActions(request: Request, db: Hyperdrive, auth: Acti
   const input = await request.json().catch(() => {
     throw new ActionValidationError();
   });
+  assertSafeJsonInput(input);
   return Response.json(await withStore(db, (store) => executeAction(actionRegistry, name, input, auth, store)));
 }

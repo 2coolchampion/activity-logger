@@ -19,8 +19,8 @@ test('discovery is deterministic and legacy permissions never grant graph access
   expect(names('notes:synced-write', 'notes:synced-query', 'offline_access')).toEqual([]);
   expect(names('graph:read-secret', 'graph:write')).toEqual([]);
   expect(names('graph:read', 'notes:read')).toEqual([]);
-  expect(names('graph:read')).toEqual(['entity_get']);
-  expect(names('graph:write', 'graph:read')).toEqual(['entity_create', 'entity_get', 'entity_update']);
+  expect(names('graph:read')).toEqual(['edge_traverse', 'entity_get', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'schema_list', 'trait_list']);
+  expect(names('graph:write', 'graph:read')).toEqual(['edge_traverse', 'edge_upsert', 'entity_create', 'entity_get', 'entity_update', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'resolver_slot_upsert', 'schema_list', 'trait_list', 'trait_set']);
 });
 
 const connectionString = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres';
@@ -82,6 +82,22 @@ describe('Postgres Entity actions', () => {
     await db.query('SET search_path TO ' + schema);
     store = new PostgresActionStore(db);
     owner = await grant('first', ['graph:read', 'graph:read-secret', 'graph:write']);
+  });
+  test('recursive action inputs fail validation before Zod can overflow or strip keys', async () => {
+    const auth = await grant('first', ['graph:write', 'schema:write']);
+    const entity_id = (await call('entity_create', { operation_id: 'entity' })).entity_id;
+    const trait_name = 'test';
+    await call('schema_apply', { operation_id: 'define', trait_name, schema: {} }, auth);
+    for (const data of [
+      JSON.parse('['.repeat(3000) + '0' + ']'.repeat(3000)),
+      JSON.parse('{"__proto__":{"x":1}}'),
+      Array(10000).fill(null),
+    ]) {
+      const input = { operation_id: crypto.randomUUID(), trait_name };
+      await expect(call('trait_set', { ...input, entity_id, data }, auth)).rejects.toThrow(ActionValidationError);
+      await expect(call('schema_apply', { ...input, schema: { properties: data } }, auth))
+        .rejects.toThrow(ActionValidationError);
+    }
   });
   test('one operation survives retries across transports, never bypassing policy or epoch checks', async () => {
     const input = { operation_id: 'create', sync_policy: 'lazy' };

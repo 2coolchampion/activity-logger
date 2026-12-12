@@ -1,3 +1,7 @@
+import { allowed, permissions } from './visibility.ts';
+import { edgeStore } from './edges.ts';
+import { traitStore } from './traits.ts';
+import { schemaStore } from './schemas.ts';
 import { Client } from 'pg';
 import {
   ActionAuthError,
@@ -48,9 +52,27 @@ function entity(row: Row): Entity {
 }
 
 export class PostgresActionStore implements ActionStore {
+  readonly schemas;
+  readonly traits;
+  readonly edges;
+  readonly graphRead;
   private readonly db: Client;
   constructor(db: Client) {
     this.db = db;
+    this.graphRead = {
+      entities: async (auth: ActionAuthContext, ids: string[]) => {
+        const { rows } = await db.query<Row>(
+          `SELECT ${entityFields} FROM entities e
+           WHERE tenant_id=$1 AND ${allowed('e')} AND entity_id=ANY($4::uuid[])
+           ORDER BY array_position($4,entity_id)`,
+          [...permissions(auth), ids],
+        );
+        return rows.map(entity);
+      },
+    };
+    this.edges = edgeStore(db);
+    this.traits = traitStore(db);
+    this.schemas = schemaStore(db);
   }
 
   // One client per request. Permission checks, reads and writes all bypass Hyperdrive's query cache.
@@ -153,7 +175,7 @@ export class PostgresActionStore implements ActionStore {
     await this.db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [tenantId + ':' + operationId]);
     const result = await this.db.query<Operation>(
       `SELECT action_name AS "actionName",
-      payload_sha256 AS "payloadSha256",response_json AS response FROM action_operations
+      payload_sha256 AS "payloadSha256",response_json AS response,replay_meta AS "replayMeta" FROM action_operations
       WHERE tenant_id=$1 AND operation_id=$2`,
       [tenantId, operationId],
     );
@@ -165,7 +187,7 @@ export class PostgresActionStore implements ActionStore {
     await this.db.query(
       `INSERT INTO action_operations
       (tenant_id,operation_id,action_name,payload_sha256,actor_id,connection_id,client_name,connection_label,
-       transport,entity_id,result_revision,response_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+       transport,entity_id,result_revision,response_json,replay_meta) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
       [
         auth.tenantId,
         id,
@@ -179,6 +201,7 @@ export class PostgresActionStore implements ActionStore {
         op.response.entity_id,
         op.response.revision,
         op.response,
+        op.replayMeta,
       ],
     );
   }

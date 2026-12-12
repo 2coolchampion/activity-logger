@@ -3,7 +3,7 @@ import { satisfiesScopes } from '../scopes.ts';
 import { ActionForbiddenError, defineAction, type ActionAuthContext } from './contract.ts';
 import type { ActionModule } from './registry.ts';
 
-const timestamp = z.iso.datetime({ offset: true });
+export const timestamp = z.iso.datetime({ offset: true });
 const metadata = z.strictObject({
   sync_policy: z.enum(['eager', 'lazy']),
   verified_at: timestamp.nullable(),
@@ -11,7 +11,7 @@ const metadata = z.strictObject({
   source_sensor_id: z.string().max(256).nullable(),
   is_secret: z.boolean(),
 });
-const entity = metadata.extend({
+export const entity = metadata.extend({
   entity_id: z.uuid(),
   revision: z.int().positive(),
   created_at: timestamp,
@@ -24,7 +24,7 @@ const provenance = z.strictObject({
   connection_label: z.string(),
   transport: z.enum(['ui', 'http', 'cli', 'mcp']),
 });
-const operation_id = z
+export const operation_id = z
   .string()
   .min(1)
   .max(128)
@@ -40,11 +40,11 @@ export interface EntityActionStore {
   updateEntity(tenant: string, id: string, revision: number, values: EntityChanges): Promise<Entity>;
 }
 
-function canReadSecrets(scopes: readonly string[]) {
+export function canReadSecrets(scopes: readonly string[]) {
   return satisfiesScopes(scopes, ['graph:read', 'graph:read-secret']);
 }
 
-function visible(auth: ActionAuthContext, record: Entity | undefined): record is Entity {
+export function visible(auth: ActionAuthContext, record: Entity | undefined): record is Entity {
   return (
     !!record &&
     !auth.excludedEntityIds.some((id) => id.toLowerCase() === record.entity_id.toLowerCase()) &&
@@ -62,7 +62,7 @@ function attribution({ actorId, transport, connection }: ActionAuthContext) {
   };
 }
 
-const write = {
+export const write = {
   requiredScopes: ['graph:write'],
   sensitivity: 'secret-aware',
   idempotency: 'operation_id',

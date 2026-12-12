@@ -1,3 +1,6 @@
 export * from './actions/index.ts';
 export * from './scopes.ts';
 export * from './client.ts';
+export * from './schema-validator.ts';
+export * from './scope-key.ts';
+export { assertSafeJsonInput } from './actions/shared.ts';
