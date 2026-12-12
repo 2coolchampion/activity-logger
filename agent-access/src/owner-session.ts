@@ -83,7 +83,7 @@ export async function authenticateOwnerSession(request: Request, env: SessionEnv
 
 function status(auth: ActionAuthContext, headers?: HeadersInit) {
   return Response.json(
-    { authenticated: true, tenant_id: auth.tenantId, expires_at: new Date(auth.expiresAtMs ?? 0).toISOString() },
+    { authenticated: true, allow_secret: auth.scopes.includes('graph:read-secret'), tenant_id: auth.tenantId, expires_at: new Date(auth.expiresAtMs ?? 0).toISOString() },
     { headers },
   );
 }

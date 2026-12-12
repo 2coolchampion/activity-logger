@@ -1,3 +1,4 @@
+import type { TextStore } from './text-streams.ts';
 import type { ConflictDetails } from '../sync-protocol.ts';
 import type { GraphReadActionStore } from './graph-read.ts';
 import type { EdgeActionStore } from './edges.ts';
@@ -71,6 +72,7 @@ export interface Operation {
 }
 export interface ActionStore
   extends EntityActionStore, SchemaActionStore, TraitActionStore, EdgeActionStore, GraphReadActionStore {
+  text?: TextStore;
   prepareMutation?(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean): Promise<void>;
   deleteRecord?(
     tenant: string,
@@ -94,6 +96,7 @@ interface Definition<
   Input extends z.ZodObject,
   Output extends z.ZodType<Record<string, unknown>>,
 > {
+  streamReceipt?: boolean;
   strictRevision?: boolean;
   name: Name;
   description: string;

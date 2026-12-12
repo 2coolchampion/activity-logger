@@ -4,7 +4,12 @@ import react from '@vitejs/plugin-react';
 import wasm from 'vite-plugin-wasm';
 import { defineConfig } from 'vitest/config';
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // The production browser entry uses synchronous XHR. Let vite-plugin-wasm
+  // fetch the precached binary asynchronously, as in development.
+  resolve: {
+    alias: command === 'build' ? [{ find: /^loro-crdt$/, replacement: 'loro-crdt/bundler' }] : [],
+  },
   plugins: [
     react(),
     wasm(),
@@ -14,7 +19,7 @@ export default defineConfig({
         const assets = [
           '/index.html',
           ...Object.keys(bundle)
-            .filter((name) => /\.(js|css)$/.test(name))
+            .filter((name) => /\.(js|css|wasm)$/.test(name))
             .map((name) => '/' + name),
         ];
         const source =
@@ -59,4 +64,4 @@ export default defineConfig({
   build: { target: 'esnext' },
   server: { host: '127.0.0.1', port: 5173 },
   test: { include: ['test/**/*.test.ts'] },
-});
+}));

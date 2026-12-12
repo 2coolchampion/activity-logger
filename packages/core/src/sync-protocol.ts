@@ -1,6 +1,8 @@
+import type { TextProjection } from './actions/text-streams.ts';
 import type { Entity } from './actions/entities.ts';
 
 export interface SyncTrait {
+  is_secret?: boolean;
   entity_id: string;
   trait_name: string;
   scope: string;
@@ -25,6 +27,7 @@ export interface SyncSchema {
   schema: unknown;
 }
 export interface SyncSnapshot {
+  textStreams?: TextProjection[];
   entities: Entity[];
   traits: SyncTrait[];
   edges: SyncEdge[];
@@ -45,11 +48,11 @@ export interface SyncSnapshotResponse extends Watermark {
 }
 export interface SyncDeltaEntry {
   seq: number;
-  recordKind: 'entity' | 'trait' | 'edge' | 'schema' | 'tombstone';
+  recordKind: 'entity' | 'trait' | 'edge' | 'schema' | 'text_stream' | 'tombstone';
   recordKey: string;
   opKind: 'upsert' | 'delete' | 'schema_apply' | 'schema_rollback';
   revision: number;
-  payload?: Entity | SyncTrait | SyncEdge | SyncSchema;
+  payload?: Entity | SyncTrait | SyncEdge | SyncSchema | TextProjection;
 }
 export interface SyncDeltaResponse extends Watermark {
   mode: 'delta';
@@ -142,6 +145,7 @@ export function applyPull(state: SyncReplicaState, pull: SyncPullResponse): Sync
   const traits = new Map(state.snapshot.traits.map((r) => [recordKey(r), r]));
   const edges = new Map(state.snapshot.edges.map((r) => [recordKey(r), r]));
   const schemas = new Map(state.snapshot.schemas.map((r) => [recordKey(r), r]));
+  const streams = new Map(state.snapshot.textStreams?.map((row) => [row.entity_id, row]));
   const removed = new Set<string>();
   for (const { seq, recordKey: key, recordKind, payload } of pull.entries) {
     if (seq <= state.cursor) continue;
@@ -151,6 +155,7 @@ export function applyPull(state: SyncReplicaState, pull: SyncPullResponse): Sync
       edges.delete(key);
       if (!key.includes('/')) {
         entities.delete(key);
+        streams.delete(key);
         for (const [k, t] of traits) if (t.entity_id === key || t.scope === 'entity:' + key) traits.delete(k);
         for (const [k, e] of edges)
           if (
@@ -162,20 +167,27 @@ export function applyPull(state: SyncReplicaState, pull: SyncPullResponse): Sync
     } else if (recordKind === 'entity') entities.set(key, payload as Entity);
     else if (recordKind === 'trait') traits.set(key, payload as SyncTrait);
     else if (recordKind === 'edge') edges.set(key, payload as SyncEdge);
-    else schemas.set(key, payload as SyncSchema);
+    else if (recordKind === 'text_stream') {
+      const row = payload as TextProjection;
+      streams.set(row.entity_id, row);
+    } else schemas.set(key, payload as SyncSchema);
   }
   const rows = [...traits.values()];
-  return reconcileConflicts({
-    ...state,
-    cursor: pull.nextSeq,
-    snapshot: {
-      entities: [...entities.values()],
-      traits: rows,
-      edges: [...edges.values()],
-      schemas: [...schemas.values()],
-      lazyTraitsByEntity: lazyIndex(rows),
+  return reconcileConflicts(
+    {
+      ...state,
+      cursor: pull.nextSeq,
+      snapshot: {
+        entities: [...entities.values()],
+        ...(streams.size && { textStreams: [...streams.values()] }),
+        traits: rows,
+        edges: [...edges.values()],
+        schemas: [...schemas.values()],
+        lazyTraitsByEntity: lazyIndex(rows),
+      },
     },
-  }, removed);
+    removed,
+  );
 }
 export function hydrateLazy(state: SyncReplicaState, rows: SyncTrait[]) {
   const loaded = new Map(rows.map((t) => [recordKey(t), t]));
@@ -198,7 +210,12 @@ export function enqueue(state: SyncReplicaState, item: OutboxItem) {
 export function acknowledge(state: SyncReplicaState, id: string) {
   return { ...state, outbox: state.outbox.filter((i) => i.operationId !== id) };
 }
-export function rejectEdit(state: SyncReplicaState, id: string, details: ConflictDetails, sentAt = state.cursor) {
+export function rejectEdit(
+  state: SyncReplicaState,
+  id: string,
+  details: ConflictDetails,
+  sentAt = state.cursor,
+) {
   const local = state.outbox.find((i) => i.operationId === id);
   if (!local) return state;
   const next = { ...acknowledge(state, id), conflicts: [...state.conflicts, { ...details, local }] };

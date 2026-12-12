@@ -2,7 +2,7 @@ import { Cursor, LoroDoc, UndoManager, VersionVector } from 'loro-crdt';
 import {
   compareSpans, sliceByUtf16, utf16ToUnicodeOffset,
   type ProjectedSpan, type SpanPromotionInput, type TextDelta, type TextStreamDocument, type TextStreamEngine,
-} from './contract';
+} from './contract.ts';
 
 export const loroEngine: TextStreamEngine = {
   name: 'loro',

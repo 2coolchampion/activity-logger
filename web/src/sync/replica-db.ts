@@ -1,12 +1,28 @@
 import { samePartition, type SyncReplicaState } from '@activity-logger/core/sync';
 
+function graphOnly(state: SyncReplicaState) {
+  if (!state.snapshot.textStreams) return state;
+  const { textStreams, ...snapshot } = state.snapshot;
+  return { ...state, snapshot };
+}
+
 export function openReplica(name = 'activity-graph') {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 2);
+    const request = indexedDB.open(name, 3);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains('replicas'))
         request.result.createObjectStore('replicas', { keyPath: ['tenantId', 'policyFingerprint'] });
-      request.result.createObjectStore('session');
+      if (!request.result.objectStoreNames.contains('session')) request.result.createObjectStore('session');
+      // Older graph tabs could cache fully authorized text. Purge only those
+      // projections during upgrade, retaining graph drafts and conflicts.
+      const read = request.transaction!.objectStore('replicas').openCursor();
+      read.onsuccess = () => {
+        const cursor = read.result;
+        if (!cursor) return;
+        const state: SyncReplicaState = cursor.value;
+        if (state.snapshot.textStreams) cursor.update(graphOnly(state));
+        cursor.continue();
+      };
     };
     request.onerror = () => reject(request.error);
     request.onsuccess = () => {
@@ -36,8 +52,40 @@ export function partitionEpoch(db: IDBDatabase) {
   });
 }
 
-export function partitionChannel(db: IDBDatabase) {
-  return typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(db.name + ':partition');
+export function partitionChannel(db?: IDBDatabase) {
+  return typeof BroadcastChannel === 'undefined'
+    ? undefined
+    : new BroadcastChannel((db?.name ?? 'activity-graph') + ':partition');
+}
+
+// Share the epoch with updateReplica so a late bootstrap cannot undo logout.
+export async function clearAllReplicas(database?: IDBDatabase) {
+  const db = database ?? (await openReplica());
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['replicas', 'session'], 'readwrite');
+      const session = tx.objectStore('session');
+      const epoch = session.get('epoch');
+      epoch.onsuccess = () => session.put((epoch.result ?? 0) + 1, 'epoch');
+      tx.objectStore('replicas').clear();
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
+  } finally {
+    const channel = partitionChannel(db);
+    channel?.postMessage({ all: true });
+    channel?.close();
+    if (!database) db.close();
+  }
+}
+
+export function clearTextQueues(storage: Pick<Storage, 'removeItem'>) {
+  // Existing editor keys are tenant:ISO-expiry:entity:view. On a reload
+  // session restore can fail before React knows the previous session.
+  for (const key of Object.keys(storage)) {
+    if (/^[^:]+:.+:[^:]+:(primary|secondary)$/.test(key)) storage.removeItem(key);
+  }
+  storage.removeItem('text-selection');
 }
 
 // Serialize read/modify/write across tabs. Never resurrect a revoked partition
@@ -82,7 +130,12 @@ export function updateReplica(
         session.put(generation + 1, 'epoch');
         store.delete(range);
       }
-      if (result) store.put(result);
+      // The graph view has no text editor. Never persist privileged Loro
+      // projections in its offline snapshot, including on incremental pulls.
+      if (result) {
+        result = graphOnly(result);
+        store.put(result);
+      }
     };
     tx.oncomplete = () => {
       resolve(result);

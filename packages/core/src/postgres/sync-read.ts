@@ -1,3 +1,4 @@
+import { projections, projectionPending } from './text-streams.ts';
 import type { Client } from 'pg';
 import {
   ActionForbiddenError,
@@ -83,6 +84,8 @@ export async function pull(
       if (kind === 'edge') snapshot.edges.push(payload);
       if (kind === 'schema') snapshot.schemas.push(payload);
     }
+    const streams = await projections(db, auth, entityIds);
+    if (streams.length) snapshot.textStreams = streams;
     snapshot.lazyTraitsByEntity = lazyIndex(snapshot.traits);
     return { ...common, mode: 'snapshot', snapshotSeq: latestSeq, snapshot };
   }
@@ -110,6 +113,12 @@ export async function pull(
    ORDER BY l.seq`,
     [...args, afterSeq, limit],
   );
+  const textIds = rows
+    .filter((r) => r.record_kind === 'text_stream' && r.selected && r.visible && r.readable)
+    .map((r) => r.record_key.slice(5));
+  const streams = new Map(
+    textIds.length ? (await projections(db, auth, textIds)).map((s) => [s.entity_id, s]) : [],
+  );
   const entries: SyncDeltaEntry[] = [];
   let refreshSnapshot = false;
   for (const row of rows) {
@@ -124,6 +133,12 @@ export async function pull(
     }
     const key = { seq: Number(row.seq), recordKey: row.record_key, revision: Number(row.revision) };
     if (row.readable && row.visible && row.op_kind !== 'delete') {
+      if (row.record_kind === 'text_stream') {
+        const current = streams.get(row.record_key.slice(5));
+        if (!current) projectionPending();
+        row.payload = current;
+        key.revision = current.revision;
+      }
       entries.push({ ...key, recordKind: row.record_kind, opKind: row.op_kind, payload: row.payload });
       if (row.refresh_snapshot) refreshSnapshot = true;
     } else if (removal) {

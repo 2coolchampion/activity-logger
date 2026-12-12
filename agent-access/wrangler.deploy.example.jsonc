@@ -23,9 +23,11 @@
     }
   ],
   "durable_objects": {
-    "bindings": [{ "name": "TENANT_SYNC", "class_name": "TenantSyncDurableObject" }]
+    "bindings": [{ "name": "TENANT_SYNC", "class_name": "TenantSyncDurableObject" },
+      { "name": "TEXT_STREAMS", "class_name": "TextStreamDurableObject" }]
   },
-  "migrations": [{ "tag": "t4-v1", "new_sqlite_classes": ["TenantSyncDurableObject"] }],
+  "migrations": [{ "tag": "t4-v1", "new_sqlite_classes": ["TenantSyncDurableObject"] },
+    { "tag": "t5-v1", "new_sqlite_classes": ["TextStreamDurableObject"] }],
   "kv_namespaces": [
     {
       "binding": "OAUTH_KV",

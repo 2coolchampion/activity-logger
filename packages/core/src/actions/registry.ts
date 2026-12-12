@@ -71,13 +71,16 @@ export async function executeAction(
     const input = parsed.data;
     const ctx: ActionContext = { auth: verified, store: tx };
     const run = async () => action.outputSchema.parse(await action.handler(input, ctx));
-    if (action.idempotency === 'none') return run();
+    // Stream writes reserve action_operations in the text store, including
+    // binary WebSocket edits. Only the projection transaction assigns sync_seq.
+    if (action.idempotency === 'none' || action.streamReceipt) return run();
     const id = input.operation_id;
     if (typeof id !== 'string') throw new ActionValidationError();
     const payloadSha256 = await sha256Hex(canonicalJson(input));
     const prior = await tx.lockOperation(verified.tenantId, id);
     if (prior) {
       const original = registry.get(prior.actionName);
+      if (original?.streamReceipt) throw new ActionConflictError('operation_id already used.');
       if (!original) throw new ActionForbiddenError();
       authorize(verified, original);
       const receipt = original.outputSchema.parse(prior.response);

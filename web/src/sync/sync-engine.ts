@@ -13,7 +13,7 @@ import {
   type SyncPullResponse,
   type OutboxItem,
 } from '@activity-logger/core/sync';
-import { loadReplica, partitionChannel, partitionEpoch, PartitionChanged, updateReplica } from './replica-db';
+import { clearAllReplicas, loadReplica, partitionChannel, partitionEpoch, PartitionChanged, updateReplica } from './replica-db';
 
 export const sessionExpired = 'Session expired — sign in to resume';
 type State = SyncReplicaState;
@@ -41,6 +41,7 @@ export function createSyncEngine(
   }
   function forget() {
     state = undefined;
+    requested = false;
     expired = false;
     clearTimeout(timer);
     timer = undefined;
@@ -65,7 +66,6 @@ export function createSyncEngine(
     await commit(state, (current) => current && fn(current));
   }
   async function send(path: string, init?: RequestInit) {
-    const expected = state;
     const response = await request(path, { ...init, credentials: 'include', redirect: 'error' });
     if (response.status === 401 || response.status === 403) {
       if (response.status === 401) {
@@ -77,7 +77,7 @@ export function createSyncEngine(
         publish();
       } else {
         forget();
-        await updateReplica(db, expected, () => undefined);
+        await clearAllReplicas(db);
       }
       throw new Error('Session expired.');
     }
@@ -243,7 +243,7 @@ export function createSyncEngine(
       channel = partitionChannel(db);
       if (channel) {
         channel.onmessage = ({ data }) => {
-          if (state && samePartition(state, data)) forget();
+          if (data.all || (state && samePartition(state, data))) forget();
         };
       }
       await refreshCached();
@@ -262,13 +262,12 @@ export function createSyncEngine(
       window.removeEventListener('offline', offline);
     },
     async logout() {
-      const expected = state;
       const response = await request('/v2/session/logout', {
         method: 'POST', credentials: 'include', redirect: 'error',
       });
-      if (!response.ok && response.status !== 401) throw new Error('Sign out failed.');
+      if (!response.ok && ![401,403].includes(response.status)) throw new Error('Sign out failed.');
       forget();
-      if (expected) await updateReplica(db, expected, () => undefined);
+      await clearAllReplicas(db);
     },
     async edit(item: OutboxItem) {
       await change((s) => enqueue(s, item));

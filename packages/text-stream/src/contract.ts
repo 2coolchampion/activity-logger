@@ -42,6 +42,7 @@ export interface SpanPromotionInput {
 }
 
 export interface ProjectedSpan extends Required<SpanPromotionInput> {
+  labelRedacted?: boolean;
   startUnicode: number;
   endUnicode: number;
 }
@@ -124,7 +125,7 @@ export function redactProjection(source: TextStreamProjection): RedactedTextStre
       const isSecret = span.isSecret || span.label === '#secret';
       const overlapsSecret = ranges.some(({ start, end }) => span.startUtf16 < end && span.endUtf16 > start);
       return {
-        spanId: span.spanId, isSecret, label: overlapsSecret ? '' : span.label,
+        spanId: span.spanId, isSecret, label: isSecret || overlapsSecret || span.labelRedacted ? '' : span.label,
         startUtf16, endUtf16,
         startUnicode: utf16ToUnicodeOffset(plainText, startUtf16),
         endUnicode: utf16ToUnicodeOffset(plainText, endUtf16),

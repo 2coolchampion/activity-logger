@@ -7,7 +7,7 @@ import {
   type SyncReplicaState,
   type SyncSnapshotResponse,
 } from '@activity-logger/core/sync';
-import { openReplica, loadReplica, updateReplica } from '../src/sync/replica-db';
+import { openReplica, loadReplica, updateReplica, clearTextQueues, partitionEpoch } from '../src/sync/replica-db';
 import { createSyncEngine } from '../src/sync/sync-engine';
 
 const snapshot = (seq = 1, policyFingerprint = 'p'): SyncSnapshotResponse => ({
@@ -368,5 +368,74 @@ test('a delayed conflict cannot restore server data redacted by another tab', as
   await engine.wake();
   expect(JSON.stringify(view.mock.calls)).not.toContain('redacted by peer');
   expect((await loadReplica(db, 't', 'p'))?.conflicts).toMatchObject([{ local: item, serverSnapshot: null }]);
+  db.close();
+});
+
+test('graph replicas never persist live text, and logout clears all partitions and fences stale pulls', async () => {
+  const {db,state} = await setup();
+  const page = snapshot(2);
+  page.snapshot.textStreams = [{entity_id:'e',plain_text:'Ω',revision:1,spans:[],redacted:false}];
+  await updateReplica(db,state,s=>s && applyPull(s,page));
+  expect(JSON.stringify(await loadReplica(db,'t','p'))).not.toContain('Ω');
+  const other = emptyReplica('other','privileged');
+  await updateReplica(db,undefined,()=>other);
+  const epoch = await partitionEpoch(db);
+  const view = vi.fn();
+  vi.stubGlobal('window',new EventTarget());
+  vi.stubGlobal('navigator',{onLine:false});
+  const idle = createSyncEngine(db,other,view);
+  try {
+    await idle.start();
+    await createSyncEngine(db,state,vi.fn(),async()=>Response.json({})).logout();
+    await vi.waitFor(()=>expect(view).toHaveBeenLastCalledWith(undefined,'Sign in'));
+    expect(await loadReplica(db,'t','p')).toBeUndefined();
+    expect(await loadReplica(db,'other','privileged')).toBeUndefined();
+    await expect(updateReplica(db,undefined,()=>other,epoch)).rejects.toThrow();
+  } finally {
+    idle.stop();
+    vi.unstubAllGlobals();
+    db.close();
+  }
+});
+
+test('revoke before session restore removes both prior editor queues without touching other settings',()=>{
+  const storage = Object.assign({
+    removeItem(key:string){Reflect.deleteProperty(this,key);}
+  },{
+    'tenant:2026-11-02T12:00:00.000Z:e:primary':'[[123]]',
+    'tenant:2026-11-02T12:00:00.000Z:other:secondary':'[[123]]',
+    'text-selection':'e',
+    'text-streamer':'1',
+  });
+  clearTextQueues(storage);
+  expect(Object.keys(storage).sort()).toEqual(['removeItem','text-streamer']);
+});
+
+test('upgrading a cached graph drops privileged text while preserving T4 drafts', async () => {
+  const name = crypto.randomUUID();
+  const legacy = enqueue(applyPull(emptyReplica('t','p'),snapshot()),item);
+  legacy.snapshot.textStreams = [{entity_id:'e',plain_text:'Ω',revision:1,spans:[],redacted:false}];
+  await new Promise<void>((resolve,reject)=>{
+    const open = indexedDB.open(name,2);
+    open.onupgradeneeded = () => {
+      open.result.createObjectStore('session');
+      open.result.createObjectStore('replicas',{keyPath:['tenantId','policyFingerprint']}).put(legacy);
+    };
+    open.onsuccess = () => {open.result.close();resolve();};
+    open.onerror = () => reject(open.error);
+  });
+  const db = await openReplica(name);
+  const saved = await loadReplica(db,'t','p');
+  expect(saved?.snapshot.textStreams).toBeUndefined();
+  expect(saved?.outbox).toEqual([item]);
+  db.close();
+});
+
+test('a forbidden logout still removes cached graph data',async()=>{
+  const {db,state} = await setup();
+  const view = vi.fn();
+  await createSyncEngine(db,state,view,async()=>new Response(null,{status:403})).logout();
+  expect(view).toHaveBeenLastCalledWith(undefined,'Sign in');
+  expect(await loadReplica(db,'t','p')).toBeUndefined();
   db.close();
 });

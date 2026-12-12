@@ -115,3 +115,8 @@ test('unsafe Trait data is rejected before the client parses or sends it', async
     await expect(web.invoke('trait_set', { ...input, data })).rejects.toMatchObject({ code: 'invalid_input' });
   expect(fetch).not.toHaveBeenCalled();
 });
+
+test.each([401,403,503])('session restore retains HTTP status %i for retry and revocation',async status=>{
+  const web = createWebActions({baseUrl:'https://example.test',fetch:async()=>new Response(null,{status})});
+  await expect(web.session()).rejects.toMatchObject({status});
+});

@@ -1,4 +1,5 @@
-import {handleSync} from './v2-sync-http';
+import { handleText } from './v2-text-http';
+import { handleSync } from './v2-sync-http';
 import OAuthProvider, {
   AuthorizationError,
   CimdFetchError,
@@ -28,6 +29,7 @@ export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' 
   OAUTH_PROVIDER: OAuthHelpers;
   GRAPH_ACTIONS_ENABLED?: string;
   GRAPH_DB?: Hyperdrive;
+  TEXT_STREAMS?: DeployEnv['TEXT_STREAMS'];
   TENANT_SYNC?: DeployEnv['TENANT_SYNC'];
   OWNER_ACCESS_CODE?: string;
   ENABLE_DCR?: string;
@@ -77,7 +79,8 @@ export function createAccessWorker<Env extends AccessEnv>(
       if (origin !== null && origin !== url.origin) return new Response('Origin not allowed.', { status: 403 });
       const db = graphDatabase(env);
       const graphSync = url.pathname === '/v2/sync' || url.pathname.startsWith('/v2/sync/');
-      const actions = graphSync || url.pathname === '/v2/actions' || url.pathname.startsWith('/v2/actions/');
+      const text = url.pathname.startsWith('/v2/text/');
+      const actions = text || graphSync || url.pathname === '/v2/actions' || url.pathname.startsWith('/v2/actions/');
       const session = url.pathname === '/v2/session' || url.pathname.startsWith('/v2/session/');
       const identityHeaders = ['X-Tenant-Id', 'X-Actor-Id', 'X-Connection-Id', 'X-Scopes'];
       if (db && (actions || session || url.pathname === '/mcp') && identityHeaders.some(h => request.headers.has(h))) {
@@ -90,6 +93,7 @@ export function createAccessWorker<Env extends AccessEnv>(
         if (!request.headers.has('Authorization') && request.headers.has('Cookie')) {
           const auth = await authenticateOwnerSession(request, env);
           if (!auth) throw new ActionAuthError();
+          if (text) return handleText(request, db, auth, env);
           return graphSync ? handleSync(request, db, auth, env) : handleActions(request, db, auth, env, ctx);
         }
       }
@@ -147,6 +151,7 @@ export function createAccessWorker<Env extends AccessEnv>(
             }
             if (actions) {
               if (!graph || !db) throw new ActionForbiddenError();
+              if (text) return handleText(request, db, graph, env);
               return graphSync ? handleSync(request, db, graph, env) : handleActions(request, db, graph, env, ctx);
             }
             if (!hasSynced && !graph) {

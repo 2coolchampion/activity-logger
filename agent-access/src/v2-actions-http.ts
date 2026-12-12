@@ -1,3 +1,4 @@
+import { textResponse } from './v2-text-http';
 import { notifyTenantSync } from './v2-sync-http';
 import {
   ActionError,
@@ -42,35 +43,37 @@ export async function handleActions(
   request: Request,
   db: Hyperdrive,
   auth: ActionAuthContext,
-  env: Partial<Pick<DeployEnv, 'TENANT_SYNC'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
+  env: Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
   ctx: ExecutionContext,
 ) {
   const { pathname, searchParams } = new URL(request.url);
   const registry = searchParams.get('sync') === '1' ? syncActionRegistry : actionRegistry;
   if (pathname === '/v2/actions' && request.method === 'GET') {
-    const actions = listAuthorizedActions(registry, auth.scopes).map(
-      ({
-        name,
-        description,
-        requiredScopes,
-        secretScope,
-        sensitivity,
-        annotations,
-        idempotency,
-        inputSchema,
-        outputSchema,
-      }) => ({
-        name,
-        description,
-        requiredScopes,
-        secretScope,
-        sensitivity,
-        annotations,
-        idempotency,
-        inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
-        outputSchema: z.toJSONSchema(outputSchema),
-      }),
-    );
+    const actions = listAuthorizedActions(registry, auth.scopes)
+      .filter((a) => env.TEXT_STREAMS || !a.name.startsWith('text_'))
+      .map(
+        ({
+          name,
+          description,
+          requiredScopes,
+          secretScope,
+          sensitivity,
+          annotations,
+          idempotency,
+          inputSchema,
+          outputSchema,
+        }) => ({
+          name,
+          description,
+          requiredScopes,
+          secretScope,
+          sensitivity,
+          annotations,
+          idempotency,
+          inputSchema: z.toJSONSchema(inputSchema, { io: 'input' }),
+          outputSchema: z.toJSONSchema(outputSchema),
+        }),
+      );
     return Response.json({ actions });
   }
   const name = pathname.match(/^\/v2\/actions\/([a-z_]+)$/)?.[1];
@@ -83,6 +86,7 @@ export async function handleActions(
     throw new ActionValidationError();
   });
   assertSafeJsonInput(input);
+  if (name.startsWith('text_')) return textResponse(env, db, auth, name, input);
   return withStore(db, async (store) => {
     const result = await executeAction(registry, name, input, auth, store);
     const seq = store.syncSeq;

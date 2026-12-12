@@ -1,2 +1,2 @@
-export * from './contract';
-export { loroEngine } from './loro-adapter';
+export * from './contract.ts';
+export { loroEngine } from './loro-adapter.ts';

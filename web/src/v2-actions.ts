@@ -9,7 +9,7 @@ export function createWebActions(options: ClientOptions) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    if (!response.ok) throw new Error('Session request failed.');
+    if (!response.ok) throw Object.assign(new Error('Session request failed.'), {status:response.status});
     return response.json();
   }
   return {
