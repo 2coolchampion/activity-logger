@@ -322,6 +322,47 @@ describe('Postgres scoped graph', () => {
       traits: [{ data: 'classified', is_secret: true, schema_status: 'needs_repair', revision: 1 }],
     });
   });
+  test('schema reports require graph reads, including replay of empty and truncated reports', async () => {
+    const editor = await grant('first', ['schema:write']);
+    const reader = await grant('first', ['schema:write', 'graph:read']);
+    const entity_id = await create();
+    await apply({});
+    await db.query(
+      `INSERT INTO traits(tenant_id,entity_id,trait_name,scope_kind,scope_key,schema_version,data_jsonb,is_secret)
+       SELECT $1,$2,$3,'client','client:' || i,1,'1'::jsonb,i>500 FROM generate_series(1,502) AS i`,
+      [owner.tenantId, entity_id, trait_name],
+    );
+    expect(await store.schemas.candidates(owner, trait_name, false)).toHaveLength(501);
+    const omitted = {
+      incompatible_report_omitted: true,
+      incompatible_truncated: false,
+      incompatible_traits: [],
+    };
+    const change = { ...op(), trait_name, schema: { type: 'string' } };
+    expect(await call('schema_apply', change, editor)).toMatchObject(omitted);
+    const rollback = { ...op(), trait_name, target_version: 1 };
+    expect(await call('schema_rollback', rollback, editor)).toMatchObject(omitted);
+    const report = await call('schema_apply', { ...change, ...op() }, reader);
+    expect(report).toMatchObject({ incompatible_report_omitted: false, incompatible_truncated: false });
+    expect(report.incompatible_traits).toHaveLength(500);
+    const full = await apply(change.schema);
+    expect(full.incompatible_truncated).toBe(true);
+    expect(full.incompatible_traits).toHaveLength(500);
+    const compatible = { ...rollback, ...op() };
+    expect(await call('schema_rollback', compatible)).toMatchObject({
+      incompatible_report_omitted: false,
+      incompatible_truncated: true,
+      incompatible_traits: [],
+    });
+    for (const auth of [editor, reader])
+      for (const target_version of [1, 2])
+        await expect(call('schema_rollback', { ...compatible, target_version }, auth)).rejects.toThrow(
+          ActionForbiddenError,
+        );
+    const empty = { ...change, ...op(), schema: {} };
+    await call('schema_apply', empty, reader);
+    await expect(call('schema_apply', empty, editor)).rejects.toThrow(ActionForbiddenError);
+  });
   test('schema and graph permissions are independent', async () => {
     for (const scope of ['graph:read', 'graph:write', 'schema:write']) {
       const auth = await grant('first', [scope]);
@@ -337,6 +378,46 @@ describe('Postgres scoped graph', () => {
         if (scope !== (name.startsWith('schema_') ? 'schema:write' : 'graph:write'))
           await expect(call(name, {}, auth)).rejects.toThrow(ActionForbiddenError);
       }
+    }
+  });
+  test('slot conflicts recheck the proposed target before comparing retry payloads', async () => {
+    const writer = await grant('first', ['graph:write']);
+    const container_id = await create();
+    const original = await create();
+    const proposed = await create();
+    const key = { container_id, slot_key: 'main' };
+    await call('resolver_slot_upsert', { ...op(), ...key, target_entity_id: original });
+    const input = { ...op(), ...key, target_entity_id: proposed, base_revision: 2 };
+    const retry = (target_entity_id: string) =>
+      call('resolver_slot_upsert', { ...input, target_entity_id }, writer);
+    const conflict = { ...key, scope: 'global', status: 'conflict', current_revision: 1 };
+    expect(await retry(proposed)).toEqual(conflict);
+    expect(await retry(proposed)).toEqual(conflict);
+    await call('entity_update', { ...op(), entity_id: proposed, base_revision: 1, is_secret: true });
+    for (const target of [proposed, original])
+      await expect(retry(target)).rejects.toThrow(ActionForbiddenError);
+  });
+  test('conditional writes cannot distinguish missing records from secret records', async () => {
+    const reader = await grant('first', ['graph:write']);
+    const a = await create();
+    const b = await create();
+    await apply({});
+    for (const [name, input] of [
+      ['trait_set', { entity_id: a, trait_name, data: null }],
+      ['edge_upsert', { source_id: a, target_id: b, relation_type: 'owns' }],
+      ['resolver_slot_upsert', { container_id: a, slot_key: 'main', target_entity_id: b }],
+    ] as const) {
+      const conditional = { ...input, base_revision: 2 };
+      const absent = await call(name, { ...conditional, ...op() }, reader);
+      expect(absent.status).toBe('not_found');
+      expect(absent).not.toHaveProperty('current_revision');
+      await call(name, { ...input, ...op(), is_secret: true });
+      expect(await call(name, { ...conditional, ...op() }, reader)).toEqual(absent);
+      expect(await call(name, { ...input, ...op() }, reader)).toEqual(absent);
+      expect(await call(name, { ...conditional, ...op() })).toMatchObject({
+        status: 'conflict',
+        current_revision: 1,
+      });
     }
   });
   test('live visibility is rechecked on replay and before scoped upserts', async () => {
@@ -355,10 +436,6 @@ describe('Postgres scoped graph', () => {
       ['resolver_slot_upsert', slot],
     ] as const;
     for (const [name, input] of writes) {
-      const stale = { ...input, ...op(), base_revision: 3, is_secret: true };
-      expect(await call(name, stale)).toMatchObject({ status: 'conflict', current_revision: 0 });
-      await expect(call(name, stale, reader)).rejects.toThrow(ActionForbiddenError);
-      expect(await call(name, stale)).toMatchObject({ status: 'conflict', current_revision: 0 });
       const receipt = await call(name, input);
       expect(await call(name, input, reader)).toEqual(receipt);
       expect(await call(name, { ...input, ...op(), base_revision: 5 })).toMatchObject({

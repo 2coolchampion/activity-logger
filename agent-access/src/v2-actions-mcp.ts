@@ -1,6 +1,7 @@
 import {
   ActionError,
   actionRegistry,
+  assertSafeJsonInput,
   executeAction,
   listAuthorizedActions,
   satisfiesScopes,
@@ -29,6 +30,7 @@ export function registerGraphTools(server: McpServer, db: Hyperdrive, auth: Acti
       },
       async (input) => {
         try {
+          assertSafeJsonInput(input);
           const validated = await withStore(db, (store) =>
             executeAction(actionRegistry, action.name, input, auth, store),
           );

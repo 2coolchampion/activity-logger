@@ -83,6 +83,22 @@ describe('Postgres Entity actions', () => {
     store = new PostgresActionStore(db);
     owner = await grant('first', ['graph:read', 'graph:read-secret', 'graph:write']);
   });
+  test('recursive action inputs fail validation before Zod can overflow or strip keys', async () => {
+    const auth = await grant('first', ['graph:write', 'schema:write']);
+    const entity_id = (await call('entity_create', { operation_id: 'entity' })).entity_id;
+    const trait_name = 'test';
+    await call('schema_apply', { operation_id: 'define', trait_name, schema: {} }, auth);
+    for (const data of [
+      JSON.parse('['.repeat(3000) + '0' + ']'.repeat(3000)),
+      JSON.parse('{"__proto__":{"x":1}}'),
+      Array(10000).fill(null),
+    ]) {
+      const input = { operation_id: crypto.randomUUID(), trait_name };
+      await expect(call('trait_set', { ...input, entity_id, data }, auth)).rejects.toThrow(ActionValidationError);
+      await expect(call('schema_apply', { ...input, schema: { properties: data } }, auth))
+        .rejects.toThrow(ActionValidationError);
+    }
+  });
   test('one operation survives retries across transports, never bypassing policy or epoch checks', async () => {
     const input = { operation_id: 'create', sync_policy: 'lazy' };
     const created = await call('entity_create', input);

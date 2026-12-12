@@ -55,7 +55,13 @@ export class ActionForbiddenError extends ActionError {
   }
 }
 
+export interface ReplayMeta {
+  entityIds?: string[];
+  slotKey?: string;
+  sawSecret?: boolean;
+}
 export interface Operation {
+  replayMeta?: ReplayMeta | null;
   actionName: string;
   payloadSha256: string;
   response: Record<string, unknown>;
@@ -68,7 +74,8 @@ export interface ActionStore
   recordOperation(auth: ActionAuthContext, operationId: string, operation: Operation): Promise<void>;
 }
 
-interface ActionContext {
+export interface ActionContext {
+  replayMeta?: ReplayMeta;
   auth: ActionAuthContext;
   store: ActionStore;
 }
@@ -93,7 +100,7 @@ interface Definition<
     openWorldHint: false;
   };
   // Recheck resource visibility on a replay, even if the caller still has write access.
-  canReplay?(receipt: z.output<Output>, ctx: ActionContext): Promise<boolean>;
+  canReplay?(receipt: z.output<Output>, ctx: ActionContext, replayMeta?: ReplayMeta | null): Promise<boolean>;
   handler(input: z.output<Input>, ctx: ActionContext): Promise<z.input<Output>>;
 }
 

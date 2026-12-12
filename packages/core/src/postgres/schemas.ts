@@ -11,7 +11,7 @@ export function schemaStore(db: Client): Schemas {
         `SELECT t.entity_id,t.scope_key AS scope,t.schema_version,
          ${protectedData} AS is_secret,CASE WHEN $5::boolean THEN t.data_jsonb END AS data
          FROM traits t ${traitEntities} WHERE ${traitVisibility} AND t.trait_name=$4
-         ORDER BY t.entity_id,t.scope_key`,
+         ORDER BY t.entity_id,t.scope_key LIMIT 501`,
         [...permissions(auth), name, includeData],
       );
       return rows;

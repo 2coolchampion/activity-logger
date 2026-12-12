@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { defineAction, type ActionAuthContext, type ActionStore } from './contract.ts';
+import { parseScopeKey } from '../scope-key.ts';
+import { defineAction, type ActionAuthContext, type ActionContext, type ReplayMeta } from './contract.ts';
 import { canReadSecrets, operation_id, visible, write } from './entities.ts';
 import { jsonObject, layers, lockVisible, read, requireSecret, revision, scopeKey } from './shared.ts';
 import type { ActionModule } from './registry.ts';
@@ -62,14 +63,17 @@ export interface EdgeActionStore {
 const success = { status: z.literal('upserted'), revision, is_secret: z.boolean() };
 const conflict = {
   status: z.literal('conflict'),
-  current_revision: z.int().nonnegative(),
+  current_revision: revision,
   is_secret: z.literal(true).optional(),
 };
 const missing = { status: z.literal('not_found') };
-type Context = { auth: ActionAuthContext; store: ActionStore };
 
-async function inspect(key: LinkKey, { auth, store }: Context, target?: string | null) {
-  const ids = 'source_id' in key ? [key.source_id, key.target_id] : [key.container_id, target];
+async function inspect(
+  key: LinkKey,
+  { auth, store }: ActionContext,
+  ...targets: (string | null | undefined)[]
+) {
+  const ids = 'source_id' in key ? [key.source_id, key.target_id] : [key.container_id, ...targets];
   if (!(await lockVisible(auth, store, key.scope, ...ids))) return null;
   const current = await store.edges.current(auth, key);
   if (current && (!current.target_visible || (current.is_secret && !canReadSecrets(auth.scopes))))
@@ -79,27 +83,30 @@ async function inspect(key: LinkKey, { auth, store }: Context, target?: string |
 async function canReplay(
   receipt: LinkKey & {
     status: string;
-    current_revision?: number;
     is_secret?: boolean;
     target_entity_id?: string | null;
   },
-  ctx: Context,
+  ctx: ActionContext,
+  meta?: ReplayMeta | null,
 ) {
-  if (receipt.status === 'not_found') return true;
+  const ids = meta?.entityIds ?? [];
+  if ('container_id' in receipt && (!ids.length || meta?.slotKey !== receipt.slot_key)) return false;
+  if (receipt.status === 'not_found')
+    return !ids.length || lockVisible(ctx.auth, ctx.store, receipt.scope, ...ids);
   if (receipt.is_secret && !canReadSecrets(ctx.auth.scopes)) return false;
-  const current = await inspect(receipt, ctx, receipt.target_entity_id);
-  if (current === null) return false;
-  return !!current || (receipt.status === 'conflict' && receipt.current_revision === 0);
+  const current = await inspect(receipt, ctx, receipt.target_entity_id, ...ids);
+  return !!current;
 }
-async function upsert(input: LinkInput, ctx: Context) {
+async function upsert(input: LinkInput, ctx: ActionContext) {
   const current = await inspect(input, ctx, 'container_id' in input ? input.target_entity_id : null);
-  if (current === null) return { status: 'not_found' as const };
+  if (current === null || (!current && input.base_revision !== undefined))
+    return { status: 'not_found' as const };
   requireSecret(ctx.auth, input.is_secret);
-  if (input.base_revision !== undefined && input.base_revision !== (current?.revision ?? 0))
+  if (current && input.base_revision !== undefined && input.base_revision !== current.revision)
     return {
       status: 'conflict' as const,
-      current_revision: current?.revision ?? 0,
-      ...((input.is_secret || current?.is_secret) && { is_secret: true as const }),
+      current_revision: current.revision,
+      ...((input.is_secret || current.is_secret) && { is_secret: true as const }),
     };
   const is_secret = input.is_secret ?? current?.is_secret ?? false;
   const record = await ctx.store.edges.save(ctx.auth.tenantId, input, is_secret);
@@ -141,7 +148,16 @@ const slotUpsert = defineAction({
     .meta({ type: 'object' }),
   canReplay,
   async handler(input, ctx) {
-    const { container_id, slot_key, scope } = input;
+    const { container_id, slot_key, scope, target_entity_id } = input;
+    const context = parseScopeKey(scope)!.entityId;
+    ctx.replayMeta = {
+      entityIds: [
+        container_id,
+        ...(context ? [context] : []),
+        ...(target_entity_id ? [target_entity_id] : []),
+      ],
+      slotKey: slot_key,
+    };
     const result = await upsert(input, ctx);
     const key = { container_id, slot_key, scope };
     return result.status === 'upserted'

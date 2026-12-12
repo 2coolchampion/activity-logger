@@ -100,7 +100,7 @@ const set = defineAction({
       z.strictObject({
         ...key,
         status: z.literal('conflict'),
-        current_revision: z.int().nonnegative(),
+        current_revision: revision,
         is_secret: z.literal(true).optional(),
       }),
     ])
@@ -110,7 +110,7 @@ const set = defineAction({
     if (!(await lockVisible(auth, store, receipt.scope, receipt.entity_id))) return false;
     const current = await store.traits.current(auth.tenantId, receipt);
     if ((receipt.is_secret || current?.is_secret) && !canReadSecrets(auth.scopes)) return false;
-    return !!current || (receipt.status === 'conflict' && receipt.current_revision === 0);
+    return !!current;
   },
   async handler(input, { auth, store }) {
     const { entity_id, trait_name, scope } = input;
@@ -118,14 +118,15 @@ const set = defineAction({
     const missing = { ...identity, status: 'not_found' as const };
     if (!(await lockVisible(auth, store, scope, entity_id))) return missing;
     const current = await store.traits.current(auth.tenantId, input);
+    if (!current && input.base_revision !== undefined) return missing;
     if (current?.is_secret && !canReadSecrets(auth.scopes)) return missing;
     requireSecret(auth, input.is_secret);
-    if (input.base_revision !== undefined && input.base_revision !== (current?.revision ?? 0))
+    if (current && input.base_revision !== undefined && input.base_revision !== current.revision)
       return {
         ...identity,
         status: 'conflict' as const,
-        current_revision: current?.revision ?? 0,
-        ...((input.is_secret || current?.is_secret) && { is_secret: true as const }),
+        current_revision: current.revision,
+        ...((input.is_secret || current.is_secret) && { is_secret: true as const }),
       };
     const active = await store.traits.active(auth.tenantId, trait_name);
     if (!active || !validateAgainstJsonSchema(active.schema, input.data).valid)

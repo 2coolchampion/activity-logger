@@ -62,6 +62,8 @@ test('typed schema, Trait and batch requests use the same strict cookie client',
     updated_by_actor_id: 'owner',
     updated_by_connection_id: 'ui',
     incompatible_traits: [],
+    incompatible_report_omitted: false,
+    incompatible_truncated: false,
   };
   const saved = {
     status: 'set',
@@ -100,4 +102,16 @@ test('typed schema, Trait and batch requests use the same strict cookie client',
     'graph_batch_read',
   ]);
   for (const [, init] of fetch.mock.calls) expect(init?.credentials).toBe('include');
+});
+
+test('unsafe Trait data is rejected before the client parses or sends it', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const web = createWebActions({ baseUrl: 'https://example.test', fetch });
+  const input = { operation_id: 'unsafe', entity_id: crypto.randomUUID(), trait_name: 'test' };
+  for (const data of [
+    JSON.parse('{"__proto__":{"x":1}}'),
+    JSON.parse('['.repeat(3000) + '0' + ']'.repeat(3000)),
+  ])
+    await expect(web.invoke('trait_set', { ...input, data })).rejects.toMatchObject({ code: 'invalid_input' });
+  expect(fetch).not.toHaveBeenCalled();
 });

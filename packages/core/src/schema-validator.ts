@@ -22,27 +22,218 @@ function unique(items: unknown[]) {
   return new Set(items.map(fingerprint)).size === items.length;
 }
 
-// Restrict dynamic patterns to simple repetitions. No backreferences,
-// lookarounds, repeated groups or chains of ambiguous unbounded quantifiers.
-function safePattern(pattern: string) {
-  if (pattern.length > 256 || /\\[1-9]|\\k<|\(\?[^:]|\)[+*?{]/.test(pattern)) return false;
-  const atoms = pattern.replace(/\\.|\[(?:\\.|[^\]\\])*\]/g, '_').replaceAll('(?:', '(');
-  if ((atoms.match(/[+*]|\{\d+,\}/g) ?? []).length > 1) return false;
-  // Bound the number of backtracking choices even for finite quantifiers.
-  let choices = 1;
-  for (const [token, min, max] of atoms.matchAll(/[?|]|\{(\d+)(?:,(\d+))?\}/g)) {
-    if (token === '?' || token === '|') choices *= 2;
-    else {
-      if (Number(min) > 1024 || Number(max) > 1024) return false;
-      if (max) choices *= Number(max) - Number(min) + 1;
+type Predicate = (char: string) => boolean;
+type State =
+  | { kind: 'accept' }
+  | { kind: 'char'; test: Predicate; next: number }
+  | { kind: 'split'; other: number; next: number }
+  | { kind: '^' | '$' | 'empty'; next: number };
+
+// A fragment builds backwards from its continuation, returning its entry state.
+// Repeating a fragment builds fresh states, subject to the same global budget.
+type Fragment = (next: number) => number;
+function compilePattern(pattern: string): Predicate | undefined {
+  if (pattern.length > 128) return;
+  const tokens = [...pattern];
+  let pos = 0;
+  const peek = () => tokens[pos];
+  function take() {
+    const token = tokens[pos++];
+    if (token === undefined) throw new SyntaxError();
+    return token;
+  }
+  function eat(token: string) {
+    if (peek() !== token) return false;
+    pos++;
+    return true;
+  }
+  const states: State[] = [{ kind: 'accept' }];
+  function emit(state: State) {
+    if (states.length >= 256) throw new SyntaxError();
+    return states.push(state) - 1;
+  }
+
+  function character(inClass: boolean): string | Predicate {
+    if (!eat('\\')) return take();
+    const c = take();
+    switch (c) {
+      case 'd':
+        return (x) => /\d/.test(x);
+      case 'D':
+        return (x) => /\D/.test(x);
+      case 'w':
+        return (x) => /\w/.test(x);
+      case 'W':
+        return (x) => /\W/.test(x);
+      case 's':
+        return (x) => /\s/.test(x);
+      case 'S':
+        return (x) => /\S/.test(x);
+      case 'n':
+        return '\n';
+      case 'r':
+        return '\r';
+      case 't':
+        return '\t';
+      case 'f':
+        return '\f';
+      case 'v':
+        return '\v';
+      case 'x':
+      case 'u': {
+        const hex = tokens.slice(pos, pos + (c === 'x' ? 2 : 4)).join('');
+        if (!/^[\da-f]+$/i.test(hex) || hex.length !== (c === 'x' ? 2 : 4)) throw new SyntaxError();
+        pos += hex.length;
+        return String.fromCharCode(parseInt(hex, 16));
+      }
+      default:
+        if ('^$\\.*+?()[]{}|/'.includes(c) || (inClass && c === '-')) return c;
+        throw new SyntaxError();
     }
-    if (choices > 1024) return false;
+  }
+  function predicate(value: string | Predicate): Predicate {
+    return typeof value === 'string' ? (c) => c === value : value;
+  }
+  function charClass(): Predicate {
+    const negate = eat('^');
+    const tests: Predicate[] = [];
+    while (!eat(']')) {
+      const first = character(true);
+      if (peek() !== '-' || tokens[pos + 1] === ']') {
+        tests.push(predicate(first));
+        continue;
+      }
+      pos++;
+      const last = character(true);
+      if (typeof first !== 'string' || typeof last !== 'string') throw new SyntaxError();
+      const lo = first.codePointAt(0)!;
+      const hi = last.codePointAt(0)!;
+      if (lo > hi) throw new SyntaxError();
+      tests.push((c) => c.codePointAt(0)! >= lo && c.codePointAt(0)! <= hi);
+    }
+    return (c) => tests.some((test) => test(c)) !== negate;
+  }
+  function atom(): Fragment {
+    if (eat('(')) {
+      if (eat('?') && !eat(':')) throw new SyntaxError();
+      const inner = expression();
+      if (!eat(')')) throw new SyntaxError();
+      return inner;
+    }
+    if ('*+?{}]'.includes(peek()!)) throw new SyntaxError();
+    const test: Predicate = eat('.')
+      ? (c) => /./u.test(c)
+      : eat('[')
+        ? charClass()
+        : predicate(character(false));
+    return (next) => emit({ kind: 'char', test, next });
+  }
+  function count() {
+    let digits = '';
+    while (/\d/.test(peek() ?? '')) digits += take();
+    if (!digits || Number(digits) > 255) throw new SyntaxError();
+    return Number(digits);
+  }
+  function term(): Fragment {
+    if (peek() === '^' || peek() === '$') {
+      const kind = take() as '^' | '$';
+      return (next) => emit({ kind, next });
+    }
+    const build = atom();
+    let min = 0;
+    let max = Infinity;
+    if (eat('{')) {
+      min = count();
+      max = eat(',') ? (peek() === '}' ? Infinity : count()) : min;
+      if (!eat('}') || max < min) throw new SyntaxError();
+    } else if (eat('+')) min = 1;
+    else if (eat('?')) max = 1;
+    else if (!eat('*')) return build;
+    eat('?'); // Greediness does not affect boolean matching.
+    return (next) => {
+      if (max === 0) return emit({ kind: 'empty', next });
+      let required = min;
+      if (max === Infinity) {
+        const loop = { kind: 'split' as const, next, other: 0 };
+        const split = emit(loop);
+        loop.other = build(split);
+        next = required > 0 ? loop.other : split;
+        required--;
+      } else {
+        for (let i = min; i < max; i++) next = emit({ kind: 'split', next, other: build(next) });
+      }
+      for (let i = 0; i < required; i++) next = build(next);
+      return next;
+    };
+  }
+  function sequence(): Fragment {
+    const terms: Fragment[] = [];
+    while (peek() !== undefined && peek() !== ')' && peek() !== '|') terms.push(term());
+    terms.reverse();
+    return (next) => {
+      if (!terms.length) return emit({ kind: 'empty', next });
+      for (const build of terms) next = build(next);
+      return next;
+    };
+  }
+  function expression(): Fragment {
+    const alternatives = [sequence()];
+    while (eat('|')) alternatives.push(sequence());
+    return (next) => {
+      let start = alternatives[0]!(next);
+      for (let i = 1; i < alternatives.length; i++)
+        start = emit({ kind: 'split', next: start, other: alternatives[i]!(next) });
+      return start;
+    };
   }
   try {
-    new RegExp(pattern, 'u');
-    return true;
-  } catch {
-    return false;
+    const start = expression()(0);
+    if (pos !== tokens.length) return;
+    return (text) => matchesPattern(states, start, text);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return;
+  }
+}
+
+// Start a search at every code point. All starts share one frontier, so each
+// state runs at most once per position, even for nested nullable repetitions.
+function matchesPattern(states: State[], start: number, text: string) {
+  const seen = new Uint32Array(states.length);
+  let pending: number[] = [];
+  let next: number[] = [];
+  let offset = 0;
+  while (true) {
+    const char = offset < text.length ? String.fromCodePoint(text.codePointAt(offset)!) : '';
+    pending.push(start);
+    while (pending.length) {
+      const id = pending.pop()!;
+      if (seen[id] === offset + 1) continue;
+      seen[id] = offset + 1;
+      const state = states[id]!;
+      switch (state.kind) {
+        case 'accept':
+          return true;
+        case 'char':
+          if (char && state.test(char)) next.push(state.next);
+          break;
+        case 'split':
+          pending.push(state.next, state.other);
+          break;
+        case 'empty':
+          pending.push(state.next);
+          break;
+        case '^':
+          if (!offset) pending.push(state.next);
+          break;
+        case '$':
+          if (!char) pending.push(state.next);
+          break;
+      }
+    }
+    if (!char) return false;
+    offset += char.length;
+    [pending, next] = [next, pending];
   }
 }
 
@@ -62,6 +253,10 @@ function isJson(value: unknown, remaining: number): boolean {
 }
 
 export function validateJsonSchemaDefinition(schema: unknown): Result {
+  return inspectDefinition(schema, new Map());
+}
+
+function inspectDefinition(schema: unknown, patterns: Map<string, Predicate>): Result {
   const invalid = result([{ path: '$', message: 'Invalid or oversized JSON Schema' }]);
   if (
     !object(schema) ||
@@ -125,7 +320,11 @@ export function validateJsonSchemaDefinition(schema: unknown): Result {
           ok = true;
           break;
         case 'pattern':
-          ok = typeof v === 'string' && safePattern(v);
+          if (typeof v === 'string') {
+            const match = patterns.get(v) ?? compilePattern(v);
+            if (match) patterns.set(v, match);
+            ok = !!match;
+          }
           break;
         case 'format':
           ok = typeof v === 'string' && formats.includes(v);
@@ -195,7 +394,8 @@ interface Schema {
 }
 
 export function validateAgainstJsonSchema(schema: unknown, data: unknown): Result {
-  const definition = validateJsonSchemaDefinition(schema);
+  const patterns = new Map<string, Predicate>();
+  const definition = inspectDefinition(schema, patterns);
   if (!definition.valid) return definition;
   if (!isJson(data, 256)) return result([{ path: '$', message: 'Invalid JSON value' }]);
   function visit(s: Schema, v: unknown, path: string, errors: Issue[]): boolean {
@@ -232,7 +432,7 @@ export function validateAgainstJsonSchema(schema: unknown, data: unknown): Resul
     if (typeof v === 'string') {
       const n = [...v].length;
       if (n < (s.minLength ?? 0) || n > (s.maxLength ?? Infinity)) fail('length');
-      if (s.pattern !== undefined && !new RegExp(s.pattern, 'u').test(v)) fail('pattern');
+      if (s.pattern !== undefined && !patterns.get(s.pattern)!(v)) fail('pattern');
       if (s.format && !formatted(s.format, v)) fail('format');
     }
     if (Array.isArray(v)) {

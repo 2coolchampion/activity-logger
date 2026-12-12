@@ -16,6 +16,7 @@ test(
     const reader = await grant('graph:read');
     const writer = await grant('graph:write');
     const editor = await grant('schema:write');
+    const reviewer = await grant('schema:write graph:read');
     const trusted = await grant('graph:read graph:read-secret', true);
     const login = await fetch(origin + '/v2/session/login', {
       method: 'POST',
@@ -50,6 +51,28 @@ test(
     assert.equal((await post(writer, 'schema_apply', definition)).status, 403);
     assert.equal((await post(reader, 'schema_apply', definition)).status, 403);
     assert.equal((await mcp(editor, 'schema_apply', definition)).active_version, 1);
+    for (const properties of [
+      JSON.parse('{"__proto__":{"x":1}}'),
+      JSON.parse('['.repeat(3000) + '0' + ']'.repeat(3000)),
+    ]) {
+      const input = { ...op(), trait_name, schema: { properties } };
+      const http = await post(editor, 'schema_apply', input);
+      assert.equal(http.status, 400);
+      assert.equal((await http.json()).error, 'invalid_input');
+      const rpc = await fetch(origin + '/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + editor.tokens.access_token,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'schema_apply', arguments: input },
+        }),
+      });
+      assert.equal(rpc.status, 400);
+      assert.equal((await rpc.json()).error, 'invalid_input');
+    }
     const uri = 'activity://schemas';
     assert.equal(editor.client.getServerCapabilities()?.resources, undefined);
     const discovery = await fetch(origin + '/v2/actions', {
@@ -145,12 +168,19 @@ test(
     assert.deepEqual(restricted.missing_entity_ids, [hidden]);
     assert.ok(!JSON.stringify(restricted.entities).includes(hidden));
     assert.ok(!JSON.stringify(restricted.entities).includes('classified'));
-    const changed = await mcp(editor, 'schema_apply', { ...op(), trait_name, schema: { type: 'number' } });
+    const update = { ...op(), trait_name, schema: { type: 'number' } };
+    const omitted = await mcp(editor, 'schema_apply', update);
+    assert.equal(omitted.incompatible_report_omitted, true);
+    assert.equal(omitted.incompatible_truncated, false);
+    assert.deepEqual(omitted.incompatible_traits, []);
+    const changed = await mcp(reviewer, 'schema_apply', { ...update, ...op() });
+    assert.equal(changed.incompatible_report_omitted, false);
+    assert.equal(changed.incompatible_truncated, false);
     assert.equal(changed.incompatible_traits.length, 3);
     assert.ok(!JSON.stringify(changed).includes(hidden));
     await ui.invoke('trait_set', { ...op(), entity_id, trait_name, scope: web, data: 42 });
     await ui.invoke('trait_set', { ...op(), entity_id: hidden, trait_name, data: 42 });
-    const rollback = await mcp(editor, 'schema_rollback', { ...op(), trait_name, target_version: 1 });
+    const rollback = await mcp(reviewer, 'schema_rollback', { ...op(), trait_name, target_version: 1 });
     assert.deepEqual(
       rollback.incompatible_traits.map((r) => r.entity_id),
       [entity_id],

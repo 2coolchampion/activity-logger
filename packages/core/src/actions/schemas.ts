@@ -1,6 +1,13 @@
+import { satisfiesScopes } from '../scopes.ts';
 import { z } from 'zod';
 import { validateJsonSchemaDefinition, validateAgainstJsonSchema } from '../schema-validator.ts';
-import { ActionValidationError, defineAction, type ActionAuthContext, type ActionStore } from './contract.ts';
+import {
+  ActionValidationError,
+  defineAction,
+  type ActionAuthContext,
+  type ActionContext,
+  type ReplayMeta,
+} from './contract.ts';
 import { operation_id, write, timestamp, canReadSecrets } from './entities.ts';
 import { traitName, jsonObject, policy, read, revision, scopeKey } from './shared.ts';
 import type { ActionModule } from './registry.ts';
@@ -37,6 +44,8 @@ const listed = active.extend({
     .optional(),
 });
 const outputSchema = active.extend({
+  incompatible_report_omitted: z.boolean(),
+  incompatible_truncated: z.boolean(),
   incompatible_traits: z.array(
     z.strictObject({
       entity_id: z.uuid(),
@@ -79,8 +88,12 @@ const mutate = {
   outputSchema,
   async canReplay(
     receipt: z.output<typeof outputSchema>,
-    { auth, store }: { auth: ActionAuthContext; store: ActionStore },
+    { auth, store }: ActionContext,
+    meta?: ReplayMeta | null,
   ) {
+    if (receipt.incompatible_report_omitted) return true;
+    if (!satisfiesScopes(auth.scopes, ['graph:read'])) return false;
+    if (meta?.sawSecret && !canReadSecrets(auth.scopes)) return false;
     if (!receipt.incompatible_traits.length) return true;
     const rows = await store.schemas.candidates(auth, receipt.trait_name, false);
     const keys = new Set(rows.map((r) => r.entity_id + '/' + r.scope));
@@ -88,12 +101,23 @@ const mutate = {
       (t) => (!t.is_secret || canReadSecrets(auth.scopes)) && keys.has(t.entity_id + '/' + t.scope),
     );
   },
-  async handler(input: Change, { auth, store }: { auth: ActionAuthContext; store: ActionStore }) {
+  async handler(input: Change, ctx: ActionContext) {
+    const { auth, store } = ctx;
     if ('schema' in input && !validateJsonSchemaDefinition(input.schema).valid)
       throw new ActionValidationError();
     const schema = await store.schemas.change(auth, input);
+    if (!satisfiesScopes(auth.scopes, ['graph:read']))
+      return {
+        ...schema,
+        incompatible_traits: [],
+        incompatible_report_omitted: true,
+        incompatible_truncated: false,
+      };
     const rows = await store.schemas.candidates(auth, input.trait_name, true);
+    // Even the extra row can disclose a secret through the truncation flag.
+    ctx.replayMeta = { sawSecret: rows.some((row) => row.is_secret) };
     const incompatible_traits = rows
+      .slice(0, 500)
       .filter((r) => !validateAgainstJsonSchema(schema.schema, r.data).valid)
       .map(({ entity_id, scope, schema_version, is_secret }) => ({
         entity_id,
@@ -101,7 +125,12 @@ const mutate = {
         schema_version,
         is_secret,
       }));
-    return { ...schema, incompatible_traits };
+    return {
+      ...schema,
+      incompatible_traits,
+      incompatible_report_omitted: false,
+      incompatible_truncated: rows.length > 500,
+    };
   },
 } as const;
 const apply = defineAction({

@@ -1,7 +1,12 @@
 import { z } from 'zod';
 import { scopePattern, parseScopeKey } from '../scope-key.ts';
 import { canReadSecrets, visible } from './entities.ts';
-import { ActionForbiddenError, type ActionAuthContext, type ActionStore } from './contract.ts';
+import {
+  ActionValidationError,
+  ActionForbiddenError,
+  type ActionAuthContext,
+  type ActionStore,
+} from './contract.ts';
 
 export const traitName = z.string().regex(/^[#a-z][a-z0-9_.:-]{0,127}$/);
 export const scopeKey = z.string().regex(scopePattern);
@@ -45,4 +50,25 @@ export async function lockVisible(
     if (id && !visible(auth, await store.findEntity(auth.tenantId, id, true))) return false;
   }
   return true;
+}
+
+// Inspect raw JSON before recursive Zod parsing can drop keys or exhaust the stack.
+export function assertSafeJsonInput(value: unknown, { maxDepth = 32, maxNodes = 10000 } = {}) {
+  const stack = [{ value, depth: 0 }];
+  let nodes = 1;
+  while (stack.length) {
+    const { value, depth } = stack.pop()!;
+    if (depth > maxDepth || nodes > maxNodes) throw new ActionValidationError();
+    if (value === null || typeof value !== 'object') continue;
+    for (const key of Object.getOwnPropertyNames(value)) {
+      if (Array.isArray(value) && key === 'length') continue;
+      if (
+        (key === '__proto__' || key === 'constructor' || key === 'prototype') &&
+        Object.prototype.hasOwnProperty.call(value, key)
+      )
+        throw new ActionValidationError();
+      if (++nodes > maxNodes) throw new ActionValidationError();
+      stack.push({ value: (value as Record<string, unknown>)[key], depth: depth + 1 });
+    }
+  }
 }

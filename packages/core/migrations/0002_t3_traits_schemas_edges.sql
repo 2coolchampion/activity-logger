@@ -124,3 +124,5 @@ CREATE TABLE IF NOT EXISTS resolver_slots (
     (scope_entity_id IS NOT NULL AND scope_id = 'entity:' || scope_entity_id::text)
   )
 );
+
+ALTER TABLE action_operations ADD COLUMN IF NOT EXISTS replay_meta jsonb;

@@ -175,7 +175,7 @@ export class PostgresActionStore implements ActionStore {
     await this.db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [tenantId + ':' + operationId]);
     const result = await this.db.query<Operation>(
       `SELECT action_name AS "actionName",
-      payload_sha256 AS "payloadSha256",response_json AS response FROM action_operations
+      payload_sha256 AS "payloadSha256",response_json AS response,replay_meta AS "replayMeta" FROM action_operations
       WHERE tenant_id=$1 AND operation_id=$2`,
       [tenantId, operationId],
     );
@@ -187,7 +187,7 @@ export class PostgresActionStore implements ActionStore {
     await this.db.query(
       `INSERT INTO action_operations
       (tenant_id,operation_id,action_name,payload_sha256,actor_id,connection_id,client_name,connection_label,
-       transport,entity_id,result_revision,response_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+       transport,entity_id,result_revision,response_json,replay_meta) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
       [
         auth.tenantId,
         id,
@@ -201,6 +201,7 @@ export class PostgresActionStore implements ActionStore {
         op.response.entity_id,
         op.response.revision,
         op.response,
+        op.replayMeta,
       ],
     );
   }
