@@ -15,7 +15,7 @@ type BatchRow = {
   deleted_revision: number | null;
 };
 
-const receiptSchema = z.strictObject({ number: z.int().positive(), digest: z.string().regex(ownerCodePattern) });
+export const receiptSchema = z.strictObject({ number: z.int().positive(), digest: z.string().regex(ownerCodePattern) });
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 const sessionAuth = `EXISTS (SELECT 1 FROM release_stage_installations i
@@ -153,7 +153,18 @@ async function writeLiveBatch(request: Request, db: D1Database, bindings: Bindin
 async function readLiveEvent(db: D1Database, session: string, batch: Batch) {
   const row = await db.prepare(`SELECT request_body FROM staged_text_batches WHERE session_id = ?1 AND batch_number = ?2`)
     .bind(session, batch.number - 1).first<{ request_body: string }>();
-  const previous = row && parseBatch(row.request_body, 'live');
+  return assembleEvent(batch, row?.request_body, async () => {
+    const start = await db.prepare(`SELECT min(batch_number) AS first FROM staged_text_batches
+      WHERE session_id = ?1 AND batch_number < ?2 AND json_extract(request_body, '$.sequence') = ?3`)
+      .bind(session, batch.number, batch.sequence).first<{ first: number }>();
+    if (!start) return null;
+    return { first: start.first, parts: await readMigrationParts(db, session, start.first, batch.number - 1) };
+  });
+}
+
+export async function assembleEvent(batch: Batch, body: string | undefined,
+  fragments: () => Promise<{first:number; parts:string[]} | null>) {
+  const previous = body ? parseBatch(body, 'live') : null;
   if (!previous && batch.number !== 1) return null;
   const continued = previous && !previous.final;
   if (batch.sequence !== (previous?.sequence ?? 0) + (continued ? 0 : 1)) return null;
@@ -166,12 +177,10 @@ async function readLiveEvent(db: D1Database, session: string, batch: Batch) {
   let first = batch.number;
   let payload = batch.part;
   if (continued) {
-    const start = await db.prepare(`SELECT min(batch_number) AS first FROM staged_text_batches
-      WHERE session_id = ?1 AND batch_number < ?2 AND json_extract(request_body, '$.sequence') = ?3`)
-      .bind(session, batch.number, batch.sequence).first<{ first: number }>();
+    const start = await fragments();
     if (!start || payload === null) return null;
     first = start.first;
-    const parts = await readMigrationParts(db, session, first, batch.number - 1);
+    const parts = start.parts;
     parts.push(payload);
     payload = parts.join('');
   }
@@ -217,7 +226,7 @@ function storedBatch(db: D1Database, bindings: readonly [...Bindings, number], g
     WHERE b.session_id = ?2 AND b.batch_number = ?5 AND (${gate})`).bind(...bindings);
 }
 
-function acknowledge(row: BatchRow | undefined, number: number, body: string) {
+export function acknowledge(row: BatchRow | undefined, number: number, body: string) {
   if (!row) return error('unexpected_batch', 409);
   if (row.request_body !== body) return error('different_retry', 409);
   if (row.final === 1 && row.accepted === null) return error('unexpected_batch', 409);

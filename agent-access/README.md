@@ -17,7 +17,7 @@ Each MCP tool declares an `outputSchema` and returns successful results as `stru
 From `agent-access/`, install dependencies with `npm ci` and sign in to the owner's Cloudflare account with `npx wrangler login`.
 
 1. Copy the deploy template to the ignored `wrangler.deploy.jsonc`. Fill in the account ID and the IDs of the existing D1 database `activity-logger-release-sync` (`RELEASE_SYNC`) and OAuth KV namespace (`OAUTH_KV`). Keep the Worker name `activity-logger-agent-access`, `RELEASE_SYNC_JOURNAL=primary-journal`, and the template's release sync settings. `PUBLIC_ORIGIN` must match the Android sync client origin without a trailing slash. [Deploy template](wrangler.deploy.example.jsonc) · [Android sync client](../app/src/main/java/io/github/twocoolchampion/activitylogger/FirstPhoneStagingClient.kt)
-2. Review and apply the pending `RELEASE_SYNC` migrations before deploying. The ordered production history lives in `fixture-migrations/` and runs from `0001` through `0012`.
+2. Review and apply the pending `RELEASE_SYNC` migrations before deploying. The ordered production history lives in `fixture-migrations/` and runs from `0001` through `0013`.
 
    ```sh
    npx wrangler d1 migrations list RELEASE_SYNC --remote --config wrangler.deploy.jsonc
@@ -110,3 +110,23 @@ For the browser spike, run the local Worker above and `npm --workspace web run d
 Run `npm run test:e2e` with disposable Postgres running. The tests start their own local servers and create random streams. Both the browser harness and HTTP benchmark honor `STEP0_POSTGRES_URL` as a local Hyperdrive override. With a database, projection reads come from Postgres and reload rebuilds the derived rows from the SQL snapshot after restoring DO storage.
 
 The HTTP benchmark subtracts a hello-world workerd peak and samples Linux CPU ticks around the 100 cycles. The difference includes drivers and DO overhead. Both modes repeat the Node workload to check whether WASM pages stabilize after disposal. A stable buffer size alone cannot rule out leaks.
+
+## Android journal bridge
+
+The default writer for `primary-journal` is `RELEASE_SYNC`. Apply D1 migration 0013 before deploying the bridge. An empty `android_route` table keeps both the installed phone and the legacy note tools on D1, including when Hyperdrive and the text Durable Objects are absent. Keep the release flags, OAuth KV, origin, owner credentials and journal ID unchanged. The route is shared by staging, MCP, owner approvals and grant management. It is independent of the graph UI flag.
+
+### Rehearse and switch on copies
+
+Use an isolated copy of the activated D1 journal and a migrated Postgres 16 tenant belonging to the same owner. Keep the Drive recovery generations and the original D1 copy. The functions in [android-cutover.ts](src/android-cutover.ts) are administrative helpers for a trusted environment with both bindings. They have no public HTTP route. Use a dedicated Postgres client and pass `{tenantId, journal}` as `key`.
+
+1. Deploy the guarded Worker everywhere before fencing. Older deployments can bypass the guard. With the core Postgres module, call `readAndroidD1(d1, key.journal)` and `importAndroidJournal(db, key, source, options)`. Use `expectedDigest` for a previously verified export and `drive: {version, manifest, verify}` for a verifier of a v1 or v2 backup copy. The caller supplies the actual backup verifier. No phone files are changed. Keep exports private because they contain text, installation hashes and authorization data.
+2. Repeat the import with the same export to resume a checkpoint, or with a fresh export to catch later writes. Only accepted revisions become Entities. Prepared and cancelled sessions stay private. Check `verifyAndroidImportParity(db, key, source)` and require `ready`. The current reader materializes one consistent D1 batch in memory. Check journal size, D1 batch limits and Worker memory on the copy before rollout.
+3. Configure `GRAPH_DB` and the graph text bindings. Run `cutoverAndroid(db, d1, key)` once the initial import is verified. This fences D1 transactions, drains the final delta and rechecks parity before publishing Postgres authority. A mismatch leaves the journal fenced. Check an old cursor, a receipt retry and an existing approved query. OAuth tokens and scopes stay with the existing provider. Query and write scopes never grant access to secrets.
+4. For an infrastructure rollback call `reconcileAndroidRollback(db, d1, key)`. It fences Postgres, checks the recovery copy, restores new operations, original acceptance times, batches, grants, revocations and frozen executions, and verifies the restored feed and cursors before routing to D1. A changed recovery copy, stale projection or protection that D1 cannot enforce blocks rollback. A missing binding never selects the recovery copy. Keep D1 available for route checks after cutover.
+5. Run one administrative transition at a time. After interruption retry the same transition. To explicitly abandon a failed fence or repair a lost publication response, use `resumeAndroidAuthority(db, d1, key)`. It can only restore the last committed authority. Never manually reset the route or redeploy a D1-only Worker over Postgres writes.
+
+The phone's **Return to local** action is separate. It closes the active journal, withdraws graph access and retains authenticated finish and reconciliation receipts. A restricted whole-note edit of a protected stream returns a conflict. A stale or damaged projection closes access until repaired. When historical text cannot be aligned with current secret markers, the bridge withholds the historical body.
+
+### Installed Android pull limitations
+
+Ordinary pull skips remote deletions, migration payloads and changes missing text or provenance. A remote archive leaves the phone copy in place. A pulled edit that changes the text clears local `format_json`. Verified MCP attribution and a stable Web identity accompany remote plain-text edits. The phone still owns its offline journal and Drive v1/v2 restore.

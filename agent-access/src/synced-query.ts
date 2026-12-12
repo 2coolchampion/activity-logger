@@ -3,8 +3,8 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { migrationNoteId } from './note-id';
 import {
-  approvalPath, createSyncedNote, editSyncedNote, makeRequest, pageExecution, readExecution, startExecution,
-  type Connection, type Scope, type SyncedJournal,
+  approvalPath,
+  type Connection, type Scope, type SyncedJournal, legacySyncedStore,
 } from './synced-query-store';
 
 const maxNoteUtf8Bytes = 512 * 1024;
@@ -64,6 +64,7 @@ export function createSyncedQueryServer(
   credentialExpiresAtMs: number | null,
   permissions: { canRead: boolean; canWrite: boolean },
 ) {
+  const { createSyncedNote, editSyncedNote, makeRequest, pageExecution, readExecution, startExecution } = journal.postgres ?? legacySyncedStore;
   const server = new McpServer({ name: 'activity-logger', version: '0.1.0' });
   const canWrite = permissions.canWrite === true;
 

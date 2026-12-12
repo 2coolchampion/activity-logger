@@ -1,12 +1,13 @@
 import { z } from 'zod';
 import { escapeHtml, matchesOwnerCode, ownerId } from './owner-auth';
 import { ownerPage, ownerProof, readOwnerForm } from './owner-forms';
-import { approvalPath, grantDeadline, grantPath, grantReadAccess, ownerDecision, ownerReview, type SyncedJournal } from './synced-query-store';
+import { approvalPath, grantDeadline, grantPath, type SyncedJournal, legacySyncedStore } from './synced-query-store';
 
 const unavailable = () => page('<p>This request is unavailable or has already been decided. Ask the agent to start a new query.</p>', 409);
 const manageLink = `<a href="${grantPath}">Manage synced-text access</a>`;
 
 export async function reviewSyncedQuery(request: Request, url: URL, journal: SyncedJournal, code: string) {
+  const { ownerReview, ownerDecision, grantReadAccess } = journal.postgres ?? legacySyncedStore;
   const id = url.pathname.slice(approvalPath.length);
   if (!z.uuid().safeParse(id).success || url.search) return page('<p>Request unavailable.</p>', 404);
   if (request.method === 'GET') return page(`

@@ -1,3 +1,4 @@
+import { graphJournal, publishGraphEdit } from './android-graph.ts';
 import type { Client } from 'pg';
 import type { PostgresActionStore } from './index.ts';
 import { redactProjection, loroEngine, type TextStreamDocument } from '@activity-logger/text-stream';
@@ -83,6 +84,7 @@ export class PostgresTextStreams implements TextStore {
   private readonly db: Client;
   private readonly writer: SyncWriter;
   stage?: Stage;
+  journalInbound = false;
   minimumRevision = 0;
   checkRevision?: (id: string, revision: number) => Promise<void>;
   private readonly operations: Pick<PostgresActionStore, 'lockOperation' | 'saveOperation'>;
@@ -297,6 +299,7 @@ export class PostgresTextStreams implements TextStore {
       }
       if (projection.spans.some((s) => s.spanId !== receipt.span_id && !known.has(s.spanId)))
         throw new ActionValidationError();
+      if (!this.journalInbound) await graphJournal(this.db, tenant, id, projection.plainText);
       job = {
         auth,
         receipt,
@@ -369,6 +372,7 @@ export class PostgresTextStreams implements TextStore {
     const doc = loroEngine.create(job.snapshot);
     try {
       await this.project(job, doc);
+      if (!this.journalInbound) await publishGraphEdit(this.db, auth, id, doc.text, op);
     } finally {
       doc.dispose();
     }
