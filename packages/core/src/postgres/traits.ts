@@ -28,8 +28,9 @@ export function traitStore(db: Client): Traits {
       const scope = parseScopeKey(input.scope)!;
       const { rows } = await db.query(
         `INSERT INTO traits(tenant_id,entity_id,trait_name,scope_kind,scope_key,scope_entity_id,
-         schema_version,data_jsonb,is_secret,verified_at,stale_after,source_sensor_id)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         schema_version,data_jsonb,is_secret,verified_at,stale_after,source_sensor_id,revision)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,
+           coalesce((SELECT revision+1 FROM deleted_graph_keys WHERE tenant_id=$1 AND record_key=$2::uuid::text||'/'||$3||'/'||$5),1))
          ON CONFLICT(tenant_id,entity_id,trait_name,scope_key) DO UPDATE SET
          schema_version=excluded.schema_version,data_jsonb=excluded.data_jsonb,is_secret=excluded.is_secret,
          verified_at=excluded.verified_at,stale_after=excluded.stale_after,source_sensor_id=excluded.source_sensor_id,

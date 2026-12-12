@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 export const database = process.env.STEP0_POSTGRES_URL ||
   'postgres://step0:step0password@127.0.0.1:54329/step0_journal';
 
-async function port() {
+export async function port() {
   const server = createServer();
   await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, host, resolve));
   const address = server.address();
@@ -22,7 +22,7 @@ async function port() {
 
 const children: ChildProcess[] = [];
 let state: string;
-function start(cwd: string, file: string, args: string[], env: NodeJS.ProcessEnv) {
+export function start(cwd: string, file: string, args: string[], env: NodeJS.ProcessEnv) {
   const child = spawn(join(root, file), args, {
     cwd: join(root, cwd), stdio: 'inherit', detached: true,
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false', ...env },

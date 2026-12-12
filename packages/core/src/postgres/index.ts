@@ -1,3 +1,5 @@
+import { pull, lazy, partition, requireRead, type PullOptions } from './sync-read.ts';
+import { SyncWriter, lockSequence } from './sync-write.ts';
 import { allowed, permissions } from './visibility.ts';
 import { edgeStore } from './edges.ts';
 import { traitStore } from './traits.ts';
@@ -57,7 +59,18 @@ export class PostgresActionStore implements ActionStore {
   readonly edges;
   readonly graphRead;
   private readonly db: Client;
+  private readonly writer: SyncWriter;
+  get syncSeq() {
+    return this.writer.seq;
+  }
+  prepareMutation(...args: Parameters<SyncWriter['prepare']>) {
+    return this.writer.prepare(...args);
+  }
+  deleteRecord(...args: Parameters<SyncWriter['remove']>) {
+    return this.writer.remove(...args);
+  }
   constructor(db: Client) {
+    this.writer = new SyncWriter(db);
     this.db = db;
     this.graphRead = {
       entities: async (auth: ActionAuthContext, ids: string[]) => {
@@ -77,15 +90,56 @@ export class PostgresActionStore implements ActionStore {
 
   // One client per request. Permission checks, reads and writes all bypass Hyperdrive's query cache.
   async transaction<T>(run: (store: this) => Promise<T>): Promise<T> {
+    this.writer.seq = undefined;
     await this.db.query('BEGIN');
     try {
       const result = await run(this);
       await this.db.query('COMMIT');
       return result;
     } catch (error) {
+      this.writer.seq = undefined;
       await this.db.query('ROLLBACK');
       throw error;
     }
+  }
+
+  private async readSync<T>(auth: ActionAuthContext, run: (verified: ActionAuthContext) => Promise<T>) {
+    requireRead(auth);
+    if (auth.revokedAtMs !== null || (auth.expiresAtMs !== null && auth.expiresAtMs <= Date.now()))
+      throw new ActionAuthError();
+    return this.transaction(async () => {
+      await this.db.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+      const verified = await this.verifyConnectionPolicy(auth);
+      requireRead(verified);
+      return run(verified);
+    });
+  }
+  pullSync(auth: ActionAuthContext, options: PullOptions) {
+    return this.readSync(auth, (verified) => pull(this.db, verified, options));
+  }
+  lazyResponse(auth: ActionAuthContext, id: string, names?: string[]) {
+    return this.readSync(auth, async (verified) => ({
+      ...(await partition(verified)),
+      traits: await lazy(this.db, verified, id, names),
+    }));
+  }
+  async fetchLazyEntityTraits(auth: ActionAuthContext, id: string, names?: string[]) {
+    return (await this.lazyResponse(auth, id, names)).traits;
+  }
+  async compactSyncLog(tenant: string, seq: number) {
+    if (!Number.isSafeInteger(seq) || seq < 0) throw new RangeError('Invalid sequence');
+    return this.transaction(async () => {
+      await lockSequence(this.db, tenant);
+      const { rows } = await this.db.query(
+        `UPDATE tenant_sync_state SET
+        compaction_floor_seq=greatest(compaction_floor_seq,least(last_seq,$2)),updated_at=now()
+        WHERE tenant_id=$1 RETURNING compaction_floor_seq`,
+        [tenant, seq],
+      );
+      const floor = Number(rows[0].compaction_floor_seq);
+      await this.db.query('DELETE FROM sync_log WHERE tenant_id=$1 AND seq<=$2', [tenant, floor]);
+      return floor;
+    });
   }
 
   async ensureTenantForOwner(ownerHash: string): Promise<Tenant> {
@@ -151,6 +205,21 @@ export class PostgresActionStore implements ActionStore {
     );
   }
 
+  // A single live read covers every subscriber, including policies revoked
+  // outside the Worker and changes made while the Durable Object hibernated.
+  async activeSyncConnections(tenantId: string, ids: string[]) {
+    const { rows } = await this.db.query<{ connection_id: string; epoch: number; scopes: string[] }>(
+      `SELECT p.connection_id, p.credential_epoch::int AS epoch, p.scopes
+       FROM connection_policies p JOIN tenants t USING (tenant_id)
+       WHERE tenant_id=$1 AND p.connection_id=ANY($2::text[])
+         AND p.owner_hash=t.owner_hash AND p.credential_epoch=t.credential_epoch
+         AND p.revoked_at IS NULL AND (p.expires_at IS NULL OR p.expires_at>clock_timestamp())`,
+      [tenantId, ids],
+    );
+    return new Map(rows.filter((r) => validScopes(r.scopes) && r.scopes.includes('graph:read'))
+      .map((r) => [r.connection_id, r.epoch]));
+  }
+
   async verifyConnectionPolicy(auth: ActionAuthContext): Promise<ActionAuthContext> {
     const { rows } = await this.db.query<{ scopes: string[]; excluded_entity_ids: string[] }>(
       `
@@ -172,22 +241,26 @@ export class PostgresActionStore implements ActionStore {
 
   async lockOperation(tenantId: string, operationId: string) {
     // Lock even absent receipts. Concurrent retries wait for the first transaction to commit.
-    await this.db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [tenantId + ':' + operationId]);
-    const result = await this.db.query<Operation>(
-      `SELECT action_name AS "actionName",
+    await this.db.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
+      tenantId + ':' + operationId,
+    ]);
+    const result = await this.db.query<Operation & { sync_seq: string | null }>(
+      `SELECT sync_seq,action_name AS "actionName",
       payload_sha256 AS "payloadSha256",response_json AS response,replay_meta AS "replayMeta" FROM action_operations
       WHERE tenant_id=$1 AND operation_id=$2`,
       [tenantId, operationId],
     );
+    if (result.rows[0]?.sync_seq) this.writer.seq = Number(result.rows[0].sync_seq);
     return result.rows[0];
   }
 
   async recordOperation(auth: ActionAuthContext, id: string, op: Operation) {
+    await this.writer.append(auth, id, op);
     const { connection } = auth;
     await this.db.query(
       `INSERT INTO action_operations
       (tenant_id,operation_id,action_name,payload_sha256,actor_id,connection_id,client_name,connection_label,
-       transport,entity_id,result_revision,response_json,replay_meta) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
+       transport,entity_id,result_revision,response_json,replay_meta,sync_seq) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [
         auth.tenantId,
         id,
@@ -202,6 +275,7 @@ export class PostgresActionStore implements ActionStore {
         op.response.revision,
         op.response,
         op.replayMeta,
+        this.syncSeq,
       ],
     );
   }
@@ -235,7 +309,13 @@ export class PostgresActionStore implements ActionStore {
   async updateEntity(tenant: string, id: string, revision: number, values: EntityChanges) {
     const params: unknown[] = [tenant, id, revision];
     const assignments = ['revision=revision+1', 'updated_at=clock_timestamp()'];
-    for (const key of ['is_secret', 'sync_policy', 'verified_at', 'stale_after', 'source_sensor_id'] as const) {
+    for (const key of [
+      'is_secret',
+      'sync_policy',
+      'verified_at',
+      'stale_after',
+      'source_sensor_id',
+    ] as const) {
       if (values[key] !== undefined) assignments.push(key + '=$' + params.push(values[key]));
     }
     const result = await this.db.query<Row>(

@@ -22,6 +22,10 @@
       "migrations_dir": "fixture-migrations"
     }
   ],
+  "durable_objects": {
+    "bindings": [{ "name": "TENANT_SYNC", "class_name": "TenantSyncDurableObject" }]
+  },
+  "migrations": [{ "tag": "t4-v1", "new_sqlite_classes": ["TenantSyncDurableObject"] }],
   "kv_namespaces": [
     {
       "binding": "OAUTH_KV",

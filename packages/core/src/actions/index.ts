@@ -1,3 +1,4 @@
+import { syncActions } from './sync.ts';
 import { entityActionModule } from './entities.ts';
 import { schemaActionModule } from './schemas.ts';
 import { traitActionModule } from './traits.ts';
@@ -27,4 +28,9 @@ export const actionModules = [
   graphReadActionModule,
 ] as const;
 export const actionRegistry = createActionRegistry(actionModules);
-export type RegisteredAction = (typeof actionModules)[number]['actions'][number];
+export const syncActionRegistry: typeof actionRegistry = new Map([
+  ...actionRegistry,
+  ...syncActions.map((action) => [action.name, action] as const),
+]);
+export type RegisteredAction =
+  (typeof actionModules)[number]['actions'][number] | (typeof syncActions)[number];

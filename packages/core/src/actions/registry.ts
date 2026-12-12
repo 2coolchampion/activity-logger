@@ -88,7 +88,12 @@ export async function executeAction(
       }
       return receipt;
     }
+    if (action.strictRevision && !tx.prepareMutation) throw new ActionForbiddenError();
+    await tx.prepareMutation?.(verified, input, action.strictRevision === true);
     const response = await run();
+    // Strict creation can reach the handler when the record is absent but
+    // an endpoint is hidden. Match preparation's protected-record response.
+    if (action.strictRevision && response.status === 'not_found') throw new ActionNotFoundError();
     await tx.recordOperation(verified, id, {
       actionName: name,
       payloadSha256,

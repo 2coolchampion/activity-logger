@@ -26,8 +26,9 @@ export function edgeStore(db: Client): EdgeActionStore['edges'] {
       const args = [tenant, input.scope, parseScopeKey(input.scope)!.entityId, input.sort_order, secret];
       if ('source_id' in input) {
         const { rows } = await db.query(
-          `INSERT INTO edges(tenant_id,scope_id,scope_entity_id,sort_order,is_secret,source_id,target_id,relation_type,props_jsonb)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+          `INSERT INTO edges(tenant_id,scope_id,scope_entity_id,sort_order,is_secret,source_id,target_id,relation_type,props_jsonb,revision)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,
+           coalesce((SELECT revision+1 FROM deleted_graph_keys WHERE tenant_id=$1 AND record_key=$6::uuid::text||'/'||$7::uuid::text||'/'||$8||'/'||$2),1))
            ON CONFLICT(tenant_id,source_id,target_id,relation_type,scope_id) DO UPDATE SET
            sort_order=excluded.sort_order,is_secret=excluded.is_secret,props_jsonb=excluded.props_jsonb,revision=edges.revision+1,updated_at=clock_timestamp()
            RETURNING revision,edge_id`,

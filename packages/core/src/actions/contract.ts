@@ -1,3 +1,4 @@
+import type { ConflictDetails } from '../sync-protocol.ts';
 import type { GraphReadActionStore } from './graph-read.ts';
 import type { EdgeActionStore } from './edges.ts';
 import type { TraitActionStore } from './traits.ts';
@@ -40,8 +41,10 @@ export class ActionValidationError extends ActionError {
   }
 }
 export class ActionConflictError extends ActionError {
-  constructor(message: string) {
+  readonly details?: ConflictDetails;
+  constructor(message: string, details?: ConflictDetails) {
     super(409, 'conflict', message);
+    this.details = details;
   }
 }
 export class ActionNotFoundError extends ActionError {
@@ -68,6 +71,12 @@ export interface Operation {
 }
 export interface ActionStore
   extends EntityActionStore, SchemaActionStore, TraitActionStore, EdgeActionStore, GraphReadActionStore {
+  prepareMutation?(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean): Promise<void>;
+  deleteRecord?(
+    tenant: string,
+    name: string,
+    input: Record<string, unknown>,
+  ): Promise<{ revision: number; meta: ReplayMeta }>;
   transaction<T>(run: (store: ActionStore) => Promise<T>): Promise<T>;
   verifyConnectionPolicy?(auth: ActionAuthContext): Promise<ActionAuthContext>;
   lockOperation(tenantId: string, operationId: string): Promise<Operation | undefined>;
@@ -85,6 +94,7 @@ interface Definition<
   Input extends z.ZodObject,
   Output extends z.ZodType<Record<string, unknown>>,
 > {
+  strictRevision?: boolean;
   name: Name;
   description: string;
   inputSchema: Input;

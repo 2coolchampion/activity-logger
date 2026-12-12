@@ -118,7 +118,7 @@ const set = defineAction({
     const missing = { ...identity, status: 'not_found' as const };
     if (!(await lockVisible(auth, store, scope, entity_id))) return missing;
     const current = await store.traits.current(auth.tenantId, input);
-    if (!current && input.base_revision !== undefined) return missing;
+    if (!current && input.base_revision) return missing;
     if (current?.is_secret && !canReadSecrets(auth.scopes)) return missing;
     requireSecret(auth, input.is_secret);
     if (current && input.base_revision !== undefined && input.base_revision !== current.revision)

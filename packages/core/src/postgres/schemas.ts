@@ -1,6 +1,6 @@
 import { traitVisibility, traitEntities, protectedData, permissions } from './visibility.ts';
 import type { Client } from 'pg';
-import { ActionValidationError, type SchemaActionStore } from '../index.ts';
+import { ActionConflictError, recordKey, satisfiesScopes, ActionValidationError, type SchemaActionStore } from '../index.ts';
 type Schemas = SchemaActionStore['schemas'];
 type Listed = Awaited<ReturnType<Schemas['list']>>[number];
 export function schemaStore(db: Client): Schemas {
@@ -51,7 +51,7 @@ export function schemaStore(db: Client): Schemas {
       }
       return result;
     },
-    async change({ tenantId, actorId, connection }, input) {
+    async change({ tenantId, actorId, connection, scopes }, input) {
       const key = [tenantId, input.trait_name];
       const author = [actorId, connection.id, connection.clientName, connection.label];
       // Serialize even the first publication. Trait writes hold FOR SHARE on the active pointer.
@@ -62,6 +62,19 @@ export function schemaStore(db: Client): Schemas {
           key,
         )
       ).rows[0]?.active_version;
+      if ('base_version' in input && input.base_version !== undefined && input.base_version !== (previous ?? 0)) {
+        const record = recordKey(input);
+        const serverSnapshot = previous && satisfiesScopes(scopes, ['graph:read'])
+          ? (await db.query('SELECT payload FROM graph_sync_records WHERE tenant_id=$1 AND key=$2', [tenantId, record])).rows[0]?.payload
+          : null;
+        throw new ActionConflictError('The active schema version has changed.', {
+          entityId: '',
+          recordKey: record,
+          expectedBaseRevision: input.base_version,
+          currentRevision: previous ?? 0,
+          serverSnapshot: serverSnapshot ?? null,
+        });
+      }
       const version =
         'target_version' in input
           ? input.target_version

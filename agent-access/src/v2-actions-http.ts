@@ -1,5 +1,8 @@
+import { notifyTenantSync } from './v2-sync-http';
 import {
   ActionError,
+  ActionConflictError,
+  syncActionRegistry,
   ActionForbiddenError,
   ActionValidationError,
   actionRegistry,
@@ -18,19 +21,34 @@ export async function privateResponse(run: () => Promise<Response>) {
   } catch (error) {
     response =
       error instanceof ActionError
-        ? Response.json({ error: error.code, message: error.message }, { status: error.status })
+        ? Response.json(
+            {
+              error: error.code,
+              message: error.message,
+              details: error instanceof ActionConflictError ? error.details : undefined,
+            },
+            { status: error.status },
+          )
         : Response.json({ error: 'service_unavailable' }, { status: 503 });
   }
+  if (response.webSocket) return response;
   const result = new Response(response.body, response);
   result.headers.set('Cache-Control', 'private, no-store');
   result.headers.append('Vary', 'Authorization, Cookie');
   return result;
 }
 
-export async function handleActions(request: Request, db: Hyperdrive, auth: ActionAuthContext) {
-  const { pathname } = new URL(request.url);
+export async function handleActions(
+  request: Request,
+  db: Hyperdrive,
+  auth: ActionAuthContext,
+  env: Partial<Pick<DeployEnv, 'TENANT_SYNC'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
+  ctx: ExecutionContext,
+) {
+  const { pathname, searchParams } = new URL(request.url);
+  const registry = searchParams.get('sync') === '1' ? syncActionRegistry : actionRegistry;
   if (pathname === '/v2/actions' && request.method === 'GET') {
-    const actions = listAuthorizedActions(actionRegistry, auth.scopes).map(
+    const actions = listAuthorizedActions(registry, auth.scopes).map(
       ({
         name,
         description,
@@ -65,5 +83,10 @@ export async function handleActions(request: Request, db: Hyperdrive, auth: Acti
     throw new ActionValidationError();
   });
   assertSafeJsonInput(input);
-  return Response.json(await withStore(db, (store) => executeAction(actionRegistry, name, input, auth, store)));
+  return withStore(db, async (store) => {
+    const result = await executeAction(registry, name, input, auth, store);
+    const seq = store.syncSeq;
+    await notifyTenantSync(env, auth.tenantId, seq, ctx);
+    return Response.json(result, { headers: seq ? { 'X-Sync-Seq': String(seq) } : {} });
+  });
 }

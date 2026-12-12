@@ -99,7 +99,7 @@ async function canReplay(
 }
 async function upsert(input: LinkInput, ctx: ActionContext) {
   const current = await inspect(input, ctx, 'container_id' in input ? input.target_entity_id : null);
-  if (current === null || (!current && input.base_revision !== undefined))
+  if (current === null || (!current && input.base_revision))
     return { status: 'not_found' as const };
   requireSecret(ctx.auth, input.is_secret);
   if (current && input.base_revision !== undefined && input.base_revision !== current.revision)
