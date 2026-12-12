@@ -74,6 +74,8 @@ export interface TextStreamDocument {
   undo(): boolean;
   redo(): boolean;
   version(): Uint8Array;
+  // Every operation added since this version must causally include it.
+  changesFollow(version: Uint8Array): boolean;
   exportUpdate(from: Uint8Array): Uint8Array;
   exportSnapshot(): Uint8Array;
   applyUpdate(update: Uint8Array, onTextChange?: (delta: TextDelta[]) => void): void;

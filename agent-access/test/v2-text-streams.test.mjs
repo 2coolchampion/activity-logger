@@ -8,6 +8,9 @@ import { startGraph } from './graph-worker.mjs';
 import { authorize, onlyText, registerClient } from './query-worker.mjs';
 
 test('live peers, projection repair and restricted HTTP, sync and MCP', { timeout: 120000 }, async (t) => {
+  // Register before startGraph so peers can finish closing while Wrangler is running.
+  const closePeers = [];
+  t.after(() => Promise.all(closePeers.map((close) => close())));
   const { worker, db } = await startGraph(t, { textStreams: true });
   const { origin } = worker;
   const registration = await registerClient(origin);
@@ -64,10 +67,13 @@ test('live peers, projection repair and restricted HTTP, sync and MCP', { timeou
       if (typeof data === 'string') revision = JSON.parse(data).revision ?? revision;
       else doc.applyUpdate(new Uint8Array(data));
     };
-    t.after(() => {
+    closePeers.push(async () => {
       socket.onmessage = null;
-      socket.close();
       doc.dispose();
+      if (socket.readyState === WebSocket.CLOSED) return;
+      const closed = once(socket, 'close', { signal: AbortSignal.timeout(5000) });
+      socket.close();
+      await closed;
     });
     await once(socket, 'open', { signal: AbortSignal.timeout(10000) });
     return {
@@ -95,6 +101,11 @@ test('live peers, projection repair and restricted HTTP, sync and MCP', { timeou
   first.insert(0, 'aΩb');
   await second.wait(1);
   assert.equal(second.doc.text, 'aΩb');
+  const offline = await connect();
+  await offline.wait(1);
+  const beforeDelete = offline.doc.version();
+  offline.doc.replace(1, 2, '');
+  const deletion = offline.doc.exportUpdate(beforeDelete);
   const promotion = {
     operation_id: 'secret',
     base_revision: 1,
@@ -132,8 +143,9 @@ test('live peers, projection repair and restricted HTTP, sync and MCP', { timeou
     BEGIN RAISE EXCEPTION 'projection paused'; END $$;
     CREATE TRIGGER pause BEFORE INSERT ON text_stream_commits FOR EACH ROW EXECUTE FUNCTION pause_projection()`);
   assert.equal((await post(path + '/promote', promotion)).status, 503);
+  const latest = (await db.query('SELECT max(seq) AS seq FROM sync_log')).rows[0].seq;
   for (const as of [owner, reader]) {
-    for (const route of [path, '/v2/sync', '/v2/sync?after=1']) {
+    for (const route of [path, '/v2/sync', '/v2/sync?after=1', '/v2/sync?after=' + latest]) {
       const response = await get(route, as);
       assert.equal(response.status, 503);
       assert.equal((await response.json()).error, 'projection_pending');
@@ -143,6 +155,10 @@ test('live peers, projection repair and restricted HTTP, sync and MCP', { timeou
   }
   await db.query('DROP TRIGGER pause ON text_stream_commits');
   await Promise.all([first.wait(2), second.wait(2)]);
+  const rejected = once(offline.socket, 'close', { signal: AbortSignal.timeout(10000) });
+  offline.socket.send(deletion);
+  assert.equal((await rejected)[0].code, 4009);
+  assert.equal((await restricted(await get(path, reader))).plain_text, 'a[REDACTED]b');
   async function committed(route, input) {
     const response = await post(route, input);
     assert.equal(response.status, 200);
@@ -265,11 +281,17 @@ test('live peers, projection repair and restricted HTTP, sync and MCP', { timeou
   assert.equal(removed.spans.find((s) => s.span_id === covered.span_id)?.label, '');
   await committed(path + '/promote', { ...promotion, operation_id: 'protect-again', base_revision: 7 });
   await Promise.all([first.wait(8), second.wait(8)]);
+  await committed('/v2/actions/entity_update', {
+    entity_id: covered.span_entity_id, operation_id: 'hide-cover', base_revision: 1, is_secret: true,
+  });
+  await Promise.all([first.wait(9), second.wait(9)]);
+  assert.equal((await (await get(path, reader)).json()).revision, 9);
+  assert.equal((await post(path + '/patch', { ...patch, operation_id: 'old-view', base_revision: 8 }, writer)).status, 409);
   await db.query(
     'CREATE TRIGGER pause_again BEFORE INSERT ON text_stream_commits FOR EACH ROW EXECUTE FUNCTION pause_projection()',
   );
   assert.equal(
-    (await post(path + '/patch', { ...patch, operation_id: 'paused', base_revision: 8 })).status,
+    (await post(path + '/patch', { ...patch, operation_id: 'paused', base_revision: 9 })).status,
     503,
   );
   const closed = once(first.socket, 'close', { signal: AbortSignal.timeout(15000) });

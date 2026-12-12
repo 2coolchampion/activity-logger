@@ -63,23 +63,15 @@ export async function handleSync(request: Request, db: Hyperdrive, auth: ActionA
   if (pathname !== '/v2/sync') return new Response(null, { status: 404 });
   const include = q.get('include_lazy') ?? 'false';
   if (!['true', 'false', '1', '0'].includes(include)) throw new ActionValidationError();
-  const page = await withStore(db, (s) =>
-    s.pullSync(auth, {
+  const page = await withStore(db, (s) => {
+    if (env.TEXT_STREAMS)
+      s.text.checkRevision = (id, revision) => checkStream(env, auth, id, revision);
+    return s.pullSync(auth, {
       afterSeq: Number(q.get('after') ?? 0),
       limit: q.has('limit') ? Number(q.get('limit')) : undefined,
       includeLazy: include === 'true' || include === '1',
       entityIds: ids.data.length ? ids.data : undefined,
-    }),
-  );
-  const streams =
-    page.mode === 'snapshot'
-      ? (page.snapshot.textStreams ?? [])
-      : page.entries.flatMap((entry) =>
-          entry.recordKind === 'text_stream' && entry.payload && 'plain_text' in entry.payload
-            ? [entry.payload]
-            : [],
-        );
-  const checks = new Map(streams.map((row) => [row.entity_id, row.revision]));
-  await Promise.all([...checks].map(([id, revision]) => checkStream(env, auth, id, revision)));
+    });
+  });
   return Response.json(page);
 }

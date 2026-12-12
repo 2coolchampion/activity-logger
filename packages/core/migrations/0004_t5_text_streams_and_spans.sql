@@ -67,9 +67,29 @@ CREATE TABLE text_stream_commits (
   edge_id uuid,
   response_json jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (tenant_id, operation_id),
+  PRIMARY KEY (tenant_id, operation_id, entity_id),
+  UNIQUE (tenant_id, entity_id, revision),
+  -- Visibility commits precede the graph receipt in the same transaction.
   FOREIGN KEY (tenant_id, operation_id) REFERENCES action_operations(tenant_id, operation_id)
+    DEFERRABLE INITIALLY DEFERRED
 );
+
+-- Include first reservations without a commit and commits whose projection
+-- has disappeared. Neither can be treated as an empty stream.
+CREATE VIEW text_projection_state AS
+WITH streams AS (
+  SELECT tenant_id,entity_id,revision FROM text_stream_commits
+  UNION ALL
+  SELECT tenant_id,entity_id,NULL::bigint FROM entity_text_streams
+), expected AS (
+  SELECT tenant_id,entity_id,max(revision) AS revision
+  FROM streams GROUP BY tenant_id,entity_id
+)
+SELECT c.tenant_id,c.entity_id,s.accepted_revision,s.projected_revision,s.projection_status,
+  s.projection_digest=i.digest AND s.projected_revision=c.revision AS intact
+FROM expected c
+LEFT JOIN entity_text_streams s USING(tenant_id,entity_id)
+LEFT JOIN text_projection_integrity i USING(tenant_id,entity_id);
 
 -- The log carries only an invalidation key. Replay always resolves today's
 -- projection, even for a page preceding the first secret promotion.

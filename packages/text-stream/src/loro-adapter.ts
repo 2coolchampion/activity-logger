@@ -206,6 +206,26 @@ class LoroStream implements TextStreamDocument {
     const version = this.doc.oplogVersion();
     try { return version.encode(); } finally { version.free(); }
   }
+  changesFollow(version: Uint8Array) {
+    const base = VersionVector.decode(version);
+    const current = this.doc.oplogVersion();
+    try {
+      // Per-peer counters form a causal chain. Check the first new op,
+      // even if the update also contains a later merge of both branches.
+      for (const [peer, end] of current.toJSON()) {
+        const counter = base.get(peer) ?? 0;
+        if (end <= counter) continue;
+        const seen = this.doc.frontiersToVV([{ peer, counter }]);
+        try {
+          if (seen.compare(base) !== 1) return false;
+        } finally { seen.free(); }
+      }
+      return true;
+    } finally {
+      base.free();
+      current.free();
+    }
+  }
   exportUpdate(version: Uint8Array) {
     const from = VersionVector.decode(version);
     try { return this.doc.export({ mode: 'update', from }); } finally { from.free(); }

@@ -1,4 +1,4 @@
-import { projections, projectionPending } from './text-streams.ts';
+import { projections, projectionPending, ready } from './text-streams.ts';
 import type { Client } from 'pg';
 import {
   ActionForbiddenError,
@@ -51,6 +51,7 @@ export async function pull(
   db: Client,
   auth: ActionAuthContext,
   { afterSeq, limit = 250, entityIds, includeLazy = false }: PullOptions,
+  checkRevision?: (id: string, revision: number) => Promise<void>,
 ): Promise<SyncPullResponse> {
   if (
     !Number.isSafeInteger(afterSeq) ||
@@ -64,6 +65,16 @@ export async function pull(
     .rows[0];
   const latestSeq = Number(state?.last_seq ?? 0);
   const common = { ...(await partition(auth)), compactionFloorSeq: Number(state?.compaction_floor_seq ?? 0) };
+  // Reservations do not advance sync_log. Fence the entire visible partition
+  // even for an empty or filtered page, without loading every plaintext body.
+  const states = await db.query(
+    `SELECT s.* FROM text_projection_state s JOIN entities e USING(tenant_id,entity_id)
+     WHERE s.tenant_id=$1 AND ${allowed('e')}`,
+    permissions(auth),
+  );
+  for (const state of states.rows) ready(state);
+  if (checkRevision)
+    await Promise.all(states.rows.map((s) => checkRevision(s.entity_id, Number(s.projected_revision))));
   const args = [...permissions(auth), entityIds, includeLazy];
   async function bootstrap(): Promise<SyncPullResponse> {
     const snapshot: SyncSnapshot = {

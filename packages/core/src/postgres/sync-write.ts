@@ -53,10 +53,10 @@ export class SyncWriter {
 
   private async verifyProjections(tenant: string, ids: string[]) {
     const result = await this.db.query(
-      `SELECT 1 FROM entity_text_streams s LEFT JOIN text_projection_integrity i USING(tenant_id,entity_id)
+      `SELECT 1 FROM text_projection_state s
        WHERE s.tenant_id=$1 AND s.entity_id=ANY($2::uuid[]) AND
        (s.projection_status<>'ready' OR s.accepted_revision<>s.projected_revision
-        OR s.projection_digest IS NULL OR s.projection_digest IS DISTINCT FROM i.digest) LIMIT 1`,
+        OR s.intact IS NOT TRUE) LIMIT 1`,
       [tenant, ids],
     );
     if (result.rowCount) throw new ActionError(503, 'projection_pending', 'Text projection pending.');
@@ -217,6 +217,17 @@ export class SyncWriter {
       );
       for (const parent of parents.rows) {
         await this.verifyProjections(auth.tenantId, [parent.entity_id]);
+        // Redaction changes edit coordinates even when the Loro image is
+        // unchanged. Serialize the new revision with ordinary text commits.
+        await this.db.query(
+          `WITH advanced AS (
+             UPDATE entity_text_streams SET accepted_revision=accepted_revision+1,
+               projected_revision=projected_revision+1,updated_at=now()
+             WHERE tenant_id=$1 AND entity_id=$2 RETURNING projected_revision
+           ) INSERT INTO text_stream_commits(tenant_id,entity_id,operation_id,revision,response_json)
+             SELECT $1,$2,$3,projected_revision,jsonb_build_object('visibility',true) FROM advanced`,
+          [auth.tenantId, parent.entity_id, id],
+        );
         await this.sealProjection(auth.tenantId, parent.entity_id);
         await this.append(auth, id, { actionName: 'text_stream', response: parent });
       }

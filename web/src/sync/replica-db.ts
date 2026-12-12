@@ -79,12 +79,14 @@ export async function clearAllReplicas(database?: IDBDatabase) {
   }
 }
 
-export function clearTextQueues(storage: Pick<Storage, 'removeItem'>) {
+export function textQueueKeys(storage: Pick<Storage, 'removeItem'>) {
   // Existing editor keys are tenant:ISO-expiry:entity:view. On a reload
   // session restore can fail before React knows the previous session.
-  for (const key of Object.keys(storage)) {
-    if (/^[^:]+:.+:[^:]+:(primary|secondary)$/.test(key)) storage.removeItem(key);
-  }
+  return Object.keys(storage).filter(key => /^[^:]+:.+:[^:]+:(primary|secondary)$/.test(key));
+}
+
+export function clearTextQueues(storage: Pick<Storage, 'removeItem'>) {
+  for (const key of textQueueKeys(storage)) storage.removeItem(key);
   storage.removeItem('text-selection');
 }
 

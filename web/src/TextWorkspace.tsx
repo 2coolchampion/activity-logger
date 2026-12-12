@@ -3,12 +3,12 @@ import { loroEngine } from '@activity-logger/text-stream';
 import { filterText, selectionPreview, visibleRecords } from '@activity-logger/core/secret-redaction';
 import type { SyncSnapshot, TextProjection } from '@activity-logger/core';
 import { bindStream, type EditorInfo } from './prosemirror-text-stream';
-import { clearAllReplicas, clearTextQueues, partitionChannel } from './sync/replica-db';
+import { endTextAccess, enforceExpiry, expiryKey, modeKey, rememberSelection, selectedKey, streamerMode } from './text-access';
+import { partitionChannel } from './sync/replica-db';
+import { TextOutbox } from './text-outbox';
 import { createWebActions } from './v2-actions';
 
 const client = createWebActions({ baseUrl: location.origin, fetch: window.fetch.bind(window) });
-const selectedKey = 'text-selection';
-const modeKey = 'text-streamer';
 
 function Preview({ projection, mask }: { projection: TextProjection; mask: boolean }) {
   const safe = filterText(projection, mask);
@@ -43,15 +43,19 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
     // Their content hash is the same operation ID on every transmission.
     const queue: number[][] = JSON.parse(sessionStorage.getItem(key) ?? '[]');
     function persist() {
+      // Late socket or composition events must not recreate purged queues.
+      if (disposed || sessionStorage.getItem(modeKey) === '1' ||
+          !(Number(sessionStorage.getItem(expiryKey)) > Date.now())) return;
       setPending(queue.length);
       if (queue.length) sessionStorage.setItem(key, JSON.stringify(queue));
       else sessionStorage.removeItem(key);
     }
-    function send() {
-      if (navigator.onLine && queue.length && socket.readyState === WebSocket.OPEN)
-        socket.send(Uint8Array.from(queue[0]));
-    }
+    const outbox = new TextOutbox(queue, (bytes) => {
+      if (navigator.onLine && socket.readyState === WebSocket.OPEN) socket.send(bytes);
+      else socket.close();
+    });
     function connect() {
+      outbox.disconnect();
       socket = new WebSocket('/v2/text/' + id + '/ws');
       socket.binaryType = 'arraybuffer';
       let initial = true;
@@ -59,10 +63,9 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
         if (disposed) return;
         if (typeof data === 'string') {
           const message = JSON.parse(data);
-          if (message.ack) {
-            queue.shift();
+          if (outbox.acknowledge(message.ack)) {
             persist();
-            send();
+            void outbox.send();
           }
           if (message.revision !== undefined) setRevision(message.revision);
           return;
@@ -77,7 +80,7 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
             (update) => {
               queue.push(Array.from(update));
               persist();
-              if (queue.length === 1) send();
+              void outbox.send();
             },
             setInfo,
           );
@@ -85,14 +88,17 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
         if (initial) {
           initial = false;
           persist();
-          send();
+          void outbox.connected();
         }
       };
       socket.onclose = (event) => {
         if (disposed) return;
+        outbox.disconnect();
         setRevision(undefined);
         if (event.code === 1008) {
           revoke();
+        } else if (event.code === 4009) {
+          setError('A protected edit conflicted. Sync paused for this view. Copy pending edits before signing out.');
         } else if (event.code === 1009) {
           setError(
             'Update exceeds 512 KiB. Sync paused for this view. Copy your pending edits before signing out.',
@@ -105,6 +111,7 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
     connect();
     return () => {
       disposed = true;
+      outbox.disconnect();
       window.removeEventListener('offline', offline);
       clearTimeout(timer);
       socket.close();
@@ -175,9 +182,12 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
   );
 }
 
-function Journal({ session, mask, revoke }: Access & { mask: boolean }) {
+function Journal({ session, mask, revoke, publicSelection }: Access & {
+  mask: boolean;
+  publicSelection: { current: string };
+}) {
   const [snapshot, setSnapshot] = useState<SyncSnapshot>();
-  const [id, select] = useState(sessionStorage.getItem(selectedKey) ?? '');
+  const [id, select] = useState(sessionStorage.getItem(selectedKey) ?? publicSelection.current);
   const [error, setError] = useState('');
   const [generation, refresh] = useState(0);
   useEffect(() => {
@@ -216,12 +226,11 @@ function Journal({ session, mask, revoke }: Access & { mask: boolean }) {
     };
   }, [generation, mask, revoke]);
 
-  function choose(value: string) {
-    sessionStorage.setItem(selectedKey, value);
-    select(value);
-  }
   const entities = visibleRecords(snapshot?.entities ?? [], mask);
   const current = entities.find((e) => e.entity_id === id);
+  useEffect(() => {
+    if (snapshot) publicSelection.current = rememberSelection(sessionStorage, current, mask);
+  }, [current, mask, snapshot, publicSelection]);
   const stream = snapshot?.textStreams?.find((s) => s.entity_id === id);
   return (
     <>
@@ -231,7 +240,7 @@ function Journal({ session, mask, revoke }: Access & { mask: boolean }) {
             onClick={async () => {
               try {
                 const created = await client.invoke('entity_create', { operation_id: crypto.randomUUID() });
-                choose(created.entity_id);
+                select(created.entity_id);
                 refresh((n) => n + 1);
               } catch {
                 setError('Could not create entity.');
@@ -241,7 +250,7 @@ function Journal({ session, mask, revoke }: Access & { mask: boolean }) {
             Create entity
           </button>
         )}
-        <select aria-label="Entity" value={current ? id : ''} onChange={(e) => choose(e.target.value)}>
+        <select aria-label="Entity" value={current ? id : ''} onChange={(e) => select(e.target.value)}>
           <option value="">Select entity</option>
           {entities.map((e) => (
             <option key={e.entity_id}>{e.entity_id}</option>
@@ -280,36 +289,44 @@ export default function TextWorkspace() {
   // Undefined boots from the cookie. Null stays signed out until explicit login.
   const [session, setSession] = useState<string | null>();
   const [error, setError] = useState('');
-  const [mask, setMask] = useState(sessionStorage.getItem(modeKey) === '1');
+  const [mask, setMask] = useState(() =>
+    sessionStorage.getItem(modeKey) === '1' && streamerMode(sessionStorage, 'reload'),
+  );
+  const publicSelection = useRef('');
   const generation = useRef(0);
-  const forget = useCallback(() => {
+  const forget = useCallback((reason: 'denied' | 'logout' = 'denied') => {
     generation.current++;
-    clearTextQueues(sessionStorage);
-    sessionStorage.removeItem('activity-graph-session');
+    publicSelection.current = '';
+    void endTextAccess(sessionStorage, reason).catch(() => setError('Access ended. Could not clear offline storage.'));
     setSession(null);
     setError('Access ended. Sign in again.');
   }, []);
-  const revoke = useCallback(() => {
-    forget();
-    void clearAllReplicas().catch(() => setError('Access ended. Could not clear offline storage.'));
-  }, [forget]);
   const signedIn = useCallback(
     (result: { tenant_id: string; expires_at: string; allow_secret: boolean }) => {
-      if (!result.allow_secret) return revoke();
+      const expiresAt = Date.parse(result.expires_at);
+      if (!result.allow_secret || !(expiresAt > Date.now())) return forget();
       generation.current++;
+      sessionStorage.setItem(expiryKey, String(expiresAt));
       setSession(result.tenant_id + ':' + result.expires_at);
       setError('');
     },
-    [revoke],
+    [forget],
   );
+  useEffect(() => {
+    // Retain the deadline across an offline reload, never the authorization.
+    const deadline = sessionStorage.getItem(expiryKey);
+    if (deadline && session !== null) return enforceExpiry(Number(deadline), forget);
+  }, [session, forget]);
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     const channel = partitionChannel();
     if (channel)
       channel.onmessage = ({ data }) => {
+        if (data.all) sessionStorage.removeItem('activity-graph-session');
         if (data.all || session?.startsWith(data.tenantId + ':')) forget();
       };
     async function restore() {
+      if (session && !(Number(sessionStorage.getItem(expiryKey)) > Date.now())) return forget();
       clearTimeout(timer);
       const attempt = ++generation.current;
       try {
@@ -320,7 +337,7 @@ export default function TextWorkspace() {
       } catch (error) {
         if (attempt !== generation.current) return;
         if (error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403)) {
-          revoke();
+          forget();
           return;
         }
         timer = setTimeout(restore, 1000);
@@ -336,7 +353,7 @@ export default function TextWorkspace() {
       clearTimeout(timer);
       window.removeEventListener('online', restore);
     };
-  }, [session, forget, revoke, signedIn]);
+  }, [session, forget, signedIn]);
   if (!session)
     return (
       <section>
@@ -371,6 +388,11 @@ export default function TextWorkspace() {
         <button
           aria-pressed={mask}
           onClick={() => {
+            if (!mask && !streamerMode(sessionStorage, 'enable')) {
+              setError('Wait for pending edits to sync before enabling Streamer Mode.');
+              return;
+            }
+            setError('');
             sessionStorage.setItem(modeKey, mask ? '0' : '1');
             setMask(!mask);
           }}
@@ -381,14 +403,14 @@ export default function TextWorkspace() {
           onClick={async () => {
             try {
               await client.logout();
-              revoke();
+              forget('logout');
             } catch (error) {
               if (
                 error instanceof Error &&
                 'status' in error &&
                 (error.status === 401 || error.status === 403)
               )
-                revoke();
+                forget('logout');
               else setError('Could not sign out. Check your connection and try again.');
             }
           }}
@@ -397,7 +419,7 @@ export default function TextWorkspace() {
         </button>
       </header>
       {error && <p role="alert">{error}</p>}
-      <Journal key={session + mask} session={session} mask={mask} revoke={revoke} />
+      <Journal key={session + mask} session={session} mask={mask} revoke={forget} publicSelection={publicSelection} />
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { LoroDoc, UndoManager } from 'loro-crdt';
 import { Pool } from 'pg';
 import {
   ensureStep0ProjectionSchema, persistAcceptedState, readProjectedStream, rebuildProjectionFromStoredSnapshot,
@@ -303,4 +304,37 @@ it('keeps a later public neighbor public after repairing a concurrent secret', (
   a.replace(0, 1, '');
   expect(a.undo()).toBe(true);
   expect(redactProjection(a.project()).plainText).toBe('a[REDACTED]b');
+});
+
+it.each([1n, 18446744073709551614n])('detects offline deletion and undo across promotion snapshots, peer %s', peer => {
+  const owner = engine.create();
+  owner.replace(0, 0, 'aΩb');
+  const offline = new LoroDoc();
+  offline.setPeerId(peer);
+  offline.import(owner.exportSnapshot());
+  const text = offline.getText('content');
+  const undo = new UndoManager(offline, { mergeInterval: 0 });
+  const base = offline.version();
+  text.delete(1, 1);
+  offline.commit();
+  const deletion = offline.export({ mode: 'update', from: base });
+  const deleted = offline.version();
+  expect(undo.undo()).toBe(true);
+  const restoration = offline.export({ mode: 'update', from: deleted });
+  promote(owner, 1, 'Ω');
+  const informed = engine.create(owner.exportSnapshot());
+  const version = informed.version();
+  informed.replace(1, 2, '');
+  expect(informed.changesFollow(version)).toBe(true);
+  informed.dispose();
+  const server = engine.create(owner.exportSnapshot());
+  const promoted = server.version();
+  server.applyUpdate(deletion);
+  expect(server.changesFollow(promoted)).toBe(false);
+  const restored = engine.create(server.exportSnapshot());
+  restored.applyUpdate(restoration);
+  expect(restored.changesFollow(promoted)).toBe(false);
+  expect(restored.text).toBe('aΩb');
+  for (const resource of [base, deleted, undo, text, offline]) resource.free();
+  for (const doc of [owner, server, restored]) doc.dispose();
 });

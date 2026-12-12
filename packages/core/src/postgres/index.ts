@@ -119,7 +119,7 @@ export class PostgresActionStore implements ActionStore {
     });
   }
   pullSync(auth: ActionAuthContext, options: PullOptions) {
-    return this.readSync(auth, (verified) => pull(this.db, verified, options));
+    return this.readSync(auth, (verified) => pull(this.db, verified, options, this.text.checkRevision));
   }
   lazyResponse(auth: ActionAuthContext, id: string, names?: string[]) {
     return this.readSync(auth, async (verified) => ({

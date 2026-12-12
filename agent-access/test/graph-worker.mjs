@@ -14,8 +14,11 @@ export async function startGraph(t, { tenantSync = false, textStreams = false } 
   await db.connect();
   const schema = 'actions_' + randomBytes(12).toString('hex');
   const dir = await mkdtemp(join(tmpdir(), 'graph-'));
+  let worker;
   t.after(async () => {
     try {
+      // Hooks run FIFO, so stop alarms before dropping the schema they query.
+      await worker?.stop();
       await db.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
       await db.query(`DROP ROLE IF EXISTS ${schema}`);
     } finally {
@@ -46,7 +49,7 @@ export async function startGraph(t, { tenantSync = false, textStreams = false } 
   ];
   const path = join(dir, 'wrangler.json');
   await writeFile(path, JSON.stringify(config), { mode: 0o600 });
-  const worker = await createRehearsal(t, path);
+  worker = await createRehearsal(t, path);
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', resolve('fixtures/release-rehearsal.sql'));
   await worker.start();

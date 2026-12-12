@@ -23,7 +23,7 @@ import { lockSequence, type SyncWriter } from './sync-write.ts';
 export function projectionPending(): never {
   throw new ActionError(503, 'projection_pending', 'Text projection pending.');
 }
-function ready(
+export function ready(
   row:
     | { intact: boolean; projection_status: string; projected_revision: string; accepted_revision: string }
     | undefined,
@@ -48,7 +48,7 @@ export async function projections(
 ): Promise<TextProjection[]> {
   const mask = streamer || !canReadSecrets(auth.scopes);
   const { rows } = await db.query(
-    `SELECT s.projection_digest=i.digest AS intact,s.entity_id,s.plain_text,s.projection_status,s.accepted_revision,s.projected_revision,
+    `SELECT s.*,t.plain_text,
     EXISTS(SELECT 1 FROM entity_text_spans m WHERE m.tenant_id=s.tenant_id AND m.entity_id=s.entity_id
       AND m.span_entity_id=ANY($2)) AS excluded,
     coalesce((SELECT jsonb_agg(jsonb_build_object('span_id',m.span_id,'label',m.label,'label_redacted',m.label_redacted,
@@ -57,7 +57,8 @@ export async function projections(
       ORDER BY m.sort_order) FROM entity_text_spans m JOIN entities p
       ON p.tenant_id=m.tenant_id AND p.entity_id=m.span_entity_id
       WHERE m.tenant_id=s.tenant_id AND m.entity_id=s.entity_id AND end_utf16>start_utf16),'[]') AS spans
-    FROM entity_text_streams s JOIN text_projection_integrity i USING(tenant_id,entity_id) JOIN entities e USING(tenant_id,entity_id)
+    FROM text_projection_state s JOIN entities e USING(tenant_id,entity_id)
+    LEFT JOIN entity_text_streams t USING(tenant_id,entity_id)
     WHERE s.tenant_id=$1 AND ${allowed('e')} AND ($4::uuid[] IS NULL OR s.entity_id=ANY($4)) ORDER BY s.entity_id`,
     [auth.tenantId, auth.excludedEntityIds, !mask, ids],
   );
@@ -125,9 +126,9 @@ export class PostgresTextStreams implements TextStore {
     await this.parent(auth, id);
     const row = (
       await this.db.query(
-        `SELECT s.*,s.projection_digest=i.digest AS intact FROM entity_text_streams s
-        JOIN text_projection_integrity i USING(tenant_id,entity_id)
-        WHERE tenant_id=$1 AND entity_id=$2 FOR SHARE OF s`,
+        `SELECT s.*,t.snapshot_bytes FROM text_projection_state s
+        LEFT JOIN entity_text_streams t USING(tenant_id,entity_id)
+        WHERE tenant_id=$1 AND entity_id=$2`,
         [auth.tenantId, id],
       )
     ).rows[0];
@@ -149,6 +150,22 @@ export class PostgresTextStreams implements TextStore {
     const prior = await this.operations.lockOperation(tenant, op);
     await lockSequence(this.db, tenant);
     await this.parent(auth, id);
+    // Authorize the original operation before comparing any candidate payload.
+    if (prior && !full) {
+      if (prior.replayMeta?.sawSecret) throw new ActionForbiddenError();
+      if (prior.actionName === 'text_patch' || prior.actionName === 'text_promote') {
+        const original = String(prior.response.entity_id);
+        await this.parent(auth, original);
+        const protectedStream = await this.db.query(
+          `SELECT 1 FROM entity_text_spans m JOIN entities p
+           ON p.tenant_id=m.tenant_id AND p.entity_id=m.span_entity_id
+           WHERE m.tenant_id=$1 AND m.entity_id=$2
+             AND (m.is_secret OR p.is_secret OR p.deleted_at IS NOT NULL) LIMIT 1`,
+          [tenant, original],
+        );
+        if (protectedStream.rowCount) throw new ActionForbiddenError();
+      }
+    }
     const digest = await sha256Hex(
       'bytes' in input ? 'ws:' + id + ':' + Array.from(input.bytes).join(',') : canonicalJson(input),
     );
@@ -156,7 +173,6 @@ export class PostgresTextStreams implements TextStore {
     if (prior) {
       if (prior.actionName !== actionName || prior.payloadSha256 !== digest)
         throw new ActionConflictError('operation_id already used.');
-      if (prior.replayMeta?.sawSecret && !full) throw new ActionForbiddenError();
       const receipt = prior.response as TextReceipt;
       if (receipt.span_entity_id) await this.parent(auth, receipt.span_entity_id);
       if (!this.writer.seq) projectionPending();
@@ -197,6 +213,7 @@ export class PostgresTextStreams implements TextStore {
       // insert or formatting change cannot authorize losing a protected mark.
       const deletions: { start: number; end: number }[] = [];
       if ('bytes' in input) {
+        const base = doc.version();
         doc.applyUpdate(input.bytes, (delta) => {
           let offset = 0;
           for (const op of delta) {
@@ -207,6 +224,15 @@ export class PostgresTextStreams implements TextStore {
             }
           }
         });
+        // Undo creates new character IDs. A peer deleting before it saw a
+        // promotion cannot restore its mark. Reject before making it dormant,
+        // including partial deletes and combined delete/undo updates.
+        const atRisk = stored.rows.some((row) =>
+          (row.is_secret || row.hidden) &&
+          (!row.active || deletions.some(({ start, end }) => start < row.end_utf16 && end > row.start_utf16)),
+        );
+        if (atRisk && !doc.changesFollow(base))
+          throw new ActionConflictError('Concurrent protected text edit.');
       } else {
         let { start_utf16: start, end_utf16: end } = input;
         if (!full && snapshot) {
@@ -296,7 +322,7 @@ export class PostgresTextStreams implements TextStore {
       actionName,
       payloadSha256: digest,
       response: receipt,
-      replayMeta: { sawSecret: job.secret },
+      replayMeta: { sawSecret: full || job.secret || stored.rows.some((r) => r.is_secret || r.hidden) },
     });
     if (this.stage) await this.stage(job);
     else await this.flush(job);

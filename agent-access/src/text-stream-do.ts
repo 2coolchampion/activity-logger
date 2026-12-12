@@ -43,7 +43,7 @@ export class TextStreamDurableObject extends DurableObject<Env> {
     );
     const seq = store.syncSeq;
     if (committed) {
-      store.text.minimumRevision = job.receipt.revision;
+      store.text.minimumRevision = Math.max(store.text.minimumRevision, job.receipt.revision);
       await this.publishCommit(store, job, seq);
     }
     await this.ctx.storage.delete(['outbox', 'intent']);
@@ -64,17 +64,30 @@ export class TextStreamDurableObject extends DurableObject<Env> {
   }
 
   private async checkPeers(store: PostgresActionStore, job?: StreamJob) {
+    // Graph visibility commits advance SQL without a new Loro update. Poll
+    // once per object on the existing peer alarm, also on outbox replay.
+    let state: { revision: number; snapshot?: Uint8Array } | undefined;
+    store.text.minimumRevision = (await this.ctx.storage.get<number>('revision')) ?? 0;
     for (const socket of this.ctx.getWebSockets()) {
       try {
         const peer = socket.deserializeAttachment();
         const identity = credential.parse(peer);
-        await store.transaction((tx) => this.authorize(tx, peer));
+        state = await store.transaction(async (tx) => {
+          const auth = await this.authorize(tx, peer);
+          return state ?? tx.text.snapshot(auth, peer.id);
+        });
         deliver(socket, { active: new Map([[identity.connectionId, identity.credentialEpoch]]) });
-        if (job && socket.readyState === WebSocket.OPEN) {
-          socket.send(job.snapshot);
-          socket.send(JSON.stringify({ revision: job.receipt.revision }));
+        if (state.revision > store.text.minimumRevision) {
+          await this.ctx.storage.put('revision', state.revision);
+          store.text.minimumRevision = state.revision;
+        }
+        if (state.snapshot && (job || peer.revision !== state.revision) && socket.readyState === WebSocket.OPEN) {
+          socket.send(state.snapshot);
+          socket.send(JSON.stringify({ revision: state.revision }));
+          socket.serializeAttachment({ ...peer, revision: state.revision });
         }
       } catch (error) {
+        if (error instanceof ActionError && error.code === 'projection_pending') continue;
         if (error instanceof ActionError) socket.close(1008, 'revoked');
         else socket.close(1011, 'Reconnect');
       }
@@ -131,11 +144,13 @@ export class TextStreamDurableObject extends DurableObject<Env> {
               const verified = await this.authorize(tx, { auth, id });
               return tx.text.snapshot(verified, id);
             });
+            if (state.revision > minimum) await this.ctx.storage.put('revision', state.revision);
             const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
             this.ctx.acceptWebSocket(server);
             server.serializeAttachment({
               auth,
               id,
+              revision: state.revision,
               connectionId: auth.connection.id,
               expiresAtMs: auth.expiresAtMs,
               credentialEpoch: auth.credentialEpoch,
@@ -197,6 +212,8 @@ export class TextStreamDurableObject extends DurableObject<Env> {
           socket.send(JSON.stringify({ ack: operation_id }));
         });
       } catch (error) {
+        if (error instanceof ActionError && error.status === 409)
+          return socket.close(4009, 'Edit conflict');
         socket.close(
           error instanceof ActionError && [401, 403, 404].includes(error.status) ? 1008 : 1011,
           'Reconnect',

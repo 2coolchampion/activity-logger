@@ -68,7 +68,7 @@ Run `npm run build:web` at the repository root, then `npm run test:e2e -- t4-gra
 
 ### Live text and Span promotion
 
-Apply migration 0004 before enabling the graph routes. Bind both `TEXT_STREAMS` and `TENANT_SYNC` using the deployment template. Grant the runtime role SELECT on the replacement `graph_sync_records` view and `text_projection_integrity`, plus SELECT, INSERT and UPDATE on `entity_text_streams`, `entity_text_spans` and `text_stream_commits`.
+Apply migration 0004 before enabling the graph routes. Bind both `TEXT_STREAMS` and `TENANT_SYNC` using the deployment template. Grant the runtime role SELECT on the replacement `graph_sync_records` view, `text_projection_integrity` and `text_projection_state`, plus SELECT, INSERT and UPDATE on `entity_text_streams`, `entity_text_spans` and `text_stream_commits`.
 
 Open `/?text=1` on the same origin, sign in with explicit secret access and create or select an Entity. The two editors share a stream and keep separate undo histories. Select a character to promote a Span. Streamer Mode replaces the live editors with read-only filtered projections. The tab keeps unacknowledged changes in session storage for reconnect and reload. Sign out after the changes finish syncing.
 
