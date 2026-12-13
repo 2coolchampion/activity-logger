@@ -1,3 +1,4 @@
+import type { PresencePort } from './presence.ts';
 import type { ContainerActionStore } from './containers.ts';
 import type { TextStore } from './text-streams.ts';
 import type { ConflictDetails } from '../sync-protocol.ts';
@@ -75,6 +76,7 @@ export interface Operation {
 export interface ActionStore
   extends EntityActionStore, SchemaActionStore, TraitActionStore, EdgeActionStore, GraphReadActionStore {
   text?: TextStore;
+  presence?: PresencePort;
   containers?: ContainerActionStore;
   prepareMutation?(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean): Promise<void>;
   deleteRecord?(

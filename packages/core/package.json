@@ -8,6 +8,7 @@
     "./actions": "./src/actions/index.ts",
     "./actions/entities": "./src/actions/entities.ts",
     "./scopes": "./src/scopes.ts",
+    "./presence": "./src/presence/index.ts",
     "./layout": "./src/layout/index.ts",
     "./containers": "./src/containers/index.ts",
     "./views": "./src/views/index.ts",

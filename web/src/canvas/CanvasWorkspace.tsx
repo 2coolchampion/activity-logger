@@ -1,3 +1,4 @@
+import { useCanvasPresence } from '../presence/useCanvasPresence';
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
   type CSSProperties, type ReactNode } from 'react';
 import {
@@ -184,6 +185,18 @@ function Canvas({ hooks, journal, generation }: {
     p.y + p.height >= scroll.y && p.y - 36 <= scroll.y + viewport.height &&
     p.x + p.width >= scroll.x && p.x <= scroll.x + viewport.width);
   const extent = placements.reduce((end, p) => Math.max(end, p.y + p.height + 16), 0);
+
+  useCanvasPresence({
+    state, store, masked, peek: peeks.path.at(-1),
+    visible: [...(mode === 'focus' ? centers : []), ...visible].map(p => p.entityId),
+    focus(ids) {
+      if (retiring) return;
+      lastControl.current = null;
+      document.getSelection()?.removeAllRanges();
+      peeks.move('promote');
+      dispatch({ type: 'remote', ids });
+    },
+  });
 
   function promote(id: string) {
     lastControl.current = null;

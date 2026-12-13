@@ -1,3 +1,4 @@
+import { isPresence, presenceAction } from './v2-presence';
 import { textAction } from './v2-text-http';
 import { notifyTenantSync } from './v2-sync-http';
 import {
@@ -16,7 +17,7 @@ export function registerGraphTools(
   server: McpServer,
   db: Hyperdrive,
   auth: ActionAuthContext,
-  env: Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
+  env: Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS' | 'UI_PRESENCE'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
   ctx: ExecutionContext,
 ) {
   if (satisfiesScopes(auth.scopes, ['graph:read'])) {
@@ -29,7 +30,16 @@ export function registerGraphTools(
       return { contents: [{ uri, mimeType, text: JSON.stringify(result) }] };
     });
   }
+  if (env.UI_PRESENCE && satisfiesScopes(auth.scopes, ['ui:context', 'graph:read'])) {
+    const uri = 'activity://ui/focus';
+    const mimeType = 'application/json';
+    server.registerResource('Canvas focus', uri, { mimeType }, async () => {
+      const result = await presenceAction(env, db, auth, 'get_ui_context', {});
+      return { contents: [{ uri, mimeType, text: JSON.stringify(result) }] };
+    });
+  }
   for (const action of listAuthorizedActions(actionRegistry, auth.scopes)) {
+    if (!env.UI_PRESENCE && isPresence(action.name)) continue;
     if (!env.TEXT_STREAMS && action.name.startsWith('text_')) continue;
     server.registerTool(
       action.name,
@@ -42,13 +52,15 @@ export function registerGraphTools(
       async (input) => {
         try {
           assertSafeJsonInput(input);
-          const validated = action.name.startsWith('text_')
-            ? await textAction(env, db, auth, action.name, input)
-            : await withStore(db, async (store) => {
-                const result = await executeAction(actionRegistry, action.name, input, auth, store);
-                await notifyTenantSync(env, auth.tenantId, store.syncSeq, ctx);
-                return result;
-              });
+          const validated = isPresence(action.name)
+            ? await presenceAction(env, db, auth, action.name, input)
+            : action.name.startsWith('text_')
+              ? await textAction(env, db, auth, action.name, input)
+              : await withStore(db, async (store) => {
+                  const result = await executeAction(actionRegistry, action.name, input, auth, store);
+                  await notifyTenantSync(env, auth.tenantId, store.syncSeq, ctx);
+                  return result;
+                });
           return {
             content: [{ type: 'text', text: JSON.stringify(validated) }],
             structuredContent: validated,

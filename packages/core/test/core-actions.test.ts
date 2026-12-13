@@ -16,6 +16,9 @@ import { PostgresActionStore, withPgClient } from '../src/postgres/index.ts';
 
 test('discovery is deterministic and legacy permissions never grant graph access', () => {
   const names = (...scopes: string[]) => listAuthorizedActions(actionRegistry, scopes).map((a) => a.name);
+  expect(names('ui:control')).toEqual(['focus_ui_entities']);
+  expect(names('ui:context')).toEqual([]);
+  expect(names('graph:read','ui:context')).toEqual([...names('graph:read'), 'get_ui_context'].sort());
   expect(names('notes:synced-write', 'notes:synced-query', 'offline_access')).toEqual([]);
   expect(names('graph:read-secret', 'graph:write')).toEqual([]);
   expect(names('graph:read', 'notes:read')).toEqual([]);

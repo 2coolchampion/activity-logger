@@ -8,3 +8,4 @@ export * from './sync-protocol.ts';
 export * from './secret-redaction.ts';
 export * from './containers/index.ts';
 export * from './views/index.ts';
+export * from './presence/index.ts';

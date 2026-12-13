@@ -12,6 +12,7 @@ import {
   canReadSecrets,
   canonicalJson,
   filterText,
+  selectionPreview,
   sha256Hex,
   type ActionAuthContext,
   type TextEdit,
@@ -42,12 +43,12 @@ export function ready(
 
 // Read text and markers in one MVCC snapshot. A later promotion also protects
 // every earlier log entry. Neither snapshots nor anchors enter the read model.
-export async function projections(
+async function projectionRows(
   db: Client,
   auth: ActionAuthContext,
   ids?: string[],
   streamer = false,
-): Promise<TextProjection[]> {
+) {
   const mask = streamer || !canReadSecrets(auth.scopes);
   const { rows } = await db.query(
     `SELECT s.*,t.plain_text,
@@ -64,6 +65,16 @@ export async function projections(
     WHERE s.tenant_id=$1 AND ${allowed('e')} AND ($4::uuid[] IS NULL OR s.entity_id=ANY($4)) ORDER BY s.entity_id`,
     [auth.tenantId, auth.excludedEntityIds, !mask, ids],
   );
+  return { rows, mask };
+}
+
+export async function projections(
+  db: Client,
+  auth: ActionAuthContext,
+  ids?: string[],
+  streamer = false,
+): Promise<TextProjection[]> {
+  const { rows, mask } = await projectionRows(db, auth, ids, streamer);
   return rows.map((row) => ({
     entity_id: row.entity_id,
     revision: ready(row),
@@ -93,6 +104,15 @@ export class PostgresTextStreams implements TextStore {
     this.operations = operations;
     this.db = db;
     this.writer = writer;
+  }
+
+  async selection(auth: ActionAuthContext, id: string, revision: number, start: number, end: number) {
+    const { rows: [row], mask } = await projectionRows(this.db, auth, [id]);
+    if (!row || ready(row) !== revision || start >= end || end > row.plain_text.length) return;
+    await this.checkRevision?.(id, revision);
+    // Map the original selection through redaction before slicing. A protected
+    // range can change the length of the text on either side of the selection.
+    return selectionPreview(row, start, end, mask || row.excluded);
   }
 
   async read(auth: ActionAuthContext, id: string, streamer: boolean) {

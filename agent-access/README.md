@@ -74,6 +74,16 @@ Open `/?text=1` on the same origin, sign in with explicit secret access and crea
 
 Use `text_read`, `text_search`, `text_patch` and `text_promote` through the existing action clients or MCP. A first patch starts at revision 0. Write offsets are half-open UTF-16 ranges in the caller's projection. Restricted callers cannot change a redaction marker. Retry a write with the same operation ID and payload. A 409 requires reading the new revision and reviewing the range. A 503 `projection_pending` means no verified projection is available. This includes an Entity that has never received a patch. The coordinator retries interrupted commits by alarm. A persistent integrity failure requires investigation before returning text.
 
+### Live Canvas presence
+
+Bind `UI_PRESENCE` with the `t12-v1` migration from the deployment example. With graph actions enabled, sign in at `/?sync=1` and open `/?canvas=1&presence=1` on the same origin. The Canvas demo uses browser-local IDs such as `local:field`. Opening `/?canvas=1` alone keeps the demo offline.
+
+The active tab sends bounded snapshots over `/v2/presence/ws?tab=<uuid>` after 400 ms of inactivity. The same owner session can update that socket through `POST /v2/presence/heartbeat?tab=<uuid>`. Blurring the tab clears its snapshot. Disconnecting removes the session. A snapshot expires after five minutes without activity. The Worker uses socket attachments for presence and reads graph permissions and projections when serving actions.
+
+- `get_ui_context` and the MCP resource `activity://ui/focus` require `ui:context` and `graph:read`. Both report the snapshot age. Stale or absent context contains no excerpt.
+- `focus_ui_entities` requires `ui:control`. Pass one or two IDs, for example `{"entity_ids":["local:route"]}`. A result of `dispatched` means the command was sent. The tab checks local visibility again before navigating. Other results are `target_unavailable` and `no_active_tab`.
+- Private details and targets require secret access on both connections and Streamer Mode off. To enable secret access for the owner session, sign in through `/?text=1` with explicit secret access.
+
 ## Run local checks and tests
 
 Use Node.js 22.18 or later. On a clean checkout, run `npm ci` at the repository root for the linked core and text-stream workspaces, then run these commands from `agent-access/`.

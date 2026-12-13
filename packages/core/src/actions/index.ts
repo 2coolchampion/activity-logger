@@ -1,3 +1,5 @@
+import { presenceActionModule } from './presence.ts';
+export * from './presence.ts';
 import { viewActionModule } from './views.ts';
 import { containerActionModule } from './containers.ts';
 import { textActionModule } from './text-streams.ts';
@@ -34,6 +36,7 @@ export const actionModules = [
   textActionModule,
   containerActionModule,
   viewActionModule,
+  presenceActionModule,
 ] as const;
 export const actionRegistry = createActionRegistry(actionModules);
 export const syncActionRegistry: typeof actionRegistry = new Map([

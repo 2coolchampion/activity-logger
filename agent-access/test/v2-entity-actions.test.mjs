@@ -103,6 +103,7 @@ test('one authorized operation across the UI, HTTP, CLI and MCP', { timeout: 120
   );
 
   const { tools } = await agent.client.listTools();
+  assert.ok(!tools.some(({ name }) => ['get_ui_context', 'focus_ui_entities'].includes(name)));
   assert.deepEqual(
     tools.map((tool) => tool.name),
     ['container_backlinks', 'container_deletion_impact', 'container_fork', 'container_resolve', 'container_retire', 'container_transclude', 'edge_traverse', 'edge_upsert', 'entity_create', 'entity_get', 'entity_update', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'resolver_slot_upsert', 'schema_list', 'trait_list', 'trait_set', 'view_compile', 'view_preview_diff'],

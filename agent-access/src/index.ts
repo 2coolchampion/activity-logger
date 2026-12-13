@@ -78,3 +78,4 @@ export default {
 } satisfies ExportedHandler<Env>;
 export { TenantSyncDurableObject } from './tenant-sync-do';
 export { TextStreamDurableObject } from './text-stream-do';
+export { UiPresenceDurableObject } from './ui-presence-do';

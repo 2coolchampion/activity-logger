@@ -1,3 +1,4 @@
+import { isPresence, presenceAction } from './v2-presence';
 import { textResponse } from './v2-text-http';
 import { notifyTenantSync } from './v2-sync-http';
 import {
@@ -43,13 +44,14 @@ export async function handleActions(
   request: Request,
   db: Hyperdrive,
   auth: ActionAuthContext,
-  env: Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
+  env: Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS' | 'UI_PRESENCE'>> & Pick<DeployEnv, 'PUBLIC_ORIGIN'>,
   ctx: ExecutionContext,
 ) {
   const { pathname, searchParams } = new URL(request.url);
   const registry = searchParams.get('sync') === '1' ? syncActionRegistry : actionRegistry;
   if (pathname === '/v2/actions' && request.method === 'GET') {
     const actions = listAuthorizedActions(registry, auth.scopes)
+      .filter((a) => env.UI_PRESENCE || !isPresence(a.name))
       .filter((a) => env.TEXT_STREAMS || !a.name.startsWith('text_'))
       .map(
         ({
@@ -86,6 +88,7 @@ export async function handleActions(
     throw new ActionValidationError();
   });
   assertSafeJsonInput(input);
+  if (isPresence(name)) return Response.json(await presenceAction(env, db, auth, name, input));
   if (name.startsWith('text_')) return textResponse(env, db, auth, name, input);
   return withStore(db, async (store) => {
     const result = await executeAction(registry, name, input, auth, store);
