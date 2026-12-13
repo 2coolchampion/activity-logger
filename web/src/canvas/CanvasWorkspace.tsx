@@ -13,6 +13,8 @@ import { PeekStack, usePeeks, type PeekExtensionHooks } from './PeekStack';
 import { DeletionImpactDialog, type Impact } from './DeletionImpactDialog';
 import { useSpatialClipboard } from './useSpatialClipboard';
 import type { FocusedInputPasteContract } from './clipboard';
+import { CandyControls, TileSticker } from '../candy/CandyControls';
+import { RegisteredApp } from '../mini-apps/registry';
 import './canvas.css';
 
 type RenderHook = (item: AuthorizedCanvasItem) => ReactNode;
@@ -76,6 +78,10 @@ function Canvas({ hooks, journal, generation }: {
       dispatch({ type: 'privacy', allowed: store.project(focusIds).map(item => item.entityId) });
   }, [generation]);
   const controls = { store, open: peeks.open, copy: clipboard.copy, retire };
+  function miniApp(item: AuthorizedCanvasItem) {
+    return item.kind === 'mini-app' && <RegisteredApp traits={item.traits} host={item.entityId}
+      store={store} open={peeks.open} />;
+  }
   const [history, setHistory] = useState<CoOpenAffinity[]>();
   const [historyWrites, setHistoryWrites] = useState(0);
   const [pendingHistory, setPendingHistory] = useState<CoOpenAffinity[]>();
@@ -234,12 +240,13 @@ function Canvas({ hooks, journal, generation }: {
               }}>
               <header>
                 <small>#{item.traits[0]}</small>
-                {hooks.renderFocusControls?.(item)}
+                {hooks.renderFocusControls?.(item) ?? <CandyControls item={item} masked={masked} />}
                 {centers.length > 1 && <button aria-label={'Close ' + item.title}
                   onClick={() => dispatch({ type: 'close', id: item.entityId })}>×</button>}
               </header>
               <h2>{item.title}</h2>
               <HybridContent {...controls} item={item} center />
+              {miniApp(item)}
             </section>;
           })}
         </div>
@@ -250,16 +257,21 @@ function Canvas({ hooks, journal, generation }: {
           return <div key={item.entityId} className={'canvas-tile ' + p.lod} style={position(p)}
             data-paste-target="collapsed" data-slot={p.slot} data-lod={p.lod} data-entity={item.entityId}>
             {group && <h2>{mode === 'compact-list' ? dateLabels.get(group.key) : '#' + group.key} · {group.entityIds.length}</h2>}
-            <button data-copy-entity={p.entityId} onClick={() => promote(p.entityId)}
+            <button data-copy-entity={p.entityId} title={p.lod === 'candy' ? item.title : undefined}
+              onClick={() => promote(p.entityId)}
               onContextMenu={e => { e.preventDefault(); peeks.open(item.entityId); }}>
-              {p.lod === 'candy' ? hooks.renderCandy?.(item) ?? item.title : <>
+              {p.lod === 'candy' ? hooks.renderCandy?.(item) ?? <>
+                <TileSticker item={item} masked={masked} />
+                <span className="candy-title">{item.title}</span>
+              </> : <>
                 <small>#{item.traits[0]}</small>
                 <strong>{item.title}</strong>
                 {p.lod === 'card' && <span>{item.body.slice(0, 130)}</span>}
               </>}
             </button>
             <Attachments {...controls} id={item.entityId} collapsed />
-            {p.lod !== 'candy' && hooks.renderCardFooter?.(item)}
+            {p.lod !== 'candy' && (hooks.renderCardFooter?.(item) ?? (p.lod === 'card' &&
+              <div className="card-sticker"><TileSticker item={item} masked={masked} /></div>))}
           </div>;
         })}
       </div>
@@ -275,7 +287,7 @@ function Canvas({ hooks, journal, generation }: {
       }} />}
     <PeekStack peeks={peeks} items={peeks.path.flatMap(id => store.visible(id) ?? [])}
       hooks={hooks} promote={promote}>
-      {item => <HybridContent {...controls} item={item} />}
+      {item => <><HybridContent {...controls} item={item} />{miniApp(item)}</>}
     </PeekStack>
     <footer>
       {clipboard.error && <span role="alert">{clipboard.error}</span>}
