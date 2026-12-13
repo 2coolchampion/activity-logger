@@ -21,10 +21,28 @@ function canvas(page: Page) {
   const live = (root: Locator) => root.locator('[data-transclusion=true]');
   const button = (root: Locator, name: string) => root.getByRole('button', { name, exact: true });
   async function promote(root: Locator, start: number, text: string) {
-    await editor(root).click();
-    await page.keyboard.press('Control+Home');
-    for (let i = 0; i < start; i++) await page.keyboard.press('ArrowRight');
-    for (const _ of text) await page.keyboard.press('Shift+ArrowRight');
+    const surface = editor(root);
+    await expect(surface).toBeEditable();
+    // All promoted ranges are in the first paragraph. Span decorations can
+    // split its text nodes, so resolve both UTF-16 offsets before selecting.
+    await surface.evaluate((el, [from, to]) => {
+      el.focus();
+      function point(offset: number): [Node, number] {
+        const walker = document.createTreeWalker(el.querySelector('p')!, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const length = node.textContent!.length;
+          if (offset <= length) return [node, offset];
+          offset -= length;
+        }
+        throw new Error('Promotion range outside first paragraph');
+      }
+      document.getSelection()!.setBaseAndExtent(...point(from), ...point(to));
+      // ProseMirror reports the new range to LocalEditor on selectionchange.
+      return new Promise<void>(resolve => {
+        document.addEventListener('selectionchange', () => resolve(), { once: true });
+      });
+    }, [start, start + text.length]);
+    await expect(surface).toBeFocused();
     expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(text);
     await button(root, 'Promote Span').click();
     return root.locator('[data-owned-span]').filter({ hasText: text });
@@ -46,6 +64,7 @@ test('T9 spatial paste, canonical and forked edits, recursive Peek, cycles and p
   await paste(card('route'));
   await expect(tile('route')).toHaveAttribute('data-slot', 'periphery');
   await expect(live(tile('route'))).toContainText('The first');
+  await expect(live(field)).toHaveCount(0);
   await paste(editor(field));
   await paste(editor(field));
   await expect(live(field)).toHaveCount(2);
@@ -131,6 +150,22 @@ test('T9 spatial paste, canonical and forked edits, recursive Peek, cycles and p
   await expect(tile('light')).toHaveAttribute('data-slot', 'center');
 });
 
+test('T9 external text matching a copied Span stays ordinary editor text', async ({ page }) => {
+  const { tile, card, frame, editor, live, button, promote, paste } = canvas(page);
+  const span = await promote(tile('field'), 0, 'The first');
+  await button(span, 'Copy Span').click();
+  // Replace the clipboard outside the app, stripping the custom format.
+  await page.evaluate(() => navigator.clipboard.writeText('The first'));
+  await card('light').click({ button: 'right' });
+  const surface = editor(frame(1));
+  await surface.focus();
+  await page.keyboard.press('Control+End');
+  await paste(surface);
+  await expect(surface).toContainText('twenty minutes.The first');
+  await expect(live(frame(1))).toHaveCount(0);
+  await expect(frame(1).locator('[data-local-copy=true]')).toHaveCount(0);
+});
+
 test('T10 inspect, cancel, reject stale impact and retire with mixed decisions', async ({ page }) => {
   const { tile, card, frame, editor, live, button, promote, paste } = canvas(page);
   const field = tile('field');
@@ -138,9 +173,11 @@ test('T10 inspect, cancel, reject stale impact and retire with mixed decisions',
   const id = await keep.getAttribute('data-owned-span');
   await button(keep, 'Copy Span').click();
   await paste(card('route'));
+  await expect(live(tile('route'))).toContainText('JuniperQuay');
   const drop = await promote(field, 0, 'The first');
   await button(drop, 'Copy Span').click();
   await paste(card('light'));
+  await expect(live(tile('light'))).toContainText('The first');
   await field.getByText('Backlinks', { exact: true }).click();
   await button(field, 'North coast route').click();
   await expect(frame(1)).toHaveAttribute('data-peek-entity', 'route');

@@ -26,14 +26,18 @@ export function useSpatialClipboard(store: HybridStore, hooks: FocusedInputPaste
       if (id) clipboard.write(store.copy(id), e);
     }
     function paste(e: ClipboardEvent) {
-      if (!(e.target instanceof HTMLElement) || !e.clipboardData) return;
+      if (!e.clipboardData) return;
       if (store.masked && e.clipboardData.types.includes(containerMime)) {
         e.preventDefault();
         e.stopPropagation();
         return;
       }
-      const target = destination(e.target) ??
-        (document.activeElement instanceof HTMLElement ? destination(document.activeElement) : undefined);
+      // Chrome can dispatch paste at the editor that still owns the selection
+      // after focus moves to a card. Only fall back when no control has focus.
+      const focused = document.activeElement;
+      const element = focused && focused !== document.body ? focused : e.target;
+      if (!(element instanceof HTMLElement)) return;
+      const target = destination(element);
       if (!target) return;
       const payload = clipboard.read(e.clipboardData, store.masked);
       if (!payload) return;
