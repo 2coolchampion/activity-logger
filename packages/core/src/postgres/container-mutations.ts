@@ -10,6 +10,7 @@ import {
   type ContainerActionStore,
 } from '../index.ts';
 import { lockVisible } from '../actions/shared.ts';
+import { publishGraphEdit } from './android-graph.ts';
 import type { PostgresActionStore } from './index.ts';
 import { lockSequence, type SyncWriter } from './sync-write.ts';
 import { endpoint, inspect } from './container-references.ts';
@@ -87,15 +88,14 @@ export async function retireContainer(
     (!default_decision && report.impacted_items.some((i) => !choices.has(i.entity_id)))
   )
     throw new ActionValidationError();
-  // Bridge-owned notes have a separate publication protocol.
-  if (
-    (
-      await db.query('SELECT 1 FROM android_notes WHERE tenant_id=$1 AND entity_id=ANY($2::uuid[])', [
-        tenant,
-        [container_id, ...ids],
-      ])
-    ).rowCount
-  )
+  // A bridge tombstone covers one note. Never cascade into a mapped child
+  // or detach markers that protect the note's historical text.
+  const bridge = await db.query(
+    `SELECT 1 FROM android_notes WHERE tenant_id=$1 AND entity_id=ANY($2::uuid[]) LIMIT 1`,
+    [tenant, [container_id, ...ids]],
+  );
+  const bridged = bridge.rows.length > 0;
+  if (bridged && ids.size)
     throw new ActionConflictError('Journal record is managed by the bridge.');
   await writer.verifyProjections(tenant, [container_id, ...ids]);
   // The sequence lock covers the graph and anchor checks through commit.
@@ -151,12 +151,14 @@ export async function retireContainer(
       ],
     );
   }
-  // Remove anchors before child tombstones so visibility changes cannot
-  // spuriously advance the retiring parent's text revision.
-  await db.query('DELETE FROM entity_text_streams WHERE tenant_id=$1 AND entity_id=$2', [
-    tenant,
-    container_id,
-  ]);
+  // Android rollback verifies the retained projection against the last accepted text.
+  // Otherwise remove anchors first so child tombstones cannot advance the parent revision.
+  if (!bridged) {
+    await db.query('DELETE FROM entity_text_streams WHERE tenant_id=$1 AND entity_id=$2', [
+      tenant,
+      container_id,
+    ]);
+  }
   const edges = await db.query(
     `SELECT l.source_id,l.target_id,l.relation_type,l.scope_id AS scope
  FROM edges l JOIN graph_sync_records g ON g.tenant_id=l.tenant_id AND g.key=l.source_id||'/'||l.target_id||'/contains_span/'||l.scope_id
@@ -169,5 +171,6 @@ export async function retireContainer(
     container_id,
   ]);
   for (const entity_id of removed) await writer.deleteAndLog(auth, operation_id, { entity_id });
+  if (bridged) await publishGraphEdit(db, auth, container_id, null, operation_id);
   return { status: 'retired', container_id, revision: base_revision + 1, kept_standalone, invalidated };
 }
