@@ -1,3 +1,4 @@
+import { viewActionModule } from './views.ts';
 import { containerActionModule } from './containers.ts';
 import { textActionModule } from './text-streams.ts';
 import { syncActions } from './sync.ts';
@@ -32,6 +33,7 @@ export const actionModules = [
   graphReadActionModule,
   textActionModule,
   containerActionModule,
+  viewActionModule,
 ] as const;
 export const actionRegistry = createActionRegistry(actionModules);
 export const syncActionRegistry: typeof actionRegistry = new Map([
@@ -40,3 +42,4 @@ export const syncActionRegistry: typeof actionRegistry = new Map([
 ]);
 export type RegisteredAction =
   (typeof actionModules)[number]['actions'][number] | (typeof syncActions)[number];
+export { viewActionModule };
