@@ -43,6 +43,10 @@ export function HybridContent({ item, center = false, ...controls }: HybridContr
     {item.kind === 'mini-app' ? <FrameCounter key={String(store.masked)} pinned={pin && store.visible(pin.target)?.body} />
       : store.masked ? <div className="protected">{item.body}</div>
       : <LocalEditor draft={store.drafts.get(id)!} center={center}
+        widgets={store.attachments(id).flatMap(link => link.offset === undefined ? [] : [{
+          id: link.id, offset: link.offset, open: () => open(link.target),
+          label: (link.local ? 'Copy · ' : '↗ ') + store.visible(link.target)!.body,
+        }])}
         onPromote={owner ? undefined : range => store.promote(id, range)} />}
     <div className="hybrid-controls">
       {store.owned(id).map(key => <div key={key} data-owned-span={key}>

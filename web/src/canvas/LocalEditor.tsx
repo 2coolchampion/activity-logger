@@ -1,6 +1,12 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { bindStream } from '../prosemirror-text-stream';
+import { bindStream, type InlineWidget } from '../prosemirror-text-stream';
 import type { Draft, Range } from './draft';
+
+const selections = new WeakMap<HTMLElement, () => Range>();
+export function editorSelection(element: HTMLElement) {
+  const editor = element.closest<HTMLElement>('.ProseMirror');
+  return editor ? selections.get(editor)?.() : undefined;
+}
 
 const editorFocus = new WeakMap<HTMLElement, () => void>();
 export function restoreControl(element: HTMLElement) {
@@ -9,29 +15,35 @@ export function restoreControl(element: HTMLElement) {
   else element.focus({ preventScroll: true });
 }
 
-export function LocalEditor({ draft, onPromote, center }: {
-  draft: Draft; onPromote?: (range: Range) => void; center: boolean;
+export function LocalEditor({ draft, onPromote, center, widgets }: {
+  draft: Draft; onPromote?: (range: Range) => void; center: boolean; widgets: InlineWidget[];
 }) {
+  const binding = useRef<ReturnType<typeof bindStream> | null>(null);
   const host = useRef<HTMLDivElement>(null);
   const selected = useRef<Range>({ startUtf16: 0, endUtf16: 0 });
   const [hint, setHint] = useState(false);
   useLayoutEffect(() => {
     const stream = draft.open();
-    const editor = bindStream(host.current!, stream, bytes => draft.publish(stream, bytes, editor.receive),
+    const editor = bindStream(host.current!, stream, (bytes, edits) => draft.publish(stream, bytes, editor.receive, edits),
       ({ anchor, head }) => {
         selected.current = { startUtf16: Math.min(anchor, head), endUtf16: Math.max(anchor, head) };
       });
     const element = host.current!.querySelector<HTMLElement>('.ProseMirror')!;
+    binding.current = editor;
+    selections.set(element, () => selected.current);
     editorFocus.set(element, editor.focus);
     draft.listeners.add(editor.receive);
     if (center) draft.focus = editor.focus;
     return () => {
+      binding.current = null;
+      selections.delete(element);
       editorFocus.delete(element);
       draft.listeners.delete(editor.receive);
       if (draft.focus === editor.focus) delete draft.focus;
       editor.destroy();
     };
   }, [draft, center]);
+  useLayoutEffect(() => { binding.current?.setWidgets(widgets); }, [draft, widgets]);
   return <>
     <div className="canvas-editor" ref={host} />
     {onPromote && <div className="span-tools">

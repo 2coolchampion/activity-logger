@@ -126,3 +126,12 @@
 }
 .impact fieldset { margin-block: 10px; border: 1px solid #cad9d2; border-radius: 10px; min-width: 0; }
 .impact label { display: block; }
+.canvas-editor .inline-attachment {
+  max-width: 22ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  margin-inline: 3px;
+}
+.inline-attachment::before { content: attr(aria-label); }

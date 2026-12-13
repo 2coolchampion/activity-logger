@@ -47,10 +47,11 @@ test('clipboard discriminates plain and live, enforcing streamer mode both ways'
 const seed: DeletionState = {
   containerId: 'parent',
   prose: 'local',
+  sourceRevision: 1,
   version: 0,
   owned: [
-    { id: 'a', text: 'private', isSecret: true, markers: [{ startUtf16: 0, endUtf16: 7, isSecret: true }] },
-    { id: 'b', text: 'public' },
+    { id: 'a', revision: 1, text: 'private', isSecret: true, markers: [{ startUtf16: 0, endUtf16: 7, isSecret: true }] },
+    { id: 'b', revision: 1, text: 'public' },
   ],
   references: [
     { consumer: 'hidden', target: 'a', hidden: true },
@@ -153,4 +154,16 @@ test('batch choice flags direct consumers and preserves independent markers', ()
   const { state: after } = deletionStep(state, { ...command, defaultDecision: 'keep_standalone' });
   expect(after.standalone).toEqual(seed.owned);
   expect(after.invalidations).toEqual([{ target: 'parent', consumer: 'direct' }]);
+});
+
+test('only complete inspections of the current source and owned revisions can commit', () => {
+  const token = inspectDeletion(seed, true).impactToken;
+  const commit = (state: DeletionState, impactToken = token) => deletionStep(state, {
+    kind: 'commit', operation_id: 'edit', impactToken, decisions: {}, defaultDecision: 'invalidate_everywhere',
+  }).status;
+  expect(commit({ ...seed, sourceRevision: 2 })).toBe('stale_impact');
+  expect(commit({ ...seed, owned: seed.owned.map(item => ({ ...item, revision: 2 })) })).toBe('stale_impact');
+  const preview = inspectDeletion(seed, true, true).impactToken;
+  expect(commit(seed, preview)).toBe('stale_impact');
+  expect(inspectDeletion({ ...seed, version: 2, references: seed.references.slice(1) }).impactToken).toBe(preview);
 });

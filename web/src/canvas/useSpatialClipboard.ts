@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { containerMime, SpatialClipboard, type CanvasPasteTarget, type FocusedInputPasteContract } from './clipboard';
+import { internalClipboard, SpatialClipboard, type CanvasPasteTarget, type FocusedInputPasteContract } from './clipboard';
+import { editorSelection } from './LocalEditor';
 import type { HybridStore } from './hybrid-store';
 
 function destination(el: HTMLElement): CanvasPasteTarget | undefined {
@@ -10,7 +11,8 @@ function destination(el: HTMLElement): CanvasPasteTarget | undefined {
   if (input) return { kind: 'input', entityId, input };
   if (el.matches('input, textarea')) return;
   const kind = root?.dataset.pasteTarget;
-  if (kind === 'center' || kind === 'peek' || kind === 'collapsed') return { kind, entityId };
+  if (kind === 'collapsed') return { kind, entityId };
+  if (kind === 'center' || kind === 'peek') return { kind, entityId, selection: editorSelection(el) };
 }
 
 export function useSpatialClipboard(store: HybridStore, hooks: FocusedInputPasteContract) {
@@ -27,10 +29,11 @@ export function useSpatialClipboard(store: HybridStore, hooks: FocusedInputPaste
     }
     function paste(e: ClipboardEvent) {
       if (!e.clipboardData) return;
-      if (store.masked && e.clipboardData.types.includes(containerMime)) {
+      const internal = internalClipboard(e.clipboardData);
+      if (internal) {
         e.preventDefault();
         e.stopPropagation();
-        return;
+        if (store.masked) return;
       }
       // Chrome can dispatch paste at the editor that still owns the selection
       // after focus moves to a card. Only fall back when no control has focus.

@@ -2,6 +2,7 @@ export type DeletionDecision = 'keep_standalone' | 'invalidate_everywhere';
 export interface OwnedItem {
   id: string;
   text: string;
+  revision: number;
   isSecret?: boolean;
   markers?: { startUtf16: number; endUtf16: number; isSecret: boolean }[];
 }
@@ -13,7 +14,9 @@ export interface IncomingReference {
 export interface DeletionState {
   containerId: string;
   prose: string;
+  sourceRevision: number;
   version: number;
+  snapshotId?: string;
   owned: OwnedItem[];
   references: IncomingReference[];
   standalone: OwnedItem[];
@@ -41,7 +44,10 @@ export function inspectDeletion(state: DeletionState, full = false, streamerMode
     .map((item) => ({ entityId: item.id, consumers: incoming(item.id) }))
     .filter((item) => item.consumers.length);
   return {
-    impactToken: state.containerId + '/' + state.version,
+    impactToken: mask
+      ? JSON.stringify(['preview', impactedItems, incoming(state.containerId)])
+      : JSON.stringify(['retire', state.containerId, state.version, state.snapshotId, state.sourceRevision,
+          state.owned.map(({ id, revision }) => [id, revision])]),
     impactedItems,
     directConsumers: incoming(state.containerId),
   };

@@ -180,3 +180,66 @@ test('replacing a private span through a Peek protects both the owner and subseq
   expect(store.visible('field')?.body).toContain('Meet at [REDACTED] before');
   expect(store.visible(id)).toBeUndefined();
 });
+
+test('overlapping projections inherit the full edited secret before redaction', () => {
+  const store = journal();
+  const outer = store.promote('field', { startUtf16: 32, endUtf16: 58 })!;
+  const inner = store.promote('field', meeting)!;
+  store.drafts.get(inner)!.setText('JuniperQuayPRIVATE');
+  store.restrict({ ...full, streamer: true });
+  expect(store.visible(outer)?.body).toBe('Meet at [REDACTED] before');
+});
+
+test('an inspection expires on source edits and owned edits even when text is restored', () => {
+  const store = journal();
+  const span = store.promote('field', first)!;
+  for (const id of ['field', span]) {
+    const token = store.inspectContainerDeletion('field')!.impactToken;
+    const draft = store.drafts.get(id)!;
+    const before = draft.source.body;
+    draft.setText(before + '!');
+    draft.setText(before);
+    expect(store.commitContainerRetirement('field', token, {})).toBe('stale_impact');
+  }
+});
+
+test.each([['private', 'streamer'], ['map', 'narrow']] as const)(
+  'canonical forwarding through %s retains path policy across multiple hops', (via, key) => {
+    const store = journal();
+    store.transclude(via, 'kit');
+    store.transclude('route', via);
+    store.transclude('light', 'route');
+    expect(store.attachments('light')[0].target).toBe('kit');
+    store.restrict({ ...full, [key]: true });
+    expect(store.visible('kit')).toBeDefined();
+    expect(store.attachments('light')).toEqual([]);
+    expect(store.attachments('route')).toEqual([]);
+    expect(store.backlinks('kit')).toEqual([]);
+    store.restrict(full);
+    expect(store.backlinks('kit')).toEqual([via, 'route', 'light']);
+  });
+
+test.each(['center', 'peek'] as const)('%s inserts at selection start and remaps through edits and forks', kind => {
+  const store = journal();
+  const selection = { startUtf16: 5, endUtf16: 9 };
+  for (const shift of [false, true]) {
+    const payload = decodeClipboard(store.copy('kit')!, shift, false)!;
+    store.paste({ kind, entityId: 'field', selection }, payload);
+  }
+  const offsets = () => store.attachments('field').map(l => l.offset);
+  expect(offsets()).toEqual([5, 5]);
+  const draft = store.drafts.get('field')!;
+  draft.edit(s => s.replace(0, 0, '🚀\n'));
+  expect(offsets()).toEqual([8, 8]);
+  store.fork(store.attachments('field')[0].id);
+  draft.edit(s => s.replace(3, 10, 'x'));
+  expect(offsets()).toEqual([4, 4]);
+});
+
+test('divergent edits at the same numeric revision cannot reuse confirmation', () => {
+  const a = journal(), b = journal();
+  a.drafts.get('field')!.setText('first edit');
+  b.drafts.get('field')!.setText('second edit');
+  const token = a.inspectContainerDeletion('field')!.impactToken;
+  expect(b.commitContainerRetirement('field', token, {})).toBe('stale_impact');
+});

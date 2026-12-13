@@ -73,11 +73,12 @@ export async function retireContainer(
   const data = await inspect(db, auth, container_id, true);
   if (!data) return { status: 'not_found', container_id };
   const { parent, owned, refs, report, token } = data;
+  if (!data.complete) throw new ActionNotFoundError();
   if (parent.revision !== base_revision)
     return { status: 'conflict', container_id, current_revision: parent.revision };
   if (token !== impact_token)
     return { status: 'stale_impact', container_id, current_impact_token: token, ...report };
-  if (owned.some((o) => !o.visible) || refs.some((r) => !r.visible)) throw new ActionNotFoundError();
+
   const choices = new Map(decisions.map((d) => [d.entity_id, d.action]));
   const ids = new Set(owned.map((o) => o.entity_id));
   if (
@@ -97,6 +98,25 @@ export async function retireContainer(
   )
     throw new ActionConflictError('Journal record is managed by the bridge.');
   await writer.verifyProjections(tenant, [container_id, ...ids]);
+  // The sequence lock covers the graph and anchor checks through commit.
+  // An arbitrary legacy edge, a second owner or a nested Container must never
+  // grant permission to cascade a tombstone.
+  const invalid = await db.query(
+    `SELECT 1 FROM entity_text_spans a
+     WHERE a.tenant_id=$1 AND (a.span_entity_id=$2 OR
+       (a.span_entity_id=ANY($3::uuid[]) AND a.entity_id<>$2))
+     UNION ALL
+     SELECT 1 FROM edges e WHERE e.tenant_id=$1 AND e.relation_type='contains_span'
+       AND (e.target_id=$2 OR (e.target_id=ANY($3::uuid[]) AND e.source_id<>$2)
+         OR (e.source_id=$2 AND NOT EXISTS (
+           SELECT FROM entity_text_spans a WHERE a.tenant_id=e.tenant_id AND a.entity_id=e.source_id
+             AND a.span_entity_id=e.target_id AND a.edge_id=e.edge_id)))
+     LIMIT 1`,
+    [tenant, container_id, [...ids]],
+  );
+  if (invalid.rowCount || ids.size !== owned.length ||
+      owned.some((item) => !item.edge_id || item.projected_revision !== null))
+    throw new ActionConflictError('Retirement requires exclusively owned promoted Spans.');
   const kept_standalone: string[] = [],
     invalidated: string[] = [];
   for (const item of owned) {
@@ -105,15 +125,9 @@ export async function retireContainer(
       invalidated.push(id);
       continue;
     }
-    if (item.span_id) {
-      if (item.projected_revision !== null)
-        throw new ActionConflictError('Span already has an independent stream.');
-      const source = await sourceText(db, auth, id);
-      if (!source) projectionPending();
-      // Inherited privacy belongs to the detached text. Do not change
-      // the child Entity's independent policy or advance the parent again.
-      await materialize(store, auth, id, operation_id, source, parent.is_secret || item.is_secret);
-    }
+    const source = await sourceText(db, auth, id);
+    if (!source) projectionPending();
+    await materialize(store, auth, id, operation_id, source, parent.is_secret || item.is_secret);
     kept_standalone.push(id);
   }
   const removed = new Set([...invalidated, container_id]);

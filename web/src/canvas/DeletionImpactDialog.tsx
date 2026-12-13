@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import type { DeletionDecision, IncomingReference } from '@activity-logger/core/containers';
+import type { CanvasJournal } from './canvas-journal';
 import type { HybridStore } from './hybrid-store';
 
 type Props = { store: HybridStore; id: string; open: (id: string) => void };
@@ -15,13 +16,14 @@ export function BacklinksSection({ store, id, open }: Props) {
   </details>;
 }
 
-export function DeletionImpactDialog({ store, id, open, close, retired, renderDeletionFooter }: Props & {
-  close: () => void; retired: () => void; renderDeletionFooter?: (impact: Impact) => ReactNode;
+export function DeletionImpactDialog({ store, id, open, close, retired, commit, renderDeletionFooter }: Props & {
+  commit: CanvasJournal['retire']; close: () => void; retired: () => void; renderDeletionFooter?: (impact: Impact) => ReactNode;
 }) {
   const [impact, refresh] = useState(() => store.inspectContainerDeletion(id));
   const [choices, setChoices] = useState<Record<string, DeletionDecision>>({});
   const [stale, warn] = useState(false);
-  if (!impact || store.masked) return null;
+  const [saving, setSaving] = useState(false);
+  if (!impact || store.masked || !store.visible(id)) return null;
   const items = impact.impactedItems;
   function all(choice: DeletionDecision) {
     setChoices(Object.fromEntries(items.map(item => [item.entityId, choice])));
@@ -33,7 +35,7 @@ export function DeletionImpactDialog({ store, id, open, close, retired, renderDe
   return <section className="impact" role="dialog" aria-label="Deletion Impact Check">
     <h2>Retire {store.visible(id)?.title}?</h2>
     <p>Local prose will disappear. Direct references will be invalidated.</p>
-    {stale && <p role="alert" data-stale-impact="true">References changed. Review the updated list and choose again.</p>}
+    {stale && <p role="alert" data-stale-impact="true">Content or references changed. Review the updated list and choose again.</p>}
     {inspect(impact.directConsumers)}
     {items.length > 0 && <div className="actions">
       <button onClick={() => all('keep_standalone')}>Keep all standalone</button>
@@ -49,10 +51,12 @@ export function DeletionImpactDialog({ store, id, open, close, retired, renderDe
     </fieldset>)}
     {renderDeletionFooter?.(impact)}
     <div className="actions">
-      <button onClick={close}>Cancel</button>
-      <button disabled={items.some(item => !choices[item.entityId])} onClick={() => {
-        const result = store.commitContainerRetirement(id, impact.impactToken, choices);
-        if (result === 'retired') retired();
+      <button disabled={saving} onClick={close}>Cancel</button>
+      <button disabled={saving || items.some(item => !choices[item.entityId])} onClick={async () => {
+        setSaving(true);
+        const result = await commit(id, impact.impactToken, choices);
+        setSaving(false);
+        if (result === 'retired') return retired();
         if (result === 'stale_impact') {
           setChoices({});
           refresh(store.inspectContainerDeletion(id));

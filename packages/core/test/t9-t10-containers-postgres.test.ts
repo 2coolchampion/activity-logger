@@ -328,3 +328,70 @@ containerTest(
     }
   },
 );
+
+containerTest('preview digests ignore hidden consumers and cannot authorize retirement', async ({ call, auth, restricted }) => {
+  const { parent, hidden, keep, link } = await promoted(call);
+  const target = { container_id: parent };
+  const preview = () => call('container_deletion_impact', target, restricted);
+  const excluded = () => call('container_deletion_impact', target, { ...auth, excludedEntityIds: [hidden] });
+  const scoped = await excluded();
+  const before = await preview();
+  await link(hidden, keep);
+  expect(await excluded()).toEqual(scoped);
+  expect(await preview()).toEqual(before);
+  const masked = await call('container_deletion_impact', { ...target, streamer_mode: true });
+  expect(masked).toEqual(before);
+  expect(await call('container_retire', {
+    ...op(), ...target, impact_token: masked.impact_token, base_revision: 1, default_decision: 'invalidate_everywhere',
+  })).toMatchObject({ status: 'stale_impact' });
+  expect(await call('text_read', { entity_id: parent })).toMatchObject({ plain_text: 'local aΩb end' });
+});
+
+containerTest('ordinary edge actions cannot forge, modify or remove promotion ownership', async ({ call }) => {
+  const { parent, keep, second } = await promoted(call);
+  for (const name of ['edge_create', 'edge_upsert', 'edge_update', 'edge_delete']) {
+    const update = name === 'edge_update' || name === 'edge_delete';
+    await expect(call(name, {
+      ...op(), relation_type: 'contains_span', source_id: parent, target_id: update ? keep : second,
+      ...(update && { base_revision: 1 }),
+    })).rejects.toMatchObject({ status: 400 });
+  }
+});
+
+containerTest('legacy duplicate ownership prevents either cascade', async ({ db, call, auth }) => {
+  const { parent, second, keep } = await promoted(call);
+  await db.query("INSERT INTO edges(tenant_id,source_id,target_id,relation_type) VALUES($1,$2,$3,'contains_span')",
+    [auth.tenantId, second, keep]);
+  for (const container_id of [parent, second]) {
+    const { impact_token } = await call('container_deletion_impact', { container_id });
+    await expect(call('container_retire', {
+      ...op(), container_id, impact_token, base_revision: 1, default_decision: 'invalidate_everywhere',
+    })).rejects.toMatchObject({ status: 409 });
+  }
+  expect(await call('entity_get', { entity_id: keep })).not.toMatchObject({ status: 'not_found' });
+});
+
+containerTest('ordinary archive rejects unreferenced children and direct Resolver Slots', async ({ call }) => {
+  const { second, view, patch, promote } = await promoted(call);
+  await patch(second, 0, 'child');
+  await promote(second, 1, 0, 5);
+  const target = String((await call('entity_create', op())).entity_id);
+  const prose = String((await call('entity_create', op())).entity_id);
+  await patch(prose, 0, 'only local text');
+  await call('resolver_slot_upsert', { ...op(), container_id: view, target_entity_id: target, slot_key: 'focus' });
+  for (const entity_id of [second, target, prose])
+    await expect(call('entity_delete', { ...op(), entity_id, base_revision: 1 })).rejects.toMatchObject({ status: 409 });
+  expect(await call('container_deletion_impact', { container_id: target })).toMatchObject({
+    direct_consumers: [{ consumer_id: view, slot_key: 'focus' }],
+  });
+});
+
+containerTest('source stream edits expire a complete impact even at the same entity revision', async ({ call }) => {
+  const { parent, patch } = await promoted(call);
+  const target = { container_id: parent };
+  const { impact_token, base_revision } = await call('container_deletion_impact', target);
+  await patch(parent, 4, 'new ');
+  expect(await call('container_retire', {
+    ...op(), ...target, impact_token, base_revision, default_decision: 'invalidate_everywhere',
+  })).toMatchObject({ status: 'stale_impact' });
+});

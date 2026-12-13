@@ -6,8 +6,8 @@ import {
 } from '@activity-logger/core/layout';
 import { readPrivacy, togglePrivacy, type CanvasPrivacy } from './privacy';
 import { coOpenHistory } from './co-open-store';
-import { edges, initialState, navigate, sampleJournal } from './journal';
-import { HybridStore } from './hybrid-store';
+import { edges, initialState, navigate } from './journal';
+import { connectJournal, type CanvasJournal } from './canvas-journal';
 import { Attachments, HybridContent } from './HybridContent';
 import { PeekStack, usePeeks, type PeekExtensionHooks } from './PeekStack';
 import { DeletionImpactDialog, type Impact } from './DeletionImpactDialog';
@@ -38,6 +38,24 @@ function position(p: LayoutPlacement): CSSProperties {
 const dateLabels = new Map([['today', 'Today'], ['last-7-days', 'Last 7 Days'], ['all', 'All']]);
 
 export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
+  const [journal, setJournal] = useState<CanvasJournal>();
+  const [generation, remote] = useReducer(n => n + 1, 0);
+  const [, redraw] = useReducer(n => n + 1, 0);
+  const [warning, warn] = useState('');
+  useEffect(() => {
+    const connection = connectJournal(readPrivacy(), redraw, remote, warn);
+    void connection.then(setJournal, () => warn('Could not open the saved canvas.'));
+    return () => { void connection.then(session => session.close(), () => {}); };
+  }, []);
+  return <>
+    {warning && <p role="alert">{warning}</p>}
+    {journal && <Canvas hooks={hooks} journal={journal} generation={generation} />}
+  </>;
+}
+
+function Canvas({ hooks, journal, generation }: {
+  hooks: CanvasExtensionHooks; journal: CanvasJournal; generation: number;
+}) {
   const engine = hooks.layoutEngine ?? centerOriginLayoutEngine;
   const [state, dispatch] = useReducer(navigate, initialState);
   const { mode, query, focusIds } = state;
@@ -46,12 +64,17 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
   const [storageError, setStorageError] = useState(false);
   const masked = streamer || narrow;
   const [nowMs] = useState(Date.now);
-  const [, redraw] = useReducer(n => n + 1, 0);
-  const [store] = useState(() => new HybridStore(sampleJournal(nowMs), privacy, redraw));
+  const { store } = journal;
   const drafts = store.drafts;
   const peeks = usePeeks(hooks);
   const clipboard = useSpatialClipboard(store, hooks);
   const [retiring, retire] = useState<string>();
+  useLayoutEffect(() => {
+    peeks.move({ allowed: id => !!store.visible(id) });
+    if (retiring && !store.visible(retiring)) retire(undefined);
+    if (focusIds.some(id => !store.visible(id)))
+      dispatch({ type: 'privacy', allowed: store.project(focusIds).map(item => item.entityId) });
+  }, [generation]);
   const controls = { store, open: peeks.open, copy: clipboard.copy, retire };
   const [history, setHistory] = useState<CoOpenAffinity[]>();
   const [historyWrites, setHistoryWrites] = useState(0);
@@ -113,7 +136,7 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
   const preview = useMemo(() => measure(() => {
     const items = store.project(focusIds);
     return { items, byId: new Map(items.map(item => [item.entityId, item])) };
-  }), [store, streamer, narrow, state]);
+  }), [store, streamer, narrow, state, generation]);
   const { items, byId } = preview.value;
   useLayoutEffect(() => {
     stage.current?.scrollTo(0, 0);
@@ -241,7 +264,7 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
         })}
       </div>
     </div>
-    {retiring && !masked && <DeletionImpactDialog key={retiring} id={retiring} store={store}
+    {retiring && !masked && <DeletionImpactDialog key={retiring} id={retiring} store={store} commit={journal.retire}
       open={peeks.open} close={() => retire(undefined)} renderDeletionFooter={hooks.renderDeletionFooter}
       retired={() => {
         retire(undefined);
@@ -256,7 +279,7 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
     </PeekStack>
     <footer>
       {clipboard.error && <span role="alert">{clipboard.error}</span>}
-      <span>Local demo · Edits last until reload {masked && '· Protected view'}</span>
+      <span>Local demo · Saved in this browser {masked && '· Protected view'}</span>
       {storageError && <span role="alert">Privacy change applies here only. Could not save the tab setting.</span>}
       <span data-testid="canvas-timing" data-rank-ms={ranking.ms} data-search-ms={results.ms}
         data-layout-ms={layout.ms} data-preview-ms={preview.ms}>

@@ -28,7 +28,12 @@ const options = {
   sort_order: z.int32().default(0),
   is_secret: z.boolean().optional(),
 };
-const edgeInput = z.strictObject({ ...edgeKey, ...options, props: jsonObject.default({}) });
+const edgeInput = z.strictObject({
+  ...edgeKey,
+  relation_type: relation.refine((name) => name !== 'contains_span', 'Reserved for Span promotion'),
+  ...options,
+  props: jsonObject.default({}),
+});
 const slotInput = z.strictObject({
   ...slotKey,
   ...options,

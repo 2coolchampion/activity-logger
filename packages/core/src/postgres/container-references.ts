@@ -3,6 +3,7 @@ import {
   ActionConflictError,
   ActionNotFoundError,
   canonicalJson,
+  canReadSecrets,
   sha256Hex,
   type ActionAuthContext,
   type ContainerReference,
@@ -39,8 +40,9 @@ type Owned = {
   revision: string;
   is_secret: boolean;
   visible: boolean;
-  span_id: string | null;
-  edge_ids: string[];
+  span_id: string;
+  edge_id: string | null;
+  edge_revision: string | null;
   projected_revision: string | null;
 };
 type Reference = ContainerReference & { visible: boolean; revision: string };
@@ -66,16 +68,16 @@ export async function references(
   const owned = includeOwned
     ? (
         await db.query<Owned>(
-          `WITH ownership AS (
- SELECT span_entity_id AS target_id,span_id,is_secret,NULL::text edge FROM entity_text_spans WHERE tenant_id=$1 AND entity_id=$4
- UNION ALL
- SELECT target_id,NULL,is_secret,edge_id::text||'/'||revision FROM edges WHERE tenant_id=$1 AND source_id=$4 AND relation_type='contains_span'
- ), items AS (SELECT target_id,min(span_id) span_id,bool_or(is_secret) secret,array_agg(edge ORDER BY edge) edge_ids FROM ownership GROUP BY target_id)
- SELECT e.entity_id,e.revision,e.is_secret OR i.secret is_secret,i.span_id,i.edge_ids,s.projected_revision,
- ${readable('e')} AND ($3 OR NOT i.secret) visible
- FROM items i JOIN entities e ON e.tenant_id=$1 AND e.entity_id=i.target_id
- LEFT JOIN entity_text_streams s USING(tenant_id,entity_id)
- WHERE e.deleted_at IS NULL AND e.entity_id<>$4 ORDER BY e.entity_id ${lock ? 'FOR UPDATE OF e' : ''}`,
+          `SELECT e.entity_id,e.revision,e.is_secret OR a.is_secret OR coalesce(l.is_secret,false) is_secret,
+ a.span_id,l.edge_id,l.revision edge_revision,s.projected_revision,
+ ${readable('e')} AND ($3 OR NOT (a.is_secret OR coalesce(l.is_secret,false))) visible
+ FROM entity_text_spans a
+ JOIN entities e ON e.tenant_id=a.tenant_id AND e.entity_id=a.span_entity_id
+ LEFT JOIN edges l ON l.tenant_id=a.tenant_id AND l.edge_id=a.edge_id AND l.source_id=a.entity_id
+   AND l.target_id=a.span_entity_id AND l.relation_type='contains_span' AND l.scope_id='global'
+ LEFT JOIN entity_text_streams s ON s.tenant_id=e.tenant_id AND s.entity_id=e.entity_id
+ WHERE a.tenant_id=$1 AND a.entity_id=$4 AND e.deleted_at IS NULL AND e.entity_id<>$4
+ ORDER BY e.entity_id,a.span_id ${lock ? 'FOR UPDATE OF e' : ''}`,
           args,
         )
       ).rows
@@ -105,15 +107,20 @@ export async function references(
   for (const ref of refs) if (hidden.has(ref.target_id)) ref.visible = false;
   return { owned, refs };
 }
-export const inclusion = (r: { relation_type: string }) =>
-  r.relation_type === 'transcludes' || r.relation_type === 'includes';
 export async function checkArchive(db: Client, auth: ActionAuthContext, id: string) {
-  const { refs } = await references(db, auth, id, true);
-  const blocking = refs.filter((r) => r.target_id !== id || inclusion(r));
-  if (blocking.some((r) => !r.visible)) throw new ActionNotFoundError();
-  if (blocking.length)
+  const { owned, refs } = await references(db, auth, id, true);
+  // Archiving an individual marker keeps its owner's redaction in place.
+  const blocking = refs.filter((r) => r.relation_type !== 'contains_span');
+  if (owned.some((o) => !o.visible) || blocking.some((r) => !r.visible)) throw new ActionNotFoundError();
+  const dependencies = await db.query(
+    `SELECT 1 FROM entity_text_streams WHERE tenant_id=$1 AND entity_id=$2
+     UNION ALL SELECT 1 FROM edges WHERE tenant_id=$1 AND source_id=$2 AND relation_type='contains_span'
+     LIMIT 1`,
+    [auth.tenantId, id],
+  );
+  if (owned.length || blocking.length || dependencies.rowCount)
     throw new ActionConflictError(
-      'Deletion Impact Check required before retiring a Container with external references.',
+      'Deletion Impact Check required before retiring a Container with text or dependencies.',
     );
 }
 
@@ -130,15 +137,21 @@ export async function inspect(db: Client, auth: ActionAuthContext, id: string, l
       consumers: visible.filter((r) => r.target_id === entity_id),
     }))
     .filter((item) => item.consumers.length);
-  const direct_consumers = visible.filter((r) => r.target_id === id && inclusion(r));
-  // Visibility affects only the report. Identical graph revisions produce
-  // the same digest across transports, Streamer Mode and policy partitions.
-  const token = await sha256Hex(
-    canonicalJson({
-      parent,
-      owned: owned.map(({ visible, ...item }) => item),
-      refs: refs.map(({ visible, ...ref }) => ref),
-    }),
-  );
-  return { parent, owned, refs, token, report: { impacted_items, direct_consumers } };
+  const direct_consumers = visible.filter((r) => r.target_id === id);
+  const report = { impacted_items, direct_consumers };
+  const complete = canReadSecrets(auth.scopes) && auth.scopes.includes('graph:write') &&
+    !auth.excludedEntityIds.length && owned.every((o) => o.visible) && refs.every((r) => r.visible);
+  // A preview digest must never become a confirmation, even for an empty graph.
+  // Stream revisions can advance solely because a hidden marker changed.
+  const digest = complete
+    ? { purpose: 'retire', parent, owned, refs }
+    : {
+        purpose: 'preview',
+        id,
+        revision: parent.revision,
+        owned: owned.filter((o) => o.visible).map((o) => [o.entity_id, o.revision, o.is_secret]),
+        references: refs.filter((r) => r.visible),
+      };
+  const token = await sha256Hex(canonicalJson(digest));
+  return { parent, owned, refs, token, report, complete };
 }

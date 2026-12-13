@@ -218,3 +218,52 @@ test('T10 inspect, cancel, reject stale impact and retire with mixed decisions',
   await toggle.click();
   await expect(tile('light').locator('[data-invalidated=true]')).toBeVisible();
 });
+
+test('T9 live and plain widgets follow the Center and Peek carets through edits', async ({ page }) => {
+  const { tile, card, frame, editor, paste } = canvas(page);
+  await card('kit').focus();
+  await page.keyboard.press('Control+c');
+  for (const peek of [false, true]) {
+    if (peek) await card('light').click({ button: 'right' });
+    const root = peek ? frame(1) : tile('field');
+    const surface = editor(root);
+    await surface.focus();
+    await page.keyboard.press('Control+Home');
+    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowRight');
+    await paste(surface);
+    await paste(surface, true);
+    const widgets = surface.locator('[data-attachment]');
+    await expect(widgets).toHaveCount(2);
+    await expect(widgets.first()).toHaveAttribute('aria-label', /↗ Check the seals/);
+    await expect(widgets.last()).toHaveAttribute('aria-label', /Copy · Check the seals/);
+    await expect(surface.locator('[data-offset="4"]')).toHaveCount(2);
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.type('new ');
+    await expect(surface.locator('[data-offset="8"]')).toHaveCount(2);
+  }
+});
+
+test('T10 remote source edit expires confirmation and retirement survives both tabs reloading', async ({ page, context }) => {
+  const { tile, button, editor } = canvas(page);
+  const other = await context.newPage();
+  await other.goto(page.url());
+  const peer = canvas(other);
+  const field = tile('field');
+  await button(field, 'Retire Container').click();
+  const dialog = page.getByRole('dialog');
+  const confirm = button(dialog, 'Confirm retirement');
+  await peer.editor(peer.tile('field')).focus();
+  await other.keyboard.press('Control+End');
+  await other.keyboard.insertText(' revised');
+  await expect(editor(field)).toContainText('revised');
+  await confirm.click();
+  await expect(dialog.locator('[data-stale-impact=true]')).toBeVisible();
+  await confirm.click();
+  for (const tab of [page, other]) {
+    await expect(canvas(tab).tile('field')).toHaveCount(0);
+    await tab.reload();
+    await expect(tab.locator('[data-ready=true]')).toBeVisible();
+    await expect(canvas(tab).tile('field')).toHaveCount(0);
+    await expect(tab.locator('body')).not.toContainText('wide lens');
+  }
+});
