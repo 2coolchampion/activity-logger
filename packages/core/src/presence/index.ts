@@ -27,6 +27,26 @@ export const presenceSnapshot = z.strictObject({
 });
 export type PresenceSnapshot = z.infer<typeof presenceSnapshot>;
 export type LivePresence = { at: number; snapshot: PresenceSnapshot | null };
+// Callers measure the complete envelope (heartbeat or hibernation attachment).
+export function fitPresence(snapshot: PresenceSnapshot, fits: (candidate: PresenceSnapshot) => boolean) {
+  if (fits(snapshot)) return snapshot;
+  const candidate = { ...snapshot, visible: [...snapshot.visible] };
+  const pinned = new Set([...snapshot.focus, snapshot.peek]);
+  const trimLocal = () => {
+    const targets = new Set([...pinned, ...candidate.visible]);
+    candidate.local = candidate.local.filter(item => targets.has(item.id));
+  };
+  trimLocal();
+  if (fits(candidate)) return candidate;
+  candidate.selection = null;
+  while (!fits(candidate)) {
+    if (!candidate.visible.length) return null;
+    candidate.visible.pop();
+    trimLocal();
+  }
+  return candidate;
+}
+
 const heartbeat = z.strictObject({ snapshot: presenceSnapshot.nullable() });
 export function parseHeartbeat(raw: string) {
   if (new TextEncoder().encode(raw).length > presenceLimit) return;

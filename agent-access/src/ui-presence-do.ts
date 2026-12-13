@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { parseHeartbeat, presenceTtlMs, type PresenceSnapshot } from '@activity-logger/core/presence';
+import { fitPresence, parseHeartbeat, presenceTtlMs, type PresenceSnapshot } from '@activity-logger/core/presence';
 import type { PresenceSession } from '@activity-logger/core';
 
 type Tab = Pick<PresenceSession, 'connectionId' | 'credentialEpoch' | 'expiresAtMs'> & {
@@ -25,24 +25,15 @@ function read(socket: WebSocket): Tab | undefined {
 
 function save(socket: WebSocket, state: Tab) {
   // Leave room for the serialization envelope under the 2048-byte attachment limit.
-  const encode = () => new TextEncoder().encode(JSON.stringify(state));
-  let bytes = encode();
-  const snapshot = state.live?.snapshot;
-  if (snapshot) {
-    while (bytes.length > 1950 && snapshot.visible.length) {
-      snapshot.visible.pop();
-      bytes = encode();
-    }
-    if (bytes.length > 1950) {
-      snapshot.local = snapshot.local.filter(item => snapshot.focus.includes(item.id) || snapshot.peek === item.id);
-      bytes = encode();
-    }
-    if (bytes.length > 1950) {
-      snapshot.selection = null;
-      bytes = encode();
-    }
-  }
-  socket.serializeAttachment(bytes.buffer);
+  const encoder = new TextEncoder();
+  const live = state.live;
+  const encode = (snapshot: PresenceSnapshot | null) => encoder.encode(JSON.stringify({
+    ...state, live: live && { ...live, snapshot },
+  }));
+  const snapshot = live?.snapshot
+    ? fitPresence(live.snapshot, candidate => encode(candidate).length <= 1950)
+    : null;
+  socket.serializeAttachment(encode(snapshot).buffer);
 }
 
 export class UiPresenceDurableObject extends DurableObject {

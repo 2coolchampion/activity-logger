@@ -39,3 +39,15 @@ test('over-budget UTF-8 snapshots keep the permitted center and omit the excerpt
   expect(new TextEncoder().encode(frame).length).toBeLessThanOrEqual(4096);
   expect(parseHeartbeat(frame)?.snapshot).toMatchObject({ selection: null, focus: [local[0].id] });
 });
+
+test('off-screen drafts cannot crowd visible local targets out of a heartbeat', () => {
+  const local = Array.from({ length: 50 }, (_, i) => ({ id: 'local:' + String(i).padStart(60, '0'), is_secret: false }));
+  const visible = [local[1].id, local[2].id];
+  const frame = encodePresence({
+    mode: 'focus', focus: [local[0].id], visible, peek: null, selection: null,
+    streamer_mode: false, local_only: true, scope: 'global', filtered: false, local,
+  });
+  const snapshot = parseHeartbeat(frame)?.snapshot;
+  expect(snapshot?.visible).toEqual(visible);
+  expect(snapshot?.local).toEqual(expect.arrayContaining(local.slice(0, 3)));
+});

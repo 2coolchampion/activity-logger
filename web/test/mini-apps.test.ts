@@ -1,3 +1,6 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import Checklist from '../src/mini-apps/Checklist';
 import { expect, test } from 'vitest';
 import { HybridStore } from '../src/canvas/hybrid-store';
 import { sampleJournal } from '../src/canvas/journal';
@@ -45,4 +48,21 @@ test('only trusted component IDs resolve to real modules', async () => {
   }
   for (const id of ['constructor', '__proto__', 'https://remote.test/tool.js', 'javascript:alert(1)', '../file'])
     expect(resolveApp([id])).toBeUndefined();
+});
+
+test('remounting Checklist hides ordinary scratch while masked and restores only that host and input', () => {
+  const store = new HybridStore(sampleJournal(0), privacy);
+  const render = (host = 'counter') => renderToStaticMarkup(createElement(Checklist, { host, store, open: () => {} }));
+  editBinding(store, 'counter', 'checklist', 'Outside text');
+  editBinding(store, 'counter', 'outline', 'Different input');
+  editBinding(store, 'private', 'checklist', 'Private scratch');
+  expect(render()).toContain('Outside text');
+  expect(render('route')).not.toContain('Outside text');
+  store.restrict({ ...privacy, streamer: true });
+  expect(render()).not.toContain('Outside text');
+  editBinding(store, 'counter', 'checklist', 'Masked edit');
+  store.restrict(privacy);
+  expect(render()).toContain('Outside text');
+  expect(render('private')).not.toContain('Private scratch');
+  expect(JSON.stringify(store.snapshot())).not.toContain('Outside text');
 });

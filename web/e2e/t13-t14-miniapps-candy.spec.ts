@@ -24,6 +24,13 @@ test('nested inputs bind live and plain spans, restore focus and mask private co
   await page.keyboard.press('Control+v');
   await expect(live).toHaveValue('Outside text');
 
+  const toggle = page.getByRole('button', { name: 'Streamer Mode' });
+  await toggle.click();
+  await expect(live).toHaveValue('');
+  await expect(live).not.toBeEditable();
+  await toggle.click();
+  await expect(live).toHaveValue('Outside text');
+
   await editor.focus();
   await page.keyboard.press('Control+Home');
   for (let i = 0; i < 9; i++) await page.keyboard.press('Shift+ArrowRight');
@@ -97,4 +104,27 @@ test('one silhouette, five finishes, spring return, reload and restricted previe
   await page.getByRole('button', { name: 'Streamer Mode' }).click();
   await expect(picker).toHaveCount(0);
   await expect(page.locator('[data-entity=field] header img')).not.toHaveAttribute('src', shape!);
+});
+
+test('two mounted Candy pickers share the custom SVG and material across tabs', async ({ page, context }) => {
+  const other = await context.newPage();
+  await other.setViewportSize({ width: 2400, height: 1150 });
+  await other.goto(page.url());
+  await expect(other.locator('[data-ready=true]')).toBeVisible();
+  const selector = '[data-entity=field] .candy-picker';
+  const first = page.locator(selector);
+  const second = other.locator(selector);
+  await first.locator('summary').click();
+  await second.locator('summary').click();
+  await first.getByLabel('Sticker SVG').fill('<svg viewBox="0 0 40 40"><path d="M0 0L40 20L0 40Z"/></svg>');
+  await first.getByRole('button', { name: 'Apply SVG' }).click();
+  await expect(second.locator('summary img')).toHaveAttribute('src', /M0%200L40/);
+  await second.getByRole('button', { name: 'Retro CRT' }).click();
+  for (const picker of [first, second]) {
+    await expect(picker.locator('summary .candy-sticker')).toHaveAttribute('data-material', 'retro-crt');
+    await expect(picker.locator('summary img')).toHaveAttribute('src', /M0%200L40/);
+  }
+  await other.reload();
+  await expect(second.locator('summary .candy-sticker')).toHaveAttribute('data-material', 'retro-crt');
+  await expect(second.locator('summary img')).toHaveAttribute('src', /M0%200L40/);
 });

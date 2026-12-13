@@ -1,4 +1,4 @@
-import { focusCommand, parseHeartbeat, type PresenceSnapshot } from '@activity-logger/core/presence';
+import { fitPresence, presenceLimit, focusCommand, parseHeartbeat, type PresenceSnapshot } from '@activity-logger/core/presence';
 import type { CanvasItem } from '@activity-logger/core/layout';
 import type { Range } from '../canvas/draft';
 
@@ -23,11 +23,11 @@ export function localSelection(item: CanvasItem, range: Range): PresenceSnapshot
 }
 
 export function encodePresence(snapshot: PresenceSnapshot) {
-  const full = JSON.stringify({ snapshot });
-  if (parseHeartbeat(full)) return full;
-  const minimal = JSON.stringify({ snapshot: { ...snapshot, visible: [], selection: null,
-    local: snapshot.local.filter(item => snapshot.focus.includes(item.id) || snapshot.peek === item.id) } });
-  return parseHeartbeat(minimal) ? minimal : JSON.stringify({ snapshot: null });
+  const encoder = new TextEncoder();
+  const fitted = fitPresence(snapshot, candidate =>
+    encoder.encode(JSON.stringify({ snapshot: candidate })).length <= presenceLimit);
+  const frame = JSON.stringify({ snapshot: fitted });
+  return parseHeartbeat(frame) ? frame : JSON.stringify({ snapshot: null });
 }
 
 export function remoteTargets(raw: string, permitted: (id: string) => boolean) {

@@ -1,7 +1,7 @@
 import { actionRegistry, executeAction, type ActionAuthContext, type ActionStore } from '../src/index.ts';
 import { expect, test } from 'vitest';
 import fc from 'fast-check';
-import { presenceContext, parseHeartbeat, type PresenceSnapshot } from '../src/presence/index.ts';
+import { fitPresence, permittedIds, presenceContext, parseHeartbeat, type PresenceSnapshot } from '../src/presence/index.ts';
 
 const snapshot: PresenceSnapshot = {
   mode: 'focus', streamer_mode: false, scope: 'global', filtered: false,
@@ -92,4 +92,34 @@ test('a tab switching to Streamer Mode while graph visibility is checked invalid
   } as unknown as ActionStore;
   const result = await executeAction(actionRegistry, 'get_ui_context', {}, auth, store);
   expect(result.context).toBeNull();
+});
+
+test('attachment budget keeps focus, peek and visible permissions ahead of off-screen drafts', () => {
+  const drafts = Array.from({ length: 24 }, () => ({ id: 'local:' + crypto.randomUUID(), is_secret: false }));
+  const visible = ['local:route', 'local:light'];
+  const crowded = { ...snapshot, visible, local: [
+    ...snapshot.local, ...drafts, ...visible.map(id => ({ id, is_secret: false })),
+  ] };
+  const size = (snapshot: PresenceSnapshot) => new TextEncoder().encode(JSON.stringify({
+    tab: 'tab', connectionId: 'owner', live: { at: 100, version: 'v', snapshot },
+  })).length;
+  expect(size(crowded)).toBeGreaterThan(1950);
+  const saved = fitPresence(crowded, candidate => size(candidate) <= 1950)!;
+  expect(size(saved)).toBeLessThanOrEqual(1950);
+  expect(saved.visible).toEqual(visible);
+  expect(['local:field', ...visible].every(permittedIds(saved, false, []))).toBe(true);
+  expect(permittedIds(saved, false, [])('local:vault')).toBe(false);
+  expect(permittedIds(saved, true, [])('local:vault')).toBe(true);
+});
+
+test('an oversized visible list loses tail targets and their local metadata together', () => {
+  const local = Array.from({ length: 22 }, () => ({ id: 'local:' + crypto.randomUUID(), is_secret: false }));
+  const visible = local.map(item => item.id);
+  const crowded = { ...snapshot, visible, local: [...snapshot.local, ...local] };
+  expect(parseHeartbeat(JSON.stringify({ snapshot: crowded }))).toBeDefined();
+  const saved = fitPresence(crowded, candidate => new TextEncoder().encode(JSON.stringify(candidate)).length <= 1950)!;
+  expect(saved.visible.length).toBeGreaterThan(0);
+  expect(saved.visible.length).toBeLessThan(visible.length);
+  expect(saved.visible).toEqual(visible.slice(0, saved.visible.length));
+  expect(saved.local).toEqual([...snapshot.local, ...local.slice(0, saved.visible.length)]);
 });
