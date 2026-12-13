@@ -3,6 +3,7 @@ import { lazy, Suspense } from 'react';
 const CanvasWorkspace = lazy(() => import('./canvas/CanvasWorkspace'));
 const TextWorkspace = lazy(() => import('./TextWorkspace'));
 const SyncWorkspace = lazy(() => import('./SyncWorkspace'));
+const ViewPreviewPanel = lazy(() => import('./views/ViewPreviewPanel'));
 const Workspace = lazy(() => import('./Workspace'));
 
 export default function App() {
@@ -24,6 +25,10 @@ export default function App() {
       ) : query.get('sync') === '1' ? (
         <Suspense fallback={<p>Opening graph…</p>}>
           <SyncWorkspace />
+        </Suspense>
+      ) : query.get('views') === '1' ? (
+        <Suspense fallback={<p>Opening views…</p>}>
+          <ViewPreviewPanel />
         </Suspense>
       ) : !enabled ? (
         <section>

@@ -1,4 +1,5 @@
-import { useReducer } from 'react';
+import { useReducer, useState } from 'react';
+import { readPrivacy } from '../canvas/privacy';
 import type { ViewChoice } from '@activity-logger/core/views';
 import { initialPreview, previewRows, runners, updatePreview, type PreviewState } from './view-preview-store';
 import './views.css';
@@ -12,7 +13,9 @@ function Choice({ choice, label }: { choice: ViewChoice; label: string }) {
   </div>;
 }
 
-export function ViewPreviewPanel({ masked = false }: { masked?: boolean }) {
+export default function ViewPreviewPanel() {
+  const [privacy] = useState(readPrivacy);
+  const masked = privacy.streamer || privacy.narrow;
   const [state, dispatch] = useReducer(updatePreview, initialPreview());
   const streamer = masked || state.streamer;
   const rows = previewRows({ ...state, streamer });

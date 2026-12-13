@@ -50,13 +50,13 @@ export function updatePreview(state: PreviewState, event: Event): PreviewState {
 
 // Only the owner of this local example has access to its private Traits.
 // Keep projections out of state so privacy changes immediately cover both sides.
-export function previewRows(state: PreviewState) {
+export function previewRows(state: PreviewState, graph = localGraph) {
   const options = { scopes: [state.scope], streamer_mode: state.streamer, readSecrets: true };
   const edits = state.applied.map(entity_id => ({ entity_id, scope: 'global', quota: 0 }));
-  const changes = previewViewDiff(localGraph, consumers, edits, options);
-  return consumers.map(id => {
+  const changes = previewViewDiff(graph, consumers, edits, options);
+  return consumers.flatMap(id => {
     const change = changes.find(c => c.before.view_id === id);
-    const before = change?.before ?? compileView(localGraph, id, options)!;
-    return { id, before: before.slots[0], after: change?.after.slots[0] };
+    const before = (change?.before ?? compileView(graph, id, options))?.slots[0];
+    return before ? [{ id, before, after: change?.after.slots[0] }] : [];
   });
 }

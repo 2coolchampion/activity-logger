@@ -1,4 +1,7 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import ViewPreviewPanel from '../src/views/ViewPreviewPanel';
 import {
   consumers, initialPreview, localGraph, previewRows, runners, updatePreview,
 } from '../src/views/view-preview-store';
@@ -34,4 +37,25 @@ test('masking and Scope recompile both projections without retaining private det
     expect(previewRows(state).map(r => r.after?.name)).toEqual([runners[1], runners[1]]);
   }
   expect(updatePreview(masked, { type: 'discard' })).toMatchObject({ streamer: true, scope: 'client:studio' });
+});
+
+test('masked consumers and slots are omitted from both the cards and the change count', () => {
+  const applied = { ...initialPreview(true), applied: [runners[0]] };
+  const hidden = {
+    ...localGraph,
+    entities: localGraph.entities.map(e => ({ ...e, is_secret: e.entity_id === consumers[0] })),
+    slots: localGraph.slots.map(s => ({ ...s, is_secret: s.container_id === consumers[1] })),
+  };
+  expect(previewRows(applied, hidden)).toEqual([]);
+  expect(previewRows({ ...applied, streamer: false }, hidden)).toHaveLength(2);
+});
+
+test.each(['text-streamer', 'canvas-narrow'])('the preview locks masking when %s is active', key => {
+  vi.stubGlobal('sessionStorage', { getItem: (name: string) => name === key ? '1' : null });
+  try {
+    const html = renderToStaticMarkup(createElement(ViewPreviewPanel));
+    expect(html).toMatch(/<input[^>]*disabled=""[^>]*checked=""[^>]*> Streamer Mode/);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

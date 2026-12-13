@@ -32,7 +32,7 @@ test('T11 local runner preview works offline without writes or outgoing events',
       }
     }
   });
-  await page.goto(server.resolvedUrls!.local[0] + 'src/views/index.html?views=1');
+  await page.goto(server.resolvedUrls!.local[0] + '?views=1');
   const cards = page.getByRole('article');
   await expect(cards).toHaveCount(2);
   const saved = () => page.evaluate(async () => ({
