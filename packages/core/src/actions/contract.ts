@@ -1,3 +1,4 @@
+import type { ContainerActionStore } from './containers.ts';
 import type { TextStore } from './text-streams.ts';
 import type { ConflictDetails } from '../sync-protocol.ts';
 import type { GraphReadActionStore } from './graph-read.ts';
@@ -65,6 +66,7 @@ export interface ReplayMeta {
   sawSecret?: boolean;
 }
 export interface Operation {
+  compoundMutation?: boolean;
   replayMeta?: ReplayMeta | null;
   actionName: string;
   payloadSha256: string;
@@ -73,11 +75,13 @@ export interface Operation {
 export interface ActionStore
   extends EntityActionStore, SchemaActionStore, TraitActionStore, EdgeActionStore, GraphReadActionStore {
   text?: TextStore;
+  containers?: ContainerActionStore;
   prepareMutation?(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean): Promise<void>;
   deleteRecord?(
     tenant: string,
     name: string,
     input: Record<string, unknown>,
+    auth: ActionAuthContext,
   ): Promise<{ revision: number; meta: ReplayMeta }>;
   transaction<T>(run: (store: ActionStore) => Promise<T>): Promise<T>;
   verifyConnectionPolicy?(auth: ActionAuthContext): Promise<ActionAuthContext>;
@@ -97,6 +101,8 @@ interface Definition<
   Output extends z.ZodType<Record<string, unknown>>,
 > {
   streamReceipt?: boolean;
+  authorizeCaller?(auth: ActionAuthContext): void;
+  compoundMutation?: boolean;
   strictRevision?: boolean;
   name: Name;
   description: string;

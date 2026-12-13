@@ -19,7 +19,7 @@ const promote = z.strictObject({
   label: z.string().max(256).default(''),
   is_secret: z.boolean().default(false),
 });
-const projection = z.strictObject({
+export const projection = z.strictObject({
   entity_id,
   revision: offset,
   plain_text: z.string(),

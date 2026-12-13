@@ -39,7 +39,7 @@ export async function startGraph(t, { tenantSync = false, textStreams = false } 
     const local = JSON.parse(await readFile('wrangler.jsonc', 'utf8'));
     config.durable_objects = local.durable_objects;
     config.migrations = local.migrations;
-    await db.query(`GRANT DELETE ON traits, edges TO ${schema}`);
+    await db.query(`GRANT DELETE ON traits, edges, entity_text_streams TO ${schema}`);
   }
   config.main = resolve(textStreams ? 'test/text-crash-worker.mjs' : config.main);
   config.d1_databases[0].migrations_dir = resolve('fixture-migrations');

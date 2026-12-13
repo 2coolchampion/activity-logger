@@ -1,3 +1,4 @@
+import { containerStore } from './containers.ts';
 import { publishGraphEdit } from './android-graph.ts';
 import { PostgresTextStreams } from './text-streams.ts';
 export type { StreamJob } from './text-streams.ts';
@@ -58,6 +59,7 @@ function entity(row: Row): Entity {
 }
 
 export class PostgresActionStore implements ActionStore {
+  readonly containers;
   readonly schemas;
   readonly text;
   readonly traits;
@@ -107,6 +109,7 @@ export class PostgresActionStore implements ActionStore {
     this.edges = edgeStore(db);
     this.traits = traitStore(db);
     this.schemas = schemaStore(db);
+    this.containers = containerStore(db, this.writer, this);
   }
 
   // One client per request. Permission checks, reads and writes all bypass Hyperdrive's query cache.
@@ -279,7 +282,8 @@ export class PostgresActionStore implements ActionStore {
     const archived = op.replayMeta?.entityIds?.[0];
     if (archived && op.actionName === 'entity_delete' && op.response.status === 'deleted')
       await publishGraphEdit(this.db, auth, archived, null, id);
-    await this.writer.append(auth, id, op);
+    // Compound operations already logged each individual change in this transaction.
+    if (!op.compoundMutation) await this.writer.append(auth, id, op);
     await this.saveOperation(auth,id,op);
   }
 

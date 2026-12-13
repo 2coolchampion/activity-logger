@@ -32,7 +32,7 @@ function remove<
     async handler(input, ctx) {
       const { store, auth } = ctx;
       if (!store.deleteRecord) throw new ActionForbiddenError();
-      const { revision, meta } = await store.deleteRecord(auth.tenantId, name, input);
+      const { revision, meta } = await store.deleteRecord(auth.tenantId, name, input, auth);
       ctx.replayMeta = meta;
       return { status: 'deleted' as const, revision };
     },

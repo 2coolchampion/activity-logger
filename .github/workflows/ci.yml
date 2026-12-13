@@ -105,12 +105,12 @@ jobs:
       - run: npm test
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      - name: Verify T4 and T5 protocol reachability and IndexedDB recovery
+      - name: Verify protocol models, IndexedDB recovery and hybrid containers
         working-directory: .
-        run: node_modules/.bin/vitest run --reporter=verbose packages/core/test/sync-protocol.model.test.ts web/test/sync-replica.test.ts packages/core/test/text-stream-protocol.model.test.ts web/test/streamer-mode.test.ts
+        run: node_modules/.bin/vitest run --reporter=verbose packages/core/test/sync-protocol.model.test.ts web/test/sync-replica.test.ts packages/core/test/text-stream-protocol.model.test.ts web/test/streamer-mode.test.ts packages/core/test/deletion-impact.model.test.ts web/test/hybrid-containers-peek.test.ts
       - name: Recover offline graph edits in Chrome against Wrangler and Postgres 16
         working-directory: web
-        run: npm run test:e2e -- t4-graph-sync.spec.ts t5-text-secret.spec.ts t8-spatial-canvas.spec.ts
+        run: npm run test:e2e -- t4-graph-sync.spec.ts t5-text-secret.spec.ts t8-spatial-canvas.spec.ts t9-t10-hybrid-containers.spec.ts
         env:
           DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           PLAYWRIGHT_CHROME_PATH: /usr/bin/google-chrome

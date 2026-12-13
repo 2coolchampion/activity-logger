@@ -1,17 +1,23 @@
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState,
   type CSSProperties, type ReactNode } from 'react';
 import {
-  centerOriginLayoutEngine, compactDateBuckets, prepareAuthorizedCanvasItems, rankCandidates, searchCanvas,
+  centerOriginLayoutEngine, compactDateBuckets, rankCandidates, searchCanvas,
   type AuthorizedCanvasItem, type CoOpenAffinity, type LayoutEngine, type LayoutPlacement, type LayoutResult,
 } from '@activity-logger/core/layout';
 import { readPrivacy, togglePrivacy, type CanvasPrivacy } from './privacy';
 import { coOpenHistory } from './co-open-store';
 import { edges, initialState, navigate, sampleJournal } from './journal';
-import { FrameCounter, LocalEditor, type Draft } from './LocalEditor';
+import { HybridStore } from './hybrid-store';
+import { Attachments, HybridContent } from './HybridContent';
+import { PeekStack, usePeeks, type PeekExtensionHooks } from './PeekStack';
+import { DeletionImpactDialog, type Impact } from './DeletionImpactDialog';
+import { useSpatialClipboard } from './useSpatialClipboard';
+import type { FocusedInputPasteContract } from './clipboard';
 import './canvas.css';
 
 type RenderHook = (item: AuthorizedCanvasItem) => ReactNode;
-export interface CanvasExtensionHooks {
+export interface CanvasExtensionHooks extends PeekExtensionHooks, FocusedInputPasteContract {
+  renderDeletionFooter?: (impact: Impact) => ReactNode;
   layoutEngine?: LayoutEngine;
   renderFocusControls?: RenderHook;
   renderCardFooter?: RenderHook;
@@ -31,13 +37,6 @@ function position(p: LayoutPlacement): CSSProperties {
 }
 const dateLabels = new Map([['today', 'Today'], ['last-7-days', 'Last 7 Days'], ['all', 'All']]);
 
-function project(drafts: Map<string, Draft>, streamerMode: boolean, narrow: boolean) {
-  return prepareAuthorizedCanvasItems([...drafts.values()].map(d => d.source), {
-    scopes: narrow ? ['graph:read'] : ['graph:read', 'graph:read-secret'],
-    streamerMode, excludedEntityIds: narrow ? ['map'] : [],
-  });
-}
-
 export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
   const engine = hooks.layoutEngine ?? centerOriginLayoutEngine;
   const [state, dispatch] = useReducer(navigate, initialState);
@@ -47,7 +46,13 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
   const [storageError, setStorageError] = useState(false);
   const masked = streamer || narrow;
   const [nowMs] = useState(Date.now);
-  const [drafts] = useState(() => new Map<string, Draft>(sampleJournal(nowMs).map(source => [source.entityId, { source }])));
+  const [, redraw] = useReducer(n => n + 1, 0);
+  const [store] = useState(() => new HybridStore(sampleJournal(nowMs), privacy, redraw));
+  const drafts = store.drafts;
+  const peeks = usePeeks(hooks);
+  const clipboard = useSpatialClipboard(store, hooks);
+  const [retiring, retire] = useState<string>();
+  const controls = { store, open: peeks.open, copy: clipboard.copy, retire };
   const [history, setHistory] = useState<CoOpenAffinity[]>();
   const [historyWrites, setHistoryWrites] = useState(0);
   const [pendingHistory, setPendingHistory] = useState<CoOpenAffinity[]>();
@@ -89,7 +94,11 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
       const key = e.key.toLowerCase();
       const target = e.target as HTMLElement;
       if ((e.metaKey || e.ctrlKey) && key === 'k') search();
-      else if (key === 'escape') dispatch({ type: 'escape' });
+      else if (key === 'escape') {
+        if (peeks.path.length) peeks.move('escape');
+        else if (retiring) retire(undefined);
+        else dispatch({ type: 'escape' });
+      }
       else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey &&
         ((key === 'tab' && target === input.current) ||
          (key === 'l' && !target.isContentEditable && !target.matches('input,textarea'))))
@@ -99,12 +108,12 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
     }
     window.addEventListener('keydown', keyboard);
     return () => window.removeEventListener('keydown', keyboard);
-  }, []);
+  }, [peeks, retiring]);
   // Sample edited projections on navigation. Never index the private draft map.
   const preview = useMemo(() => measure(() => {
-    const items = project(drafts, streamer, narrow);
+    const items = store.project(focusIds);
     return { items, byId: new Map(items.map(item => [item.entityId, item])) };
-  }), [drafts, streamer, narrow, state]);
+  }), [store, streamer, narrow, state]);
   const { items, byId } = preview.value;
   useLayoutEffect(() => {
     stage.current?.scrollTo(0, 0);
@@ -165,8 +174,12 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
       lastControl.current = null;
       previous.current = null;
       document.getSelection()?.removeAllRanges();
+      clipboard.reset();
+      retire(undefined);
+      store.restrict(next);
+      peeks.move({ allowed: id => !!store.visible(id) });
       setPrivacy(next);
-      const allowed = project(drafts, next.streamer, next.narrow);
+      const allowed = store.project(focusIds);
       dispatch({ type: 'privacy', allowed: allowed.map(item => item.entityId) });
     });
     setStorageError(!saved);
@@ -190,7 +203,7 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
         <div hidden={mode !== 'focus'}>
           {centers.map(p => {
             const item = byId.get(p.entityId)!;
-            return <section key={item.entityId} data-entity={item.entityId} data-slot="center"
+            return <section key={item.entityId} data-entity={item.entityId} data-slot="center" data-paste-target="center"
               className="canvas-tile center" style={position(p)}
               onFocus={e => {
                 lastControl.current = { id: item.entityId, element: e.target };
@@ -203,9 +216,7 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
                   onClick={() => dispatch({ type: 'close', id: item.entityId })}>×</button>}
               </header>
               <h2>{item.title}</h2>
-              {item.kind === 'mini-app' ? <FrameCounter /> : masked
-                ? <div className="protected">{item.body}</div>
-                : <LocalEditor draft={drafts.get(item.entityId)!} />}
+              <HybridContent {...controls} item={item} center />
             </section>;
           })}
         </div>
@@ -214,21 +225,37 @@ export default function CanvasWorkspace(hooks: CanvasExtensionHooks) {
           const item = byId.get(p.entityId)!;
           const group = p.groupKey && first.get(p.entityId);
           return <div key={item.entityId} className={'canvas-tile ' + p.lod} style={position(p)}
-            data-slot={p.slot} data-lod={p.lod} data-entity={item.entityId}>
+            data-paste-target="collapsed" data-slot={p.slot} data-lod={p.lod} data-entity={item.entityId}>
             {group && <h2>{mode === 'compact-list' ? dateLabels.get(group.key) : '#' + group.key} · {group.entityIds.length}</h2>}
-            <button onClick={() => promote(p.entityId)}>
+            <button data-copy-entity={p.entityId} onClick={() => promote(p.entityId)}
+              onContextMenu={e => { e.preventDefault(); peeks.open(item.entityId); }}>
               {p.lod === 'candy' ? hooks.renderCandy?.(item) ?? item.title : <>
                 <small>#{item.traits[0]}</small>
                 <strong>{item.title}</strong>
                 {p.lod === 'card' && <span>{item.body.slice(0, 130)}</span>}
               </>}
             </button>
+            <Attachments {...controls} id={item.entityId} collapsed />
             {p.lod !== 'candy' && hooks.renderCardFooter?.(item)}
           </div>;
         })}
       </div>
     </div>
+    {retiring && !masked && <DeletionImpactDialog key={retiring} id={retiring} store={store}
+      open={peeks.open} close={() => retire(undefined)} renderDeletionFooter={hooks.renderDeletionFooter}
+      retired={() => {
+        retire(undefined);
+        clipboard.reset();
+        previous.current = null;
+        peeks.move({ allowed: id => !!store.visible(id) });
+        dispatch({ type: 'privacy', allowed: store.project(focusIds).map(item => item.entityId) });
+      }} />}
+    <PeekStack peeks={peeks} items={peeks.path.flatMap(id => store.visible(id) ?? [])}
+      hooks={hooks} promote={promote}>
+      {item => <HybridContent {...controls} item={item} />}
+    </PeekStack>
     <footer>
+      {clipboard.error && <span role="alert">{clipboard.error}</span>}
       <span>Local demo · Edits last until reload {masked && '· Protected view'}</span>
       {storageError && <span role="alert">Privacy change applies here only. Could not save the tab setting.</span>}
       <span data-testid="canvas-timing" data-rank-ms={ranking.ms} data-search-ms={results.ms}

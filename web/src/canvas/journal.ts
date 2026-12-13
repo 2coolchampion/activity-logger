@@ -1,5 +1,6 @@
 import type { CanvasItem, LayoutMode } from '@activity-logger/core/layout';
 
+export const narrowExclusions = ['map'];
 export const edges = ['route', 'light', 'counter', 'kit'].map(to => ({ from: 'field', to }));
 export function sampleJournal(now: number): CanvasItem[] {
   const entries = [
