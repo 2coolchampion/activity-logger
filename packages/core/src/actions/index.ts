@@ -1,3 +1,7 @@
+import { presenceActionModule } from './presence.ts';
+export * from './presence.ts';
+import { viewActionModule } from './views.ts';
+import { containerActionModule } from './containers.ts';
 import { textActionModule } from './text-streams.ts';
 import { syncActions } from './sync.ts';
 import { entityActionModule } from './entities.ts';
@@ -8,6 +12,7 @@ import { graphReadActionModule } from './graph-read.ts';
 import { createActionRegistry } from './registry.ts';
 
 export * from './contract.ts';
+export * from './containers.ts';
 export * from './text-streams.ts';
 export * from './registry.ts';
 export {
@@ -29,6 +34,9 @@ export const actionModules = [
   edgeActionModule,
   graphReadActionModule,
   textActionModule,
+  containerActionModule,
+  viewActionModule,
+  presenceActionModule,
 ] as const;
 export const actionRegistry = createActionRegistry(actionModules);
 export const syncActionRegistry: typeof actionRegistry = new Map([
@@ -37,3 +45,4 @@ export const syncActionRegistry: typeof actionRegistry = new Map([
 ]);
 export type RegisteredAction =
   (typeof actionModules)[number]['actions'][number] | (typeof syncActions)[number];
+export { viewActionModule };

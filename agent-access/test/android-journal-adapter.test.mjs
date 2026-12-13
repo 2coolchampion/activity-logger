@@ -416,16 +416,30 @@ test('the same scoped MCP server uses existing grants on Postgres and after D1 r
     await exercise(await androidJournal(d1, journal));
   }));
 
+async function retireNote(store, web, container_id) {
+  const impact = await executeAction(
+    syncActionRegistry,
+    'container_deletion_impact',
+    { container_id },
+    web,
+    store,
+  );
+  assert.equal(impact.status, 'inspected');
+  const { base_revision, impact_token } = impact;
+  const result = await executeAction(
+    syncActionRegistry,
+    'container_retire',
+    { operation_id: randomUUID(), container_id, base_revision, impact_token },
+    web,
+    store,
+  );
+  assert.equal(result.status, 'retired');
+}
+
 test('graph archive publishes a tombstone and retires the identity across rollback', () =>
   fixture(async ({ phone, store, web, entity_id, before, db, d1, key }) => {
     await store.upsertConnectionPolicy(web);
-    await executeAction(
-      syncActionRegistry,
-      'entity_delete',
-      { operation_id: randomUUID(), entity_id, base_revision: 1 },
-      web,
-      store,
-    );
+    await retireNote(store, web, entity_id);
     assert.deepEqual((await phone('changes?after=' + before.cursor)).changes, [
       { noteId: 'phone', revision: 2, deleted: true },
     ]);
@@ -462,13 +476,7 @@ test('archiving a secret Entity never makes its private edit history replayable 
       web,
       store,
     );
-    await executeAction(
-      syncActionRegistry,
-      'entity_delete',
-      { operation_id: randomUUID(), entity_id, base_revision: 2 },
-      web,
-      store,
-    );
+    await retireNote(store, web, entity_id);
     await assert.rejects(reconcileAndroidRollback(db, d1, key), /Graph protection/);
     assert.deepEqual(await readAndroidD1(d1, journal), prior);
   }));

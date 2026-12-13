@@ -91,7 +91,10 @@ function transactionEdits(tr: Transaction) {
 }
 
 export function applyStreamTransactions(stream: TextStreamDocument, transactions: Transaction[]) {
-  const edits = transactions.flatMap(transactionEdits);
+  return applyEdits(stream, transactions.flatMap(transactionEdits));
+}
+
+function applyEdits(stream: TextStreamDocument, edits: ReturnType<typeof textDiff>[]) {
   const apply = () => {
     for (const { start, end, insert } of edits) stream.replace(start, end, insert);
   };
@@ -123,33 +126,50 @@ export function mapSelection(range: Selection, delta: TextDelta[]): Selection {
 
 export type EditorInfo = Selection & { text: string; queued: number };
 
+export type InlineWidget = { id: string; offset: number; label: string; open: () => void };
+
 export function bindStream(host: HTMLElement, stream: TextStreamDocument,
-  send: (bytes: Uint8Array) => void, report: (info: EditorInfo) => void) {
+  send: (bytes: Uint8Array, edits?: ReturnType<typeof textDiff>[]) => void, report: (info: EditorInfo) => void) {
   const pending: Uint8Array[] = [];
   const composing: Transaction[] = [];
   let compositionStart: number | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let decorations = DecorationSet.empty;
+  let widgets: InlineWidget[] = [];
+  function inline(doc: Node) {
+    return widgets.map(({ id, offset, label, open }, index) =>
+      Decoration.widget(utf16ToPmPos(doc, Math.min(offset, stream.text.length)), () => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'inline-attachment';
+        button.dataset.attachment = id;
+        button.dataset.offset = String(offset);
+        button.setAttribute('aria-label', label);
+        button.onmousedown = event => event.preventDefault();
+        button.onclick = open;
+        return button;
+      }, { side: index - widgets.length, stopEvent: () => true, ignoreSelection: true }));
+  }
 
   function decorate(doc: Node) {
-    decorations = DecorationSet.create(doc, stream.project().spans.map(span =>
+    decorations = DecorationSet.create(doc, [...inline(doc), ...stream.project().spans.map(span =>
       Decoration.inline(utf16ToPmPos(doc, span.startUtf16), utf16ToPmPos(doc, span.endUtf16), {
         class: 'step0-span' + (span.isSecret ? ' step0-span-secret' : ''),
         'data-span-id': span.spanId, 'data-span-secret': String(span.isSecret),
-      })));
+      }))]);
   }
   function info() {
     report({ ...selection(view.state), text: toText(view.state.doc), queued: pending.length });
   }
-  function change(action: () => boolean) {
+  function change(action: () => boolean, edits?: ReturnType<typeof textDiff>[]) {
     const version = stream.version();
-    if (action()) send(stream.exportUpdate(version));
+    if (action()) send(stream.exportUpdate(version), edits);
   }
   function commit(doc: Node, preferred?: number) {
     const text = toText(doc);
     if (text === stream.text) return;
     const { start, end, insert } = textDiff(stream.text, text, preferred);
-    change(() => { stream.replace(start, end, insert); return true; });
+    change(() => { stream.replace(start, end, insert); return true; }, [{ start, end, insert }]);
   }
 
   function render({ anchor, head }: Selection) {
@@ -179,7 +199,10 @@ export function bindStream(host: HTMLElement, stream: TextStreamDocument,
     if (view.composing) { timer = setTimeout(finishComposition, 16); return; }
     const transactions = composing.splice(0);
     if (transactions.some(tr => tr.steps.length > 1)) {
-      if (stream.text !== toText(view.state.doc)) change(() => applyStreamTransactions(stream, transactions));
+      if (stream.text !== toText(view.state.doc)) {
+        const edits = transactions.flatMap(transactionEdits);
+        change(() => applyEdits(stream, edits), edits);
+      }
     } else {
       commit(view.state.doc, compositionStart);
     }
@@ -221,7 +244,8 @@ export function bindStream(host: HTMLElement, stream: TextStreamDocument,
           composing.push(tr);
           decorations = decorations.map(tr.mapping, state.doc);
         } else {
-          change(() => applyStreamTransactions(stream, [tr]));
+          const edits = transactionEdits(tr);
+          change(() => applyEdits(stream, edits), edits);
           decorate(state.doc);
         }
       }
@@ -232,6 +256,13 @@ export function bindStream(host: HTMLElement, stream: TextStreamDocument,
   info();
   return {
     undo, redo,
+    setWidgets(next: InlineWidget[]) {
+      if (!widgets.length && !next.length) return;
+      widgets = next;
+      if (view.composing || compositionStart !== undefined) return;
+      decorate(view.state.doc);
+      view.updateState(view.state);
+    },
     focus: () => view.focus(),
     receive(bytes: Uint8Array) {
       pending.push(bytes);

@@ -12,6 +12,7 @@ import {
   canReadSecrets,
   canonicalJson,
   filterText,
+  selectionPreview,
   sha256Hex,
   type ActionAuthContext,
   type TextEdit,
@@ -42,12 +43,12 @@ export function ready(
 
 // Read text and markers in one MVCC snapshot. A later promotion also protects
 // every earlier log entry. Neither snapshots nor anchors enter the read model.
-export async function projections(
+async function projectionRows(
   db: Client,
   auth: ActionAuthContext,
   ids?: string[],
   streamer = false,
-): Promise<TextProjection[]> {
+) {
   const mask = streamer || !canReadSecrets(auth.scopes);
   const { rows } = await db.query(
     `SELECT s.*,t.plain_text,
@@ -64,6 +65,16 @@ export async function projections(
     WHERE s.tenant_id=$1 AND ${allowed('e')} AND ($4::uuid[] IS NULL OR s.entity_id=ANY($4)) ORDER BY s.entity_id`,
     [auth.tenantId, auth.excludedEntityIds, !mask, ids],
   );
+  return { rows, mask };
+}
+
+export async function projections(
+  db: Client,
+  auth: ActionAuthContext,
+  ids?: string[],
+  streamer = false,
+): Promise<TextProjection[]> {
+  const { rows, mask } = await projectionRows(db, auth, ids, streamer);
   return rows.map((row) => ({
     entity_id: row.entity_id,
     revision: ready(row),
@@ -93,6 +104,15 @@ export class PostgresTextStreams implements TextStore {
     this.operations = operations;
     this.db = db;
     this.writer = writer;
+  }
+
+  async selection(auth: ActionAuthContext, id: string, revision: number, start: number, end: number) {
+    const { rows: [row], mask } = await projectionRows(this.db, auth, [id]);
+    if (!row || ready(row) !== revision || start >= end || end > row.plain_text.length) return;
+    await this.checkRevision?.(id, revision);
+    // Map the original selection through redaction before slicing. A protected
+    // range can change the length of the text on either side of the selection.
+    return selectionPreview(row, start, end, mask || row.excluded);
   }
 
   async read(auth: ActionAuthContext, id: string, streamer: boolean) {
@@ -230,9 +250,11 @@ export class PostgresTextStreams implements TextStore {
         // Undo creates new character IDs. A peer deleting before it saw a
         // promotion cannot restore its mark. Reject before making it dormant,
         // including partial deletes and combined delete/undo updates.
-        const atRisk = stored.rows.some((row) =>
-          (row.is_secret || row.hidden) &&
-          (!row.active || deletions.some(({ start, end }) => start < row.end_utf16 && end > row.start_utf16)),
+        const atRisk = stored.rows.some(
+          (row) =>
+            (row.is_secret || row.hidden) &&
+            (!row.active ||
+              deletions.some(({ start, end }) => start < row.end_utf16 && end > row.start_utf16)),
         );
         if (atRisk && !doc.changesFollow(base))
           throw new ActionConflictError('Concurrent protected text edit.');
@@ -401,8 +423,29 @@ export class PostgresTextStreams implements TextStore {
     return true;
   }
 
-  private async project({ auth, receipt }: StreamJob, doc: TextStreamDocument) {
-    const { entity_id: id, operation_id: op, span_id, span_entity_id, edge_id } = receipt;
+  // Compound graph actions already hold the tenant sequence lock. A new
+  // stream has no prior peers or pending edit to stage in the text outbox.
+  async initialize(auth: ActionAuthContext, id: string, operation_id: string, doc: TextStreamDocument) {
+    const receipt = { entity_id: id, operation_id, revision: 1 };
+    await this.db.query(
+      `INSERT INTO entity_text_streams(tenant_id,entity_id,snapshot_bytes,accepted_revision,projected_revision)
+       VALUES($1,$2,$3,1,1)`,
+      [auth.tenantId, id, doc.exportSnapshot()],
+    );
+    await this.project({ auth, receipt }, doc, true);
+    await this.db.query(
+      `INSERT INTO text_stream_commits(tenant_id,entity_id,operation_id,revision,response_json)
+       VALUES($1,$2,$3,1,$4)`,
+      [auth.tenantId, id, operation_id, { receipt }],
+    );
+  }
+
+  private async project(
+    { auth, receipt }: Pick<StreamJob, 'auth' | 'receipt'>,
+    doc: TextStreamDocument,
+    initialize = false,
+  ) {
+    const { entity_id: id, operation_id: op, span_id } = receipt;
     const tenant = auth.tenantId;
     const { plainText, spans } = doc.project();
     const log = (actionName: string, response: Record<string, unknown>) =>
@@ -412,9 +455,13 @@ export class PostgresTextStreams implements TextStore {
       id,
       plainText,
     ]);
-    if (span_id) {
-      const marker = spans.find((s) => s.spanId === span_id);
-      if (!marker) throw new ActionValidationError();
+    const mappings: Record<string, { entity: string; edge: string }> = {};
+    if (span_id && !spans.some((s) => s.spanId === span_id)) throw new ActionValidationError();
+    for (const marker of spans) {
+      if (!initialize && marker.spanId !== span_id) continue;
+      const span_entity_id = receipt.span_entity_id ?? crypto.randomUUID();
+      const edge_id = receipt.edge_id ?? crypto.randomUUID();
+      mappings[marker.spanId] = { entity: span_entity_id, edge: edge_id };
       await this.db.query('INSERT INTO entities(tenant_id,entity_id,is_secret) VALUES($1,$2,$3)', [
         tenant,
         span_entity_id,
@@ -453,8 +500,8 @@ export class PostgresTextStreams implements TextStore {
     await this.db.query(
       `INSERT INTO entity_text_spans AS stored(tenant_id,entity_id,span_id,sort_order,start_utf16,end_utf16,
          start_unicode,end_unicode,is_secret,label,anchor_json,span_entity_id,edge_id)
-       SELECT $1,$2,m.*,coalesce(old.span_entity_id,$4::uuid),
-         CASE WHEN old.span_id IS NULL THEN $5::uuid ELSE old.edge_id END
+       SELECT $1,$2,m.*,coalesce(old.span_entity_id,($4::jsonb->m.span_id->>'entity')::uuid),
+         CASE WHEN old.span_id IS NULL THEN ($4::jsonb->m.span_id->>'edge')::uuid ELSE old.edge_id END
        FROM jsonb_to_recordset($3::jsonb) AS m(span_id text,sort_order int,start_utf16 int,end_utf16 int,
          start_unicode int,end_unicode int,is_secret boolean,label text,anchor_json jsonb)
        LEFT JOIN entity_text_spans old ON old.tenant_id=$1 AND old.entity_id=$2 AND old.span_id=m.span_id
@@ -463,7 +510,7 @@ export class PostgresTextStreams implements TextStore {
          start_unicode=excluded.start_unicode,end_unicode=excluded.end_unicode,
          is_secret=stored.is_secret OR excluded.is_secret,label=excluded.label,anchor_json=excluded.anchor_json,
          revision=stored.revision+1,updated_at=now()`,
-      [tenant, id, JSON.stringify(markers), span_entity_id, edge_id],
+      [tenant, id, JSON.stringify(markers), mappings],
     );
     await this.writer.sealProjection(tenant, id);
     await log('text_stream', receipt);

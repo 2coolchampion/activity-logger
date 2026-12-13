@@ -11,7 +11,7 @@ import { z } from 'zod';
 import { revokeSockets } from './sync-sockets';
 import { matchesOwnerCode, ownerId } from './owner-auth';
 
-type GraphEnv = Partial<Pick<DeployEnv, 'GRAPH_ACTIONS_ENABLED' | 'GRAPH_DB' | 'TENANT_SYNC'>>;
+type GraphEnv = Partial<Pick<DeployEnv, 'GRAPH_ACTIONS_ENABLED' | 'GRAPH_DB' | 'TENANT_SYNC' | 'UI_PRESENCE'>>;
 type SessionEnv = GraphEnv & Pick<DeployEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & { OWNER_ACCESS_CODE?: string };
 
 export function graphDatabase(env: GraphEnv) {
@@ -104,6 +104,8 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
       const session = await env.OAUTH_KV.get<ActionAuthContext>(key, 'json');
       if (session) {
         await withStore(db, (store) => store.revokeConnectionPolicy(session.tenantId, session.connection.id));
+        const binding = env.UI_PRESENCE;
+        if (binding) await binding.get(binding.idFromName(session.tenantId)).revoke(session.connection.id);
         await revokeSockets(env.TENANT_SYNC, session.tenantId, { connectionId: session.connection.id });
       }
       await env.OAUTH_KV.delete(key);

@@ -19,7 +19,7 @@ const promote = z.strictObject({
   label: z.string().max(256).default(''),
   is_secret: z.boolean().default(false),
 });
-const projection = z.strictObject({
+export const projection = z.strictObject({
   entity_id,
   revision: offset,
   plain_text: z.string(),
@@ -47,6 +47,7 @@ export type TextProjection = z.output<typeof projection>;
 export type TextReceipt = z.output<typeof receipt>;
 export type TextEdit = z.output<typeof patch> | z.output<typeof promote>;
 export interface TextStore {
+  selection?(auth: ActionAuthContext, id: string, revision: number, start: number, end: number): Promise<string | undefined>;
   read(auth: ActionAuthContext, id: string, streamer: boolean): Promise<TextProjection>;
   search(auth: ActionAuthContext, query: string, streamer: boolean): Promise<TextProjection[]>;
   edit(auth: ActionAuthContext, input: TextEdit): Promise<TextReceipt>;

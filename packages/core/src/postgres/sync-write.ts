@@ -1,3 +1,4 @@
+import { checkArchive } from './container-references.ts';
 import { checkAndroidProjectionSize } from './android-size.ts';
 import type { Client } from 'pg';
 import {
@@ -52,10 +53,10 @@ export class SyncWriter {
     ).rows[0];
   }
 
-  private async verifyProjections(tenant: string, ids: string[]) {
+  async verifyProjections(tenant: string, ids: string[]) {
     const result = await this.db.query(
-      `SELECT 1 FROM text_projection_state s
-       WHERE s.tenant_id=$1 AND s.entity_id=ANY($2::uuid[]) AND
+      `SELECT 1 FROM text_projection_state s JOIN entities e USING(tenant_id,entity_id)
+       WHERE e.deleted_at IS NULL AND s.tenant_id=$1 AND s.entity_id=ANY($2::uuid[]) AND
        (s.projection_status<>'ready' OR s.accepted_revision<>s.projected_revision
         OR s.intact IS NOT TRUE) LIMIT 1`,
       [tenant, ids],
@@ -144,9 +145,17 @@ export class SyncWriter {
     }
   }
 
-  async remove(tenant: string, name: string, input: Record<string, unknown>) {
+  async deleteAndLog(auth: ActionAuthContext, operation: string, input: Record<string, unknown>) {
+    const name = input.source_id ? 'edge_delete' : 'entity_delete';
+    this.previous = await this.lookup(auth.tenantId, identity(input));
+    const { revision } = await this.remove(auth.tenantId, name, input);
+    await this.append(auth, operation, { actionName: name, response: { status: 'deleted', revision } });
+  }
+
+  async remove(tenant: string, name: string, input: Record<string, unknown>, auth?: ActionAuthContext) {
     const row = this.previous;
     if (!row) throw new ActionNotFoundError();
+    if (auth && name === 'entity_delete' && row.entity_id) await checkArchive(this.db, auth, row.entity_id);
     const result =
       name === 'entity_delete'
         ? await this.db.query(

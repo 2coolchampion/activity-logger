@@ -50,6 +50,7 @@ function authorize(auth: ActionAuthContext, action: AnyActionDefinition) {
   )
     throw new ActionAuthError();
   if (!satisfiesScopes(auth.scopes, action.requiredScopes)) throw new ActionForbiddenError();
+  action.authorizeCaller?.(auth);
 }
 
 export async function executeAction(
@@ -92,13 +93,20 @@ export async function executeAction(
       return receipt;
     }
     if (action.strictRevision && !tx.prepareMutation) throw new ActionForbiddenError();
-    await tx.prepareMutation?.(verified, input, action.strictRevision === true);
+    // Compound handlers lock the sequence and log each affected record.
+    if (!action.compoundMutation) await tx.prepareMutation?.(verified, input, action.strictRevision === true);
     const response = await run();
+    if (
+      action.compoundMutation &&
+      ['stale_impact', 'not_found', 'conflict', 'cycle_detected'].includes(String(response.status))
+    )
+      return response;
     // Strict creation can reach the handler when the record is absent but
     // an endpoint is hidden. Match preparation's protected-record response.
     if (action.strictRevision && response.status === 'not_found') throw new ActionNotFoundError();
     await tx.recordOperation(verified, id, {
       actionName: name,
+      compoundMutation: action.compoundMutation,
       payloadSha256,
       response,
       replayMeta: ctx.replayMeta,

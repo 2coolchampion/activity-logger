@@ -213,7 +213,11 @@ test.each(['secret', 'deleted'])('filtered replicas drop dependencies when a tar
   expect(initial.snapshot.traits).toHaveLength(1);
   const input = { entity_id: target, base_revision: 1 };
   if (change === 'secret') await call('entity_update', { ...input, is_secret: true });
-  else await call('entity_delete', input);
+  else {
+    const container_id = target;
+    const { impact_token } = await executeAction(syncActionRegistry, 'container_deletion_impact', { container_id }, auth, store);
+    await call('container_retire', { container_id, impact_token, base_revision: 1 });
+  }
   const page = await filtered(initial.cursor);
   const next = applyPull(initial, page);
   expect(next.snapshot).toMatchObject({ entities: [{ entity_id }], edges: [], traits: [] });

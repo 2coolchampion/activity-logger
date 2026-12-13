@@ -1,5 +1,6 @@
 import type { CanvasItem, LayoutMode } from '@activity-logger/core/layout';
 
+export const narrowExclusions = ['map'];
 export const edges = ['route', 'light', 'counter', 'kit'].map(to => ({ from: 'field', to }));
 export function sampleJournal(now: number): CanvasItem[] {
   const entries = [
@@ -45,11 +46,12 @@ export interface CanvasState {
   mode: LayoutMode;
 }
 export const initialState: CanvasState = { focusIds: ['field'], mode: 'focus', query: '' };
-type Action = { type: 'privacy'; allowed: string[] } | { type: 'query'; value: string } | { type: 'toggle' | 'escape' } |
+type Action = { type: 'remote'; ids: string[] } | { type: 'privacy'; allowed: string[] } | { type: 'query'; value: string } | { type: 'toggle' | 'escape' } |
   { type: 'promote' | 'close'; id: string };
 
 export function navigate(state: CanvasState, action: Action): CanvasState {
   switch (action.type) {
+    case 'remote': return { ...initialState, focusIds: action.ids.slice(0, 2) };
     case 'privacy': {
       const retained = state.focusIds.filter(id => action.allowed.includes(id));
       return { ...initialState, focusIds: retained.length ? retained : action.allowed.slice(0, 1) };

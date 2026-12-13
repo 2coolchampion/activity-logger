@@ -7,10 +7,12 @@
   "vars": { "PUBLIC_ORIGIN": "http://127.0.0.1:8787" },
   "durable_objects": {
     "bindings": [{ "name": "TENANT_SYNC", "class_name": "TenantSyncDurableObject" },
+      { "name": "UI_PRESENCE", "class_name": "UiPresenceDurableObject" },
       { "name": "TEXT_STREAMS", "class_name": "TextStreamDurableObject" }]
   },
   "migrations": [{ "tag": "t4-v1", "new_sqlite_classes": ["TenantSyncDurableObject"] },
-    { "tag": "t5-v1", "new_sqlite_classes": ["TextStreamDurableObject"] }],
+    { "tag": "t5-v1", "new_sqlite_classes": ["TextStreamDurableObject"] },
+    { "tag": "t12-v1", "new_sqlite_classes": ["UiPresenceDurableObject"] }],
   "kv_namespaces": [
     { "binding": "OAUTH_KV" }
   ]

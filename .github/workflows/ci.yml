@@ -60,8 +60,44 @@ jobs:
         env:
           ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR: "true"
 
-  agent-access:
+  changes:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    outputs:
+      shared: ${{ steps.paths.outputs.shared }}
+      worker: ${{ steps.paths.outputs.worker }}
+      browser: ${{ steps.paths.outputs.browser }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - id: paths
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          if [[ -z "$BASE" ]]; then
+            printf '%s\n' shared=true worker=true browser=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$HEAD_BRANCH" == feat/phase1-complete ]]; then
+            git diff --exit-code "$BASE"...HEAD -- app/
+          fi
+          git diff --name-only --no-renames "$BASE"...HEAD > "$RUNNER_TEMP/paths"
+          affected() {
+            if grep -Eq "^($2)" "$RUNNER_TEMP/paths"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          common='packages/|package(-lock)?[.]json$|[.]github/workflows/ci[.]yml$'
+          affected shared "$common"
+          affected worker "$common|agent-access/|app/"
+          affected browser "$common|agent-access/|web/"
+
+  vitest:
+    needs: changes
+    if: needs.changes.outputs.shared == 'true'
     runs-on: ubuntu-24.04
     services:
       postgres:
@@ -77,11 +113,48 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    defaults:
-      run:
-        working-directory: agent-access
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      STEP0_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run check:text-stream && npm run test:text-stream
+      - run: npm run check:core && npm run test:core
+
+  agent-access:
+    needs: changes
+    if: needs.changes.outputs.worker == 'true'
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      STEP0_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -90,28 +163,53 @@ jobs:
             package-lock.json
             agent-access/package-lock.json
       - run: npm ci
-        working-directory: .
-      - run: npm run check:core && npm run test:core
-        working-directory: .
-        env:
-          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      - run: npm run check:text-stream && npm run test:text-stream
-        working-directory: .
-      - run: npm run check:web && npm run test:web && npm run build:web
-        working-directory: .
       - run: npm ci
+        working-directory: agent-access
       - run: npm run check
+        working-directory: agent-access
       - run: node --test test/d1-sql-contract.test.mjs
+        working-directory: agent-access
       - run: npm test
+        working-directory: agent-access
+
+  browser:
+    needs: changes
+    if: needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
         env:
-          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      - name: Verify T4 and T5 protocol reachability and IndexedDB recovery
-        working-directory: .
-        run: node_modules/.bin/vitest run --reporter=verbose packages/core/test/sync-protocol.model.test.ts web/test/sync-replica.test.ts packages/core/test/text-stream-protocol.model.test.ts web/test/streamer-mode.test.ts
-      - name: Recover offline graph edits in Chrome against Wrangler and Postgres 16
-        working-directory: web
-        run: npm run test:e2e -- t4-graph-sync.spec.ts t5-text-secret.spec.ts t8-spatial-canvas.spec.ts
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      STEP0_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            agent-access/package-lock.json
+      - run: npm ci
+      - run: npm ci
+        working-directory: agent-access
+      - run: npm run check:web && npm run test:web && npm run build:web
+      - name: Run all Phase 1 Playwright specs against the built PWA and local fixtures
+        run: npm run test:e2e
         env:
-          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
           PLAYWRIGHT_CHROME_PATH: /usr/bin/google-chrome
-          WRANGLER_SEND_METRICS: 'false'

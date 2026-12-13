@@ -16,11 +16,14 @@ import { PostgresActionStore, withPgClient } from '../src/postgres/index.ts';
 
 test('discovery is deterministic and legacy permissions never grant graph access', () => {
   const names = (...scopes: string[]) => listAuthorizedActions(actionRegistry, scopes).map((a) => a.name);
+  expect(names('ui:control')).toEqual(['focus_ui_entities']);
+  expect(names('ui:context')).toEqual([]);
+  expect(names('graph:read','ui:context')).toEqual([...names('graph:read'), 'get_ui_context'].sort());
   expect(names('notes:synced-write', 'notes:synced-query', 'offline_access')).toEqual([]);
   expect(names('graph:read-secret', 'graph:write')).toEqual([]);
   expect(names('graph:read', 'notes:read')).toEqual([]);
-  expect(names('graph:read')).toEqual(['edge_traverse', 'entity_get', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'schema_list', 'text_read', 'text_search', 'trait_list']);
-  expect(names('graph:write', 'graph:read')).toEqual(['edge_traverse', 'edge_upsert', 'entity_create', 'entity_get', 'entity_update', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'resolver_slot_upsert', 'schema_list', 'text_patch', 'text_promote', 'text_read', 'text_search', 'trait_list', 'trait_set']);
+  expect(names('graph:read')).toEqual(['container_backlinks', 'container_deletion_impact', 'container_resolve', 'edge_traverse', 'entity_get', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'schema_list', 'text_read', 'text_search', 'trait_list', 'view_compile', 'view_preview_diff']);
+  expect(names('graph:write', 'graph:read')).toEqual(['container_backlinks', 'container_deletion_impact', 'container_fork', 'container_resolve', 'container_retire', 'container_transclude', 'edge_traverse', 'edge_upsert', 'entity_create', 'entity_get', 'entity_update', 'graph_batch_read', 'graph_search', 'resolver_slot_list', 'resolver_slot_upsert', 'schema_list', 'text_patch', 'text_promote', 'text_read', 'text_search', 'trait_list', 'trait_set', 'view_compile', 'view_preview_diff']);
 });
 
 const connectionString = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres';
