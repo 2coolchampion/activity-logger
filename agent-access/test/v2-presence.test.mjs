@@ -101,7 +101,14 @@ test('UiPresenceDO routes only to the active owner tab without graph mutations',
   assert.equal(onlyText(await full.call(focus, { entity_ids: [secret] })).status, 'target_unavailable');
   const selection = { id, revision: 2, start_utf16: 2, end_utf16: 6 };
   assert.equal((await heartbeat(second.tab, { ...snapshot, selection })).status, 204);
-  assert.equal(onlyText(await reader.call(get, {})).context.selection.excerpt, 'c[REDACTED]xy');
+  const restricted = await reader.call(get, {});
+  const projected = await reader.client.readResource({ uri });
+  for (const result of [restricted, projected, await (await post(get, {}, reader)).text()]) {
+    assert.doesNotMatch(JSON.stringify(result), /Ω|snapshot_?bytes|anchor_?json|update_?bytes/i);
+    assert.ok(!JSON.stringify(result).includes(secret));
+  }
+  assert.equal(onlyText(restricted).context.selection.excerpt, 'c[REDACTED]xy');
+  assert.deepEqual(JSON.parse(projected.contents[0].text).context, restricted.structuredContent.context);
   assert.equal(onlyText(await full.call(get, {})).context.selection.excerpt, 'cΩxy');
   selection.revision = 1;
   assert.equal((await heartbeat(second.tab, { ...snapshot, selection })).status, 204);

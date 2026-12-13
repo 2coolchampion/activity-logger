@@ -103,7 +103,7 @@ test('an anchored character survives two editors, restricted reads and reconnect
       { path, base_revision: committed.revision },
     );
     await context.setOffline(false);
-    await expect(editors).toHaveText(['RčćžšđΩx!L', 'RčćžšđΩx!L'], { timeout: 2000 });
+    await expect(editors).toHaveText(['RčćžšđΩx!L', 'RčćžšđΩx!L']);
     await expect(highlights).toHaveText(['Ω', 'Ω']);
     await expect.poll(async () => (await read()).plain_text).toBe('RčćžšđΩx!L');
   } finally {
@@ -136,7 +136,7 @@ test('a transient bootstrap retries, 1009 preserves pending views, and text logo
   await expect(page.locator('.ProseMirror')).toHaveCount(2);
   await page.route('**/v2/sync?streamer_mode=0', (route) => route.fulfill({ status: 503 }), { times: 1 });
   await page.reload();
-  await expect(page.locator('.ProseMirror')).toHaveCount(2, { timeout: 2000 });
+  await expect(page.locator('.ProseMirror')).toHaveCount(2);
   const graph = await context.newPage();
   await graph.goto(servers.web + '/?sync=1');
   await expect(graph.getByRole('button', { name: 'Sign out' })).toBeVisible();

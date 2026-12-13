@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
+import { acknowledge, applyPull, emptyReplica, enqueue } from '@activity-logger/core/sync';
+import { PostgresActionStore } from '@activity-logger/core/postgres';
 import { startGraph } from './graph-worker.mjs';
 import { authorize, registerClient } from './query-worker.mjs';
 
 test('graph pull, visibility, CAS, hibernation and missed notifications', { timeout: 120000 }, async (t) => {
-  const { worker } = await startGraph(t, { tenantSync: true });
+  const { worker, db } = await startGraph(t, { tenantSync: true });
   const { origin } = worker;
   const reader = await authorize(t, worker, await registerClient(origin), 'graph:read');
   const bearer = { Authorization: 'Bearer ' + reader.tokens.access_token };
@@ -74,12 +76,16 @@ test('graph pull, visibility, CAS, hibernation and missed notifications', { time
     (await pull('?after=1')).entries.map((e) => e.seq),
     [2, 3, 4, 5, 6],
   );
-  await write('entity_update', {
+  const protect = {
+    operation_id: crypto.randomUUID(),
     entity_id,
     is_secret: true,
     base_revision: 1,
     source_sensor_id: 'classified',
-  });
+  };
+  const initial = applyPull(emptyReplica(snapshot.tenantId, snapshot.policyFingerprint), snapshot);
+  const pending = enqueue(initial, { operationId: protect.operation_id, action: 'entity_update', input: protect });
+  const receipt = await write('entity_update', protect);
   const restricted = await pull('?after=1&include_lazy=true', bearer);
   assert.notEqual(restricted.policyFingerprint, snapshot.policyFingerprint);
   assert.doesNotMatch(JSON.stringify(restricted), /classified|history|first/);
@@ -94,6 +100,26 @@ test('graph pull, visibility, CAS, hibernation and missed notifications', { time
   assert.deepEqual(await tick(restarted), { type: 'sync_tick', seq: 7 });
   restarted.close();
   assert.equal((await pull('?after=6')).entries[0].seq, 7);
+  // Reconnect with an unacknowledged operation and a cursor below the floor.
+  await new PostgresActionStore(db).compactSyncLog(snapshot.tenantId, 7);
+  const restored = applyPull(pending, await pull('?after=' + pending.cursor));
+  assert.equal(restored.cursor, 7);
+  assert.deepEqual(restored.outbox, pending.outbox);
+  assert.equal(applyPull(restored, snapshot), restored);
+  const [item] = restored.outbox;
+  const retry = await post(item.action, item.input);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), receipt);
+  assert.deepEqual(acknowledge(restored, item.operationId).outbox, []);
+  for (const as of [headers, bearer]) {
+    const recovered = await pull('?after=1', as);
+    assert.equal(recovered.mode, 'snapshot');
+    assert.equal(recovered.snapshotSeq, 7);
+    assert.equal(recovered.compactionFloorSeq, 7);
+    assert.deepEqual(recovered.snapshot.entities.map(e => e.entity_id), as === headers ? [entity_id] : []);
+    if (as === bearer) assert.doesNotMatch(JSON.stringify(recovered), /classified|history|first/);
+    assert.deepEqual((await pull('?after=7', as)).entries, []);
+  }
 });
 
 test('logout, policy expiry, revocation and credential rotation stop socket hints', { timeout: 120000 }, async (t) => {

@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { runCoreMigrations } from '@activity-logger/core/migrations';
 import { port, start, stopServers } from './harness';
 
-export async function startGraphServers() {
+export async function startGraphServers({ oauth = false } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 't4-browser-'));
   const url = new URL(process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres');
   const db = new Client({ connectionString: url.href });
@@ -40,6 +40,7 @@ export async function startGraphServers() {
     const config = JSON.parse(await readFile('../agent-access/wrangler.jsonc', 'utf8'));
     config.main = resolve('../agent-access', config.main);
     config.vars = { PUBLIC_ORIGIN: worker, GRAPH_ACTIONS_ENABLED: 'true', OWNER_ACCESS_CODE: code };
+    if (oauth) config.vars.ENABLE_DCR = 'true';
     config.hyperdrive = [
       { binding: 'GRAPH_DB', id: randomBytes(16).toString('hex'), localConnectionString: url.href },
     ];
@@ -60,7 +61,7 @@ export async function startGraphServers() {
         () => null,
       );
       await response?.body?.cancel();
-      if (response?.status === 401) return { web, code, stop };
+      if (response?.status === 401) return { web, worker, code, stop };
       await sleep(200);
     }
     throw Error('Graph preview failed to start');

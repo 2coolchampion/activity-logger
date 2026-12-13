@@ -73,7 +73,9 @@ function advance(s: DeletionState, event: Event, token: string) {
           impactToken: token,
           decisions: { a: 'keep_standalone', b: 'invalidate_everywhere' },
         }
-      : { kind: event, reference: extra };
+      : event === 'inspect' || event === 'cancel'
+        ? { kind: event, full: true }
+        : { kind: event, reference: extra };
   const result = deletionStep(s, command);
   if (event === 'cancel' || event === 'inspect' || result.status === 'stale_impact' || s.receipt)
     expect(result.state).toBe(s);
@@ -91,15 +93,25 @@ function advance(s: DeletionState, event: Event, token: string) {
 }
 test('bounded DFS depth 5 covers stale, cancel, mixed commit and retry', () => {
   const statuses = new Set<string>();
+  const outcomes = new Set<string>();
   function visit(s: DeletionState, token: string, depth: number) {
+    // Even at the depth bound a fresh inspection must allow a decision.
+    const retry = deletionStep(s, { kind: 'commit', operation_id: 'op',
+      impactToken: inspectDeletion(s, true).impactToken, decisions: {}, defaultDecision: 'keep_standalone' });
+    if (retry.status !== 'retired') throw Error('Deadlock at ' + JSON.stringify(s));
     if (!depth) return;
     for (const event of events) {
       const r = advance(s, event, token);
       statuses.add(r.status);
-      visit(r.state, event === 'inspect' ? inspectDeletion(s, true).impactToken : token, depth - 1);
+      if (s.receipt && event === 'commit' && r.status === 'retired') outcomes.add('replayed');
+      if (token && r.status === 'stale_impact') outcomes.add('backlink race');
+      if (token && r.status === 'cancelled') outcomes.add('abandoned');
+      const next = event === 'cancel' ? '' : event === 'inspect' ? inspectDeletion(s, true).impactToken : token;
+      visit(r.state, next, depth - 1);
     }
   }
   visit(seed, '', 5);
+  expect([...outcomes].sort()).toEqual(['abandoned', 'backlink race', 'replayed']);
   expect(statuses).toContain('retired');
   expect(statuses).toContain('stale_impact');
   for (const [full, streamer] of [
@@ -122,6 +134,10 @@ test('stateful backlink races seed 103104, 100 runs, up to 30 commands', () => {
             real.token = inspectDeletion(real.state, true).impactToken;
             model.fresh = true;
           }
+          if (event === 'cancel') {
+            real.token = '';
+            model.fresh = false;
+          }
           if (event === 'insert' || event === 'remove') {
             if (model.extra !== (event === 'insert')) model.fresh = false;
             model.extra = event === 'insert';
@@ -142,7 +158,7 @@ test('stateful backlink races seed 103104, 100 runs, up to 30 commands', () => {
         commands,
       ),
     ),
-    { seed: 103104, numRuns: 100 },
+    { seed: 103104, numRuns: 100, verbose: true },
   );
 });
 

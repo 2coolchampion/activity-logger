@@ -151,7 +151,11 @@ test('live peers, projection repair and restricted HTTP, sync and MCP', { timeou
       assert.equal((await response.json()).error, 'projection_pending');
     }
     assert.equal((await post('/v2/actions/text_search', { query: 'Ω' }, as)).status, 503);
-    assert.equal((await as.call('text_read', target)).isError, true);
+    for (const [name, input] of [['text_read', target], ['text_search', { query: 'Ω' }]]) {
+      const failure = await as.call(name, input);
+      assert.equal(failure.isError, true);
+      assert.doesNotMatch(JSON.stringify(failure), /Ω|snapshot_?bytes|anchor_?json|update_?bytes/i);
+    }
   }
   await db.query('DROP TRIGGER pause ON text_stream_commits');
   await Promise.all([first.wait(2), second.wait(2)]);
