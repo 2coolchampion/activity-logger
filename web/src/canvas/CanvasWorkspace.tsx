@@ -120,7 +120,9 @@ function Canvas({ hooks, journal, generation, library }: {
     observer.observe(stage.current!);
     return () => observer.disconnect();
   }, []);
-  useEffect(() => {
+  const activeLibrary = useRef(library);
+  useLayoutEffect(() => {
+    activeLibrary.current = library;
     if (library) {
       setPendingHistory(undefined);
       setHistory(library.history);
@@ -160,9 +162,15 @@ function Canvas({ hooks, journal, generation, library }: {
   const { items, byId } = preview.value;
   const [selected, select] = useState<string>();
   const [pins, pin] = useState<string[]>([]);
+  const [libraryFilter, setLibraryFilter] = useState('');
   const [opening, openAfterSync] = useState<string>();
   useLayoutEffect(() => {
     if (library?.refreshing) return;
+    if (library && query && query === libraryFilter &&
+        !items.some(item => item.traits.includes(query.slice(1)))) {
+      setLibraryFilter('');
+      dispatch({ type: 'escape' });
+    }
     peeks.move({ allowed: id => byId.has(id) });
     if (retiring && !byId.has(retiring)) retire(undefined);
     if (library) {
@@ -253,7 +261,9 @@ function Canvas({ hooks, journal, generation, library }: {
     if ((!library || !masked) && partner && byId.has(partner) && !focusIds.includes(id)) {
       setHistoryWrites(count => count + 1);
       void (library ? library.pair(partner, id) : coOpenHistory([partner, id]))
-        .then(setPendingHistory, () => {})
+        .then(pairs => {
+          if (activeLibrary.current === library) setPendingHistory(pairs);
+        }, () => {})
         .finally(() => setHistoryWrites(count => count - 1));
     }
     dispatch({ type: 'promote', id });
@@ -283,15 +293,17 @@ function Canvas({ hooks, journal, generation, library }: {
     return library ? <SourceContent library={library} item={library.byId.get(item.entityId)!} masked={masked}
       open={peeks.open} filter={filter} /> : <><HybridContent {...controls} item={item} center={center} />{miniApp(item)}</>;
   }
-  function filter(value: string) {
+  function filter(value: string, fromLibrary = true) {
+    setLibraryFilter(fromLibrary ? value : '');
     select(undefined);
     dispatch({ type: 'query', value });
   }
   return <>
     <nav aria-label="Canvas tools">
       <button onClick={search}>Search <kbd>⌘ K</kbd></button>
-      <input ref={input} aria-label="Search canvas" placeholder="Search notes, #traits, is:pinned…" value={query}
-        autoComplete="off" spellCheck={false} onChange={e => filter(e.target.value)}
+      <input ref={input} aria-label="Search canvas" placeholder="Search notes, #traits, is:pinned…"
+        value={library?.refreshing && libraryFilter === query ? '' : query}
+        autoComplete="off" spellCheck={false} onChange={e => filter(e.target.value, false)}
         onKeyDown={e => {
           if (mode === 'focus' || e.nativeEvent.isComposing || !placements.length) return;
           if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {

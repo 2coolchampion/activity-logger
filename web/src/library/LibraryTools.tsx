@@ -72,7 +72,7 @@ export function SourceContent({ library, item, masked, open, filter }: Props & {
         {source.kind} · {title(source)}</button>)}
     </div>}
     {!masked && library.online && <>
-      {!['turn', 'idea'].includes(item.kind) && <button disabled={busy || item.status === 'pending'} onClick={async () => {
+      {!['turn', 'idea'].includes(item.kind) && <button disabled={busy} onClick={async () => {
         setBusy(true);
         try {
           await library.client.invoke('enrichment_retry', {
@@ -81,7 +81,7 @@ export function SourceContent({ library, item, masked, open, filter }: Props & {
           library.refresh();
         } catch (error) { setMessage(failure(error)); }
         finally { setBusy(false); }
-      }}>{item.status === 'failed' ? 'Retry enrichment' : 'Refresh enrichment'}</button>}
+      }}>{item.status === 'failed' || item.status === 'pending' ? 'Retry enrichment' : 'Refresh enrichment'}</button>}
       <CandyEditor item={item} library={library} />
     </>}
     {message && <p role="alert">{message}</p>}

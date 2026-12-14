@@ -238,3 +238,133 @@ test('restricted login, lost chat receipt, ordered Peek and logout across tabs',
   await expect(page.locator('.peek')).toHaveCount(0);
   await expect(peer.locator('body')).not.toContainText('Field study');
 });
+
+test('silent socket checks keep the last safe offline copy and remove protected results on focus', async ({ page, context }) => {
+  await page.clock.install();
+  const note = source('text', 'Keep this note');
+  const photo = { ...source('image', 'Private harbor'), visual: {
+    palette: ['Vermilion'], style: 'Modern', composition: 'Radial',
+  } };
+  let items: Phase2Item[] = [note, photo];
+  const expires_at = new Date(Date.now() + 600000).toISOString();
+  let pause: Promise<void> | undefined;
+  await page.routeWebSocket('**/v2/sync/ws', () => {});
+  await page.route('**/v2/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const send = (json: unknown) => route.fulfill({ json });
+    if (path === '/v2/session') return send({ authenticated: true, tenant_id: 'owner', expires_at });
+    if (path === '/v2/actions') return send({ actions: [{ name: 'source_list' }] });
+    if (path.endsWith('/source_list')) {
+      await pause;
+      return send({ items, next: null });
+    }
+    return send({ hits: [hit(photo)] });
+  });
+  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await expect(page.locator('footer')).toContainText('Online');
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  const search = page.getByLabel('Search canvas');
+  await search.fill('remote-only');
+  const results = page.locator('[data-slot=cluster]');
+  await expect(results).toContainText('Private harbor');
+
+  // Going offline mid-poll must not destroy the authorized replica.
+  let resume!: () => void;
+  pause = new Promise(resolve => { resume = resolve; });
+  const pending = page.waitForRequest('**/v2/actions/source_list');
+  await page.clock.fastForward(60000);
+  await pending;
+  await expect(results).toContainText('Private harbor');
+  await expect(search).toBeFocused();
+  await context.setOffline(true);
+  await expect(page.locator('footer')).toContainText('Offline');
+  resume();
+  await page.reload();
+  await expect(page.locator('footer')).toContainText('Offline');
+  await search.fill('#vermilion');
+  await expect(results).toContainText('Private harbor');
+  await context.setOffline(false);
+  await expect(page.locator('footer')).toContainText('Online');
+
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('button', { name: 'Vermilion', exact: true }).click();
+  await expect(search).toHaveValue('#vermilion');
+  items = [{ ...note, text: 'Restricted projection' }];
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('.center')).toContainText('Restricted projection');
+  await expect(search).toHaveValue('');
+  await expect(page.locator('body')).not.toContainText('Private harbor');
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await expect(page.locator('.library-panel')).not.toContainText('Vermilion');
+  const response = page.waitForResponse('**/v2/actions/hybrid_search');
+  await search.fill('remote-only');
+  await response;
+  await expect(results).toHaveCount(0);
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator('footer')).toContainText('Offline');
+  await search.fill('#vermilion');
+  await expect(results).toHaveCount(0);
+});
+
+test('a session switch during a background list cannot publish or cache mixed sources', async ({ page, context }) => {
+  const original = source('text', 'First account');
+  const other = source('text', 'Second account');
+  const expires_at = new Date(Date.now() + 600000).toISOString();
+  let tenant_id = 'one';
+  let switching = false;
+  await page.routeWebSocket('**/v2/sync/ws', () => {});
+  await page.route('**/v2/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const send = (json: unknown) => route.fulfill({ json });
+    if (path === '/v2/session') return send({ authenticated: true, tenant_id, expires_at });
+    if (path === '/v2/actions') return send({ actions: [{ name: 'source_list' }] });
+    if (path.endsWith('/source_list')) {
+      if (switching) tenant_id = 'two';
+      return send({ items: [switching ? other : original], next: null });
+    }
+    return send({ hits: [] });
+  });
+  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await expect(page.locator('.center')).toContainText('First account');
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  switching = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByLabel('Owner code')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText('First account');
+  await expect(page.locator('body')).not.toContainText('Second account');
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByLabel('Owner code')).toBeVisible();
+});
+
+test('pending enrichment can be retried manually once per click against the displayed revision', async ({ page }) => {
+  const item: Phase2Item = { ...source('text', 'Interrupted'), revision: 7, status: 'pending' };
+  const expires_at = new Date(Date.now() + 600000).toISOString();
+  const retries: unknown[] = [];
+  let resume!: () => void;
+  const pending = new Promise<void>(resolve => { resume = resolve; });
+  await page.routeWebSocket('**/v2/sync/ws', () => {});
+  await page.route('**/v2/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    const send = (json: unknown) => route.fulfill({ json });
+    if (path === '/v2/session') return send({ authenticated: true, tenant_id: 'owner', expires_at });
+    if (path === '/v2/actions') return send({ actions: [{ name: 'source_list' }, { name: 'enrichment_retry' }] });
+    if (path.endsWith('/source_list')) return send({ items: [item], next: null });
+    if (path.endsWith('/enrichment_retry')) {
+      retries.push(route.request().postDataJSON());
+      await pending;
+      item.revision++;
+      return send({ entity_id: item.entity_id, revision: item.revision, status: item.status });
+    }
+    return send({ hits: [] });
+  });
+  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  const retry = page.getByRole('button', { name: 'Retry enrichment' });
+  await retry.click();
+  await expect(retry).toBeDisabled();
+  resume();
+  await expect(page.locator('.center')).toContainText('Revision 8');
+  await expect(retry).toBeEnabled();
+  expect(retries).toEqual([{ entity_id: item.entity_id, base_revision: 7, operation_id: expect.any(String) }]);
+});

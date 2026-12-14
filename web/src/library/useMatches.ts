@@ -21,7 +21,7 @@ export function useMatches(library: Library | undefined, masked: boolean, query:
   const key = JSON.stringify([query, focus]);
   useEffect(() => {
     setResult(undefined);
-    if (!library?.online || masked || (query ? !terms || terms.length > 512 : !focus)) return;
+    if (!library?.online || masked || (query ? !terms || terms.length > 512 : !focus || !library.byId.has(focus))) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       const api = libraryClient(controller.signal, library.refresh);

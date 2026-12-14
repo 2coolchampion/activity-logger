@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { clearAllReplicas, clearTextQueues, openReplica, partitionChannel } from '../sync/replica-db';
+import { PartitionChanged, clearAllReplicas, clearTextQueues, openReplica, partitionChannel } from '../sync/replica-db';
 import { enforceExpiry } from '../text-access';
 import { clearLibrary, libraryEpoch, libraryTransaction, recordPair, replaceLibrary, type LibrarySnapshot } from './cache';
 import { libraryClient, listSources, type Client } from './client';
@@ -16,6 +16,13 @@ export type Library = State & ReturnType<typeof projectLibrary> & {
   pair: (a: string, b: string) => ReturnType<typeof recordPair>;
 };
 
+function restrictedSession(auth: Awaited<ReturnType<Client['session']>>) {
+  if (auth?.authenticated !== true || typeof auth.tenant_id !== 'string' || !auth.tenant_id || auth.allow_secret) return;
+  const expires = Date.parse(auth.expires_at);
+  if (!(expires > Date.now())) return;
+  return { session: JSON.stringify([auth.tenant_id, expires]), expires };
+}
+
 function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void) {
   let current: State | undefined;
   let stopped = false;
@@ -30,7 +37,7 @@ function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (mes
     request?.abort();
     clearTimeout(reconnect);
     if (socket) {
-      socket.onclose = null;
+      socket.onopen = socket.onmessage = socket.onclose = null;
       socket.close();
       socket = undefined;
     }
@@ -60,34 +67,27 @@ function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (mes
     if (status === 401) forget('Access changed. Sign in again.');
     else void checkAccess();
   });
-  async function checkAccess() {
-    if (stopped || !current?.online || !navigator.onLine) return;
-    try {
-      const api = libraryClient(lifetime.signal);
-      const auth = await api.session();
-      if (JSON.stringify([auth.tenant_id, Date.parse(auth.expires_at)]) !== current.session ||
-        !(await api.discover()).actions.some(action => action.name === 'source_list'))
-        forget('Library access ended.');
-    } catch (error) {
-      if (error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403))
-        forget('Access ended.');
-    }
+  function checkAccess() {
+    if (!request && current?.online && navigator.onLine) void pull(true);
   }
   const timer = setInterval(checkAccess, 60000);
   lifetime.signal.addEventListener('abort', () => clearInterval(timer));
   window.addEventListener('focus', checkAccess, { signal: lifetime.signal });
-  function listen() {
+  function listen(reconnecting = false) {
     if (socket || stopped || !navigator.onLine) return;
     const url = new URL('/v2/sync/ws', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socket = new WebSocket(url);
+    // Pull after the subscription resumes so events missed during the handshake
+    // are covered, without clearing the Canvas on each failed connection attempt.
+    if (reconnecting) socket.onopen = () => void refresh();
     socket.onmessage = ({ data }) => {
       if (data !== 'pong') void refresh();
     };
     socket.onclose = event => {
       socket = undefined;
       if (event.code === 1008) return forget('Access ended.');
-      if (!stopped && navigator.onLine) reconnect = setTimeout(() => void refresh(), 3000);
+      if (!stopped && navigator.onLine) reconnect = setTimeout(() => listen(true), 3000);
     };
   }
   function show(next: State) {
@@ -96,41 +96,45 @@ function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (mes
     publish(next);
     deadline = enforceExpiry(next.expires, () => forget('Session expired. Sign in again.'));
   }
-  async function refresh() {
+  function withdraw() {
+    sessionStorage.removeItem(key);
+    if (current) publish({ ...current, items: [], history: [], online: false, refreshing: true });
+  }
+  function refresh() { return pull(false); }
+  async function pull(background: boolean) {
     if (stopped) return;
-    request?.abort();
+    if (navigator.onLine) request?.abort();
+    else disconnect();
     request = new AbortController();
     const { signal } = request;
-    const api = libraryClient(signal);
+    // A stalled background request must not block all future checks.
+    const api = libraryClient(background ? AbortSignal.any([signal, AbortSignal.timeout(55000)]) : signal);
+    let preserveCache = background;
     try {
       // A disconnected sign-out clears the replica immediately. Never resume
       // that cookie on a reload while the server logout is still pending.
       if (localStorage.getItem(pendingLogout))
         return forget('Signed out locally. Sign in again to open the library.', false);
       if (!navigator.onLine) {
-        disconnect();
         const cached = await libraryTransaction(db);
-        if (stopped || navigator.onLine) return;
+        if (signal.aborted || navigator.onLine) return;
         if (cached && cached.expires <= Date.now()) return forget('Session expired. Connect to sign in.');
         if (!cached || cached.refreshing || cached.session !== sessionStorage.getItem(key))
           return forget('Connect to sign in.', false);
         show({ ...cached, online: false, actions: [], refreshing: false });
         return;
       }
-      // Withdraw old content immediately. Keep navigation while the replacement
-      // is verified, including during a reconnect or multi-page refresh.
-      if (current) publish({ ...current, items: [], history: [], online: false, refreshing: true });
+      // Explicit invalidations and reconnects withdraw content immediately.
+      // Routine checks leave the last authorized snapshot usable while offline.
+      if (!background) withdraw();
       const epoch = await libraryEpoch(db);
       if (signal.aborted) return;
-      // Fence an offline reload during reauthorization. No revoked content
-      // should be recoverable if connectivity drops halfway through a pull.
-      await libraryTransaction(db, old => old && ({ ...old, items: [], refreshing: true }), epoch);
-      const auth = await api.session();
-      const expires = Date.parse(auth.expires_at);
+      const fence = () => libraryTransaction(db, old => old && ({ ...old, items: [], refreshing: true }), epoch);
+      if (!background) await fence();
+      const identity = restrictedSession(await api.session());
       if (signal.aborted) return;
-      if (!auth.authenticated || !auth.tenant_id || !(expires > Date.now()) || auth.allow_secret)
-        return forget('Sign in with restricted graph access.');
-      const session = JSON.stringify([auth.tenant_id, expires]);
+      if (!identity) return forget('Sign in with restricted graph access.');
+      const { session, expires } = identity;
       if (current && current.session !== session) return forget('Session changed. Sign in again.');
       const actions = (await api.discover()).actions.map(action => action.name);
       if (signal.aborted) return;
@@ -138,15 +142,33 @@ function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (mes
       listen();
       const items = await listSources(api);
       if (signal.aborted) return;
+      // Protection and derived metadata can change without a source revision.
+      const unchanged = background && JSON.stringify(current?.items) === JSON.stringify(items);
+      if (background && !unchanged) {
+        preserveCache = false;
+        withdraw();
+        await fence();
+        if (signal.aborted) return;
+      }
+      // Cookies may have changed between pages. Never cache a mixed-account pull.
+      const confirmed = restrictedSession(await api.session());
+      if (signal.aborted) return;
+      if (confirmed?.session !== session) return forget('Session changed. Sign in again.');
+      if (unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions)) return;
       const snapshot = await libraryTransaction(db, old => replaceLibrary(old, session, expires, items), epoch);
       if (signal.aborted || !snapshot) return;
       sessionStorage.setItem(key, session);
       show({ ...snapshot, actions, online: true, refreshing: false });
     } catch (error) {
       if (!signal.aborted) {
-        const signedOut = error instanceof Error && 'status' in error && error.status === 401;
-        forget(signedOut ? 'Sign in to open your private library.' : 'Library unavailable. Sign in or reconnect.');
+        if (error instanceof PartitionChanged) return forget('Session changed. Sign in again.', false);
+        const status = error instanceof Error && 'status' in error ? error.status : undefined;
+        if (preserveCache && (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError') ||
+          status === 429 || (typeof status === 'number' && status >= 500))) return;
+        forget(status === 401 ? 'Sign in to open your private library.' : 'Library unavailable. Sign in or reconnect.');
       }
+    } finally {
+      if (request?.signal === signal) request = undefined;
     }
   }
   async function logout() {
