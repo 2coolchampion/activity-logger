@@ -13,7 +13,7 @@ import {
   recallGate,
   type RetrievalTrial,
 } from '../src/index.ts';
-import { PostgresActionStore } from '../src/postgres/index.ts';
+import { cleanExpiredPublications, PostgresActionStore } from '../src/postgres/index.ts';
 import { runCoreMigrations } from '../src/migrations/index.ts';
 
 const connectionString = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres';
@@ -434,4 +434,155 @@ test('failed canary stays on the measured model and generic writes cannot mutate
     health: 'failed',
     audit: expect.arrayContaining([expect.objectContaining({ event: 'canary_failed' })]),
   });
+});
+
+test('dispatch rechecks graph visibility after media preparation', async () => {
+  const r = await attach('late-secret', 'audio/mp4');
+  const sent = vi.fn();
+  const prepared = vi.fn();
+  p.transcribe = async (_, authorize) => {
+    await peer.query('UPDATE entities SET is_secret=true WHERE entity_id=$1', [r.entity_id]);
+    prepared();
+    await authorize();
+    sent();
+    return { text: 'private', language: 'en' };
+  };
+  await expect(processReceipt(r)).rejects.toThrow();
+  expect(prepared).toHaveBeenCalledOnce();
+  expect(sent).not.toHaveBeenCalled();
+});
+
+test('stale running enrichment can be replayed once and the old attempt cannot finish over it', async () => {
+  const r = await attach('interrupted', 'audio/mp4');
+  const id = String(r.job_id);
+  const other = new PostgresActionStore(peer, p);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const reclaimed = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  let attempts = 0;
+  p.transcribe = async () => {
+    if (++attempts === 1) {
+      entered.resolve();
+      await release.promise;
+      return { text: 'obsolete', language: 'en' };
+    }
+    reclaimed.resolve();
+    await finish.promise;
+    return { text: 'replacement', language: 'en' };
+  };
+  const original = processReceipt(r);
+  await Promise.race([entered.promise, original]);
+  await other.processPhase2Job(auth, id);
+  expect(attempts).toBe(1);
+  await peer.query("UPDATE source_jobs SET started_at=now()-interval '6 minutes' WHERE job_id=$1", [id]);
+  expect(await call('source_get', { entity_id: r.entity_id }, auth, other)).toMatchObject({
+    item: { status: 'failed' },
+  });
+  expect(await call('source_list', {}, auth, other)).toMatchObject({ items: [{ status: 'failed' }] });
+  const replacement = other.processPhase2Job(auth, id);
+  try {
+    await Promise.race([reclaimed.promise, replacement]);
+    release.resolve();
+    await expect(original).rejects.toThrow();
+  } finally {
+    release.resolve();
+    finish.resolve();
+    await replacement;
+  }
+  expect(attempts).toBe(2);
+  expect(await call('source_get', { entity_id: r.entity_id })).toMatchObject({
+    item: { status: 'ready', text: 'replacement' },
+  });
+});
+
+test('manual retry fences the old job and retains semantic matches through failed refresh', async () => {
+  p.embedding = { model: '@cf/google/embeddinggemma-2', version: 'v1', dimensions: 512 };
+  p.embed = async () => vector(0);
+  const first = await call('import_text', { ...source('first'), text: 'red' });
+  const second = await call('import_text', { ...source('second'), text: 'blue' });
+  await processReceipt(first);
+  await processReceipt(second);
+  const entity_id = first.entity_id;
+  const refresh = await call('enrichment_retry', { ...op(), entity_id, base_revision: 2 });
+  const current = await call('enrichment_retry', { ...op(), entity_id, base_revision: 3 });
+  const matches = { hits: [{ entity_id: second.entity_id }] };
+  expect(await call('recommend', { entity_id })).toMatchObject(matches);
+  p.embed = vi.fn(async () => {
+    throw Error('offline');
+  });
+  await processReceipt(refresh);
+  expect(p.embed).not.toHaveBeenCalled();
+  await processReceipt(current);
+  expect(await call('source_get', { entity_id })).toMatchObject({ item: { status: 'failed' } });
+  expect(await call('recommend', { entity_id })).toMatchObject(matches);
+  expect(await call('recommend', { entity_id: second.entity_id })).toMatchObject({ hits: [{ entity_id }] });
+});
+
+test('new projected text keeps the locked manual image and its lineage', async () => {
+  const image = await attach('manual');
+  const { entity_id } = await call('entity_create', op());
+  const patch = (base_revision: number) =>
+    call('text_patch', { ...op(), entity_id, base_revision, start_utf16: 0, end_utf16: 0, text: 'x' });
+  await patch(0);
+  await call('enrichment_retry', { ...op(), entity_id, base_revision: 1, text_revision: 1 });
+  const locked = await call('candy_set', {
+    ...op(),
+    entity_id,
+    base_revision: 1,
+    image_id: image.entity_id,
+    material: 'glass',
+  });
+  await patch(1);
+  await call('enrichment_retry', { ...op(), entity_id, base_revision: locked.revision, text_revision: 2 });
+  expect(await call('source_get', { entity_id })).toMatchObject({
+    item: { text: 'xx', candy: { locked: true, material: 'glass', private_asset: true } },
+  });
+  expect(await store.resolveMedia(auth, String(entity_id), 'candy')).toMatchObject({
+    sha256: 'a'.repeat(64),
+  });
+  await expect(
+    call('candy_generate', { ...op(), entity_id, base_revision: locked.revision }),
+  ).rejects.toBeInstanceOf(ActionConflictError);
+  await expect(
+    call('source_get', { entity_id }, { ...auth, excludedEntityIds: [String(image.entity_id)] }),
+  ).rejects.toThrow();
+});
+
+test('maintenance removes only proven expired publications, preserving dedup, history, Candy and live stages', async () => {
+  const publishers = new Map<string, string>();
+  async function stage(letter: string) {
+    const sha256 = letter.repeat(64);
+    const r = await call('media_stage', { ...op(), sha256, size: 25, mime: 'image/png' });
+    publishers.set(sha256, String(r.upload_id));
+    return r.upload_id;
+  }
+  await attach('shared');
+  await stage('a');
+  await stage('b');
+  await stage('c');
+  await stage('d');
+  await stage('e');
+  await stage('f');
+  await db.query("UPDATE media_staging SET expires_at=now()-interval '2 days'");
+  await stage('c');
+  publishers.delete('d');
+  await db.query("UPDATE source_originals SET original=jsonb_build_object('sha256',$1::text)", [
+    'e'.repeat(64),
+  ]);
+  await db.query("UPDATE source_documents SET candy_asset=jsonb_build_object('sha256',$1::text)", [
+    'f'.repeat(64),
+  ]);
+  const bucket = {
+    disabled: async () => true,
+    publisher: async (_: string, digest: string) => publishers.get(digest) ?? null,
+    remove: vi.fn(async () => {}),
+  };
+  await expect(
+    cleanExpiredPublications(db, { ...bucket, disabled: async () => false }, true),
+  ).rejects.toThrow();
+  expect(await cleanExpiredPublications(db, bucket)).toEqual({ eligible: 1, removed: 0 });
+  expect(bucket.remove).not.toHaveBeenCalled();
+  expect(await cleanExpiredPublications(db, bucket, true)).toEqual({ eligible: 1, removed: 1 });
+  expect(bucket.remove).toHaveBeenCalledExactlyOnceWith(auth.tenantId, 'b'.repeat(64));
 });

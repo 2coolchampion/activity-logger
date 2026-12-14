@@ -199,6 +199,7 @@ export async function publish(media: R2Bucket, intent: UploadIntent, now = Date.
   const target = original(intent.tenantId, intent.sha256);
   const saved = await media.put(target, pinned.body, {
     sha256: intent.sha256, onlyIf: new Headers({ 'If-None-Match': '*' }),
+    customMetadata: { publisher: intent.uploadId },
     httpMetadata: { contentType: storedMime(intent.mime) },
   }) ?? await media.head(target);
   requireMedia(saved?.size === count && saved.httpMetadata?.contentType === storedMime(intent.mime));

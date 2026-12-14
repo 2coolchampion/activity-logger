@@ -26,6 +26,7 @@ interface Job {
   reserved: string;
   document_revision: string;
   created_at: Date;
+  attempt: string;
 }
 const text = z
   .string()
@@ -63,10 +64,12 @@ async function snapshot(g: PhaseGraph, p: Phase2Provider, job: Job) {
   }
   if (
     !(
-      await g.db.query("SELECT 1 FROM source_jobs WHERE tenant_id=$1 AND job_id=$2 AND state='running'", [
-        g.tenant,
-        job.job_id,
-      ])
+      await g.db.query(
+        `SELECT 1 FROM source_jobs WHERE tenant_id=$1 AND job_id=$2 AND state='running'
+        AND started_at=$3::timestamptz
+        AND (kind<>'enrich' OR started_at >= clock_timestamp()-interval '5 minutes')`,
+        [g.tenant, job.job_id, job.attempt],
+      )
     ).rowCount
   )
     throw new ActionForbiddenError();
@@ -74,11 +77,15 @@ async function snapshot(g: PhaseGraph, p: Phase2Provider, job: Job) {
 }
 async function claim(g: PhaseGraph, p: Phase2Provider, id: string) {
   const { actorId, connection, credentialEpoch } = g.auth;
+  // Keep Postgres microseconds intact. A reclaimed job keeps its public ID,
+  // but only the current start timestamp may dispatch or commit.
   const job = (
     await g.db.query<Job>(
       `UPDATE source_jobs SET state='running',started_at=clock_timestamp()
-    WHERE tenant_id=$1 AND job_id=$2 AND actor_id=$3 AND connection_id=$4 AND epoch=$5 AND state='pending'
-    RETURNING *`,
+    WHERE tenant_id=$1 AND job_id=$2 AND actor_id=$3 AND connection_id=$4 AND epoch=$5
+    AND (state='pending' OR (kind='enrich' AND state='running'
+      AND coalesce(started_at,created_at) < clock_timestamp()-interval '5 minutes'))
+    RETURNING *,started_at::text AS attempt`,
       [g.tenant, id, actorId, connection.id, credentialEpoch],
     )
   ).rows[0];
@@ -96,7 +103,7 @@ async function visualClaim(g: PhaseGraph, doc: Document, id: string) {
     await g.db.query(
       `INSERT INTO visual_cache(tenant_id,digest,claim,expires_at)
     VALUES($1,$2,$3,clock_timestamp()+interval '2 minutes')
-    ON CONFLICT(tenant_id,digest) DO UPDATE SET claim=excluded.claim,expires_at=excluded.expires_at
+    ON CONFLICT(tenant_id,digest) DO UPDATE SET claim=excluded.claim,expires_at=excluded.expires_at,facts=NULL
     WHERE visual_cache.expires_at<clock_timestamp() RETURNING claim`,
       [g.tenant, doc.digest, id],
     )
@@ -120,6 +127,9 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
       await snapshot(g, p, job);
       return g.tenant;
     });
+  const authorize = async () => {
+    await check();
+  };
   const facts: Facts = {};
   const s = space(p);
   const vectors = new Map<string, string>();
@@ -130,9 +140,9 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
     if (!s || ('image' in input && s.dimensions !== 512)) return;
     await check();
     try {
-      vectors.set(key, vector(await p.embed!(input, s.model), s.dimensions));
+      vectors.set(key, vector(await p.embed!(input, s.model, authorize), s.dimensions));
     } catch {
-      if (doc?.item.kind === 'text') failed = true;
+      if (doc?.item.kind === 'text' || doc?.item.verified_at) failed = true;
     }
   }
   try {
@@ -144,19 +154,24 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
         : config.policy.prompt +
           '\n' +
           (doc!.item.text || JSON.stringify(doc!.item.visual ?? {})).slice(0, 4096);
-      result = await p.generate!({
-        tenantId: await check(),
-        model: job.model,
-        prompt,
-        canary,
-        maxCostMicros: Number(job.reserved),
-        jobId: id,
-      });
+      result = await p.generate!(
+        {
+          tenantId: await check(),
+          model: job.model,
+          prompt,
+          canary,
+          maxCostMicros: Number(job.reserved),
+          jobId: id,
+        },
+        authorize,
+      );
       failed = !passesCanary(result, config.policy);
     } else if (doc) {
       switch (doc.item.kind) {
         case 'voice':
-          facts.voice = transcript.parse(await p.transcribe!(asset(doc, await check(), 'original')));
+          facts.voice = transcript.parse(
+            await p.transcribe!(asset(doc, await check(), 'original'), authorize),
+          );
           await embed('self', { text: facts.voice.text });
           break;
         case 'image': {
@@ -168,7 +183,7 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
           ownsCache = cache.owned;
           if (ownsCache) {
             await check();
-            facts.visual = visualMeta.parse(await p.visual!(image));
+            facts.visual = visualMeta.parse(await p.visual!(image, authorize));
           } else {
             let cached = cache.facts;
             for (let retry = 0; !cached && retry < 10; retry++) {
@@ -191,7 +206,10 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
         case 'conversation': {
           await check();
           facts.ideas = ideas.parse(
-            await p.distill!(turns.map((t) => ({ id: t.entity_id, role: t.item.role!, text: t.item.text }))),
+            await p.distill!(
+              turns.map((t) => ({ id: t.entity_id, role: t.item.role!, text: t.item.text })),
+              authorize,
+            ),
           );
           const ids = new Set(turns.map((t) => t.entity_id));
           if (facts.ideas.some((i) => i.turn_ids.some((t) => !ids.has(t)))) throw Error('Unknown turn');
@@ -250,6 +268,11 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
           ({ image: 'vlm', voice: 'whisper', conversation: 'distill' } as Record<string, string>)[
             current.item.kind
           ] ?? 'embedding';
+        if (facts.voice && facts.voice.text !== current.item.text)
+          await g.db.query('DELETE FROM source_vectors WHERE tenant_id=$1 AND entity_id=$2', [
+            g.tenant,
+            current.entity_id,
+          ]);
         Object.assign(
           current.item,
           {
@@ -298,11 +321,13 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
       current.item.revision = await g.advance(current.entity_id, current.item.revision);
       await g.save(current);
     }
-    await g.db.query('UPDATE source_jobs SET state=$3 WHERE tenant_id=$1 AND job_id=$2', [
-      g.tenant,
-      id,
-      failed ? 'failed' : 'ready',
-    ]);
+    const done = await g.db.query(
+      `UPDATE source_jobs SET state=$3 WHERE tenant_id=$1 AND job_id=$2
+       AND state='running' AND started_at=$4::timestamptz
+       AND (kind<>'enrich' OR started_at >= clock_timestamp()-interval '5 minutes')`,
+      [g.tenant, id, failed ? 'failed' : 'ready', job.attempt],
+    );
+    requireMatch(done.rowCount, 1);
     if (!p.enabled() || !(await p.consent?.(g.auth))) throw new ActionForbiddenError();
   });
 }

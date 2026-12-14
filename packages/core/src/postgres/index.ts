@@ -1,3 +1,4 @@
+export { cleanExpiredPublications } from './phase2-cleanup.ts';
 import type { Phase2Provider, MediaVariant } from '../index.ts';
 import { phase2Store } from './phase2.ts';
 import { containerStore } from './containers.ts';

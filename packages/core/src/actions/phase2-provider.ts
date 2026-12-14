@@ -14,6 +14,8 @@ export interface PrivateAsset {
   mime: string;
 }
 export type EmbeddingModel = '@cf/google/embeddinggemma-2' | '@cf/baai/bge-m3';
+/** Invoke after all asynchronous preparation, immediately before external dispatch. */
+type AuthorizeDispatch = () => Promise<void>;
 export interface Phase2Provider {
   enabled(): boolean;
   /** Live independent consent checks. Missing callbacks deny. */
@@ -27,22 +29,33 @@ export interface Phase2Provider {
     asset: PrivateAsset & { entityId: string; variant: MediaVariant },
   ): Promise<{ url: string; mime: string }>;
   storeSvg?(asset: PrivateAsset, svg: string): Promise<void>;
-  transcribe?(asset: PrivateAsset): Promise<{ text: string; language: string }>;
-  visual?(asset: PrivateAsset): Promise<{ palette: string[]; style: string; composition: string }>;
+  transcribe?(asset: PrivateAsset, authorize: AuthorizeDispatch): Promise<{ text: string; language: string }>;
+  visual?(
+    asset: PrivateAsset,
+    authorize: AuthorizeDispatch,
+  ): Promise<{ palette: string[]; style: string; composition: string }>;
   distill?(
     turns: { id: string; role: string; text: string }[],
+    authorize: AuthorizeDispatch,
   ): Promise<{ text: string; turn_ids: string[] }[]>;
   /** Provide only after recall gate passes. Images must be bounded derivatives. */
   embedding?: { model: EmbeddingModel; version: string; dimensions: 512 | 1024 };
-  embed?(input: { text: string } | { image: PrivateAsset }, model: EmbeddingModel): Promise<number[]>;
-  generate?(input: {
-    tenantId: string;
-    model: string;
-    prompt: string;
-    canary: boolean;
-    maxCostMicros: number;
-    jobId: string;
-  }): Promise<{
+  embed?(
+    input: { text: string } | { image: PrivateAsset },
+    model: EmbeddingModel,
+    authorize: AuthorizeDispatch,
+  ): Promise<number[]>;
+  generate?(
+    input: {
+      tenantId: string;
+      model: string;
+      prompt: string;
+      canary: boolean;
+      maxCostMicros: number;
+      jobId: string;
+    },
+    authorize: AuthorizeDispatch,
+  ): Promise<{
     sha256: string;
     httpStatus: number;
     transparent: boolean;

@@ -18,9 +18,17 @@ import type { PostgresActionStore } from './index.ts';
 import { lockSequence, type SyncWriter } from './sync-write.ts';
 import { PhaseGraph, permitted, requireMatch } from './phase2-graph.ts';
 import { changeCandy, control, requireAdmin } from './phase2-candy.ts';
-import { asset, stage, ingest, enqueue, backfill, upload } from './phase2-ingest.ts';
+import { asset, stage, ingest, refresh, backfill, upload } from './phase2-ingest.ts';
 import { processJob } from './phase2-jobs.ts';
 import { search, space, vector } from './phase2-search.ts';
+
+// waitUntil may end without a final transaction. Surface a retryable state
+// on the next authorized read without letting a read mutate the journal.
+const status = `CASE WHEN d.item->>'status'='pending' AND NOT EXISTS (
+  SELECT FROM source_jobs j WHERE j.tenant_id=d.tenant_id AND j.entity_id=d.entity_id
+    AND j.generation=d.generation AND j.kind='enrich' AND j.state IN ('pending','running')
+    AND coalesce(j.started_at,j.created_at) >= clock_timestamp()-interval '5 minutes'
+) THEN jsonb_set(d.item,'{status}','"failed"') ELSE d.item END AS item`;
 
 const adminActions = ['candy_configure', 'candy_propose', 'candy_rollback'];
 export function phase2Store(db: Client, store: PostgresActionStore, writer: SyncWriter, p: Phase2Provider) {
@@ -68,7 +76,7 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
       const limit = Number(i.limit);
       const { rows } = await db.query(
         permitted +
-          ` SELECT item FROM permitted WHERE ($3::uuid IS NULL OR entity_id>$3)
+          ` SELECT ${status} FROM permitted d WHERE ($3::uuid IS NULL OR entity_id>$3)
         ORDER BY entity_id LIMIT $4`,
         [...g.permissions, i.after, limit + 1],
       );
@@ -79,9 +87,17 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
     }
     if (name === 'enrichment_retry' && i.text_revision)
       return backfill(g, p, String(i.entity_id), Number(i.base_revision), Number(i.text_revision));
+    if (name === 'source_get') {
+      const row = (
+        await db.query(permitted + ` SELECT ${status} FROM permitted d WHERE entity_id=$3`, [
+          ...g.permissions,
+          i.entity_id,
+        ])
+      ).rows[0];
+      if (!row) throw new ActionNotFoundError();
+      return { item: row.item, children: (await g.children(i.entity_id)).map((c) => c.item) };
+    }
     const doc = await g.document(String(i.entity_id));
-    if (name === 'source_get')
-      return { item: doc.item, children: (await g.children(doc.entity_id)).map((c) => c.item) };
     if (name === 'media_read') {
       if (!p.read) throw new ActionForbiddenError();
       const variant = i.variant;
@@ -93,9 +109,8 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
     if (name === 'enrichment_retry') {
       if (doc.parent_id) throw new ActionValidationError();
       if (!(await p.consent?.(g.auth))) throw new ActionForbiddenError();
-      doc.generation = crypto.randomUUID();
       doc.item.revision = await g.advance(doc.entity_id, doc.item.revision);
-      return enqueue(g, p, doc);
+      return refresh(g, p, doc);
     }
     throw new ActionNotFoundError();
   }
@@ -143,7 +158,11 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
       if (s && (await p.consent?.(verified))) {
         check(verified);
         try {
-          const value = vector(await p.embed!({ text: String(i.query) }, s.model), s.dimensions);
+          const authorize = () =>
+            transaction(auth, '', false, async (g) => {
+              if (!(await p.consent?.(g.auth))) throw new ActionForbiddenError();
+            });
+          const value = vector(await p.embed!({ text: String(i.query) }, s.model, authorize), s.dimensions);
           return { space: JSON.stringify(s), value };
         } catch {
           return;

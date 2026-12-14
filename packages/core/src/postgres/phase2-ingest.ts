@@ -110,7 +110,26 @@ export function document(
 export function receipt(doc: Document, job_id?: string) {
   return { entity_id: doc.entity_id, revision: doc.item.revision, status: doc.item.status, job_id };
 }
-export async function enqueue(g: PhaseGraph, p: Phase2Provider, doc: Document) {
+// Rebind only vectors from the exact snapshot being refreshed. Replacement
+// imports and changed projections must never revive an earlier embedding.
+export async function refresh(g: PhaseGraph, p: Phase2Provider, doc: Document) {
+  const previous = doc.generation;
+  doc.generation = crypto.randomUUID();
+  await g.db.query(
+    'UPDATE source_vectors SET generation=$4 WHERE tenant_id=$1 AND entity_id=$2 AND generation=$3',
+    [g.tenant, doc.entity_id, previous, doc.generation],
+  );
+  return enqueue(g, p, doc);
+}
+async function enqueue(g: PhaseGraph, p: Phase2Provider, doc: Document) {
+  await g.db.query(
+    `WITH superseded AS (
+      UPDATE source_jobs SET state='failed' WHERE tenant_id=$1 AND entity_id=$2
+      AND kind='enrich' AND state IN ('pending','running') RETURNING job_id
+    ) DELETE FROM visual_cache WHERE tenant_id=$1 AND claim IN (SELECT job_id FROM superseded)
+      AND facts IS NULL`,
+    [g.tenant, doc.entity_id],
+  );
   const external = doc.item.kind !== 'text' || !!space(p);
   const allowed = external && g.auth.scopes.includes('graph:read') && (await p.consent?.(g.auth));
   doc.item.status = allowed ? 'pending' : external ? 'failed' : 'ready';
@@ -278,6 +297,18 @@ export async function backfill(
     text: projection.plain_text,
     source_ids: [],
   });
+  const prior = (
+    await g.db.query<Document & { stream_revision: string }>(
+      'SELECT * FROM source_documents WHERE tenant_id=$1 AND entity_id=$2 AND stream_revision IS NOT NULL',
+      [g.tenant, id],
+    )
+  ).rows[0];
+  if (prior && Number(prior.stream_revision) === textRevision && prior.item.text === doc.item.text)
+    return refresh(g, p, await g.document(id));
+  if (prior?.item.candy?.locked) {
+    doc.item.candy = prior.item.candy;
+    doc.candy_asset = prior.candy_asset;
+  } else if (prior?.item.candy) await g.trait(id, '#candy', { locked: false, private_asset: false });
   const result = await enqueue(g, p, doc);
   await g.db.query('UPDATE source_documents SET stream_revision=$3 WHERE tenant_id=$1 AND entity_id=$2', [
     g.tenant,

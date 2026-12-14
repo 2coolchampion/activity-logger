@@ -16,7 +16,7 @@ const phase2 = new Set<string>(phase2ActionModule.actions.map(action => action.n
 
 export async function graphActions(env: Bindings, db: Hyperdrive, auth: ActionAuthContext,
   ctx: ExecutionContext, sync = false) {
-  const provider = phase2Provider(env, auth);
+  const provider = phase2Provider(env, auth, true);
   const active = async () => provider.enabled() && !(await env.MEDIA?.head('control/disabled'));
   const enabled = await active().catch(() => false);
   const admin = enabled && auth.scopes.includes('graph:write') && await provider.admin?.(auth).catch(() => false);
@@ -46,7 +46,9 @@ export async function graphActions(env: Bindings, db: Hyperdrive, auth: ActionAu
       if (name === 'media_stage' && env.MEDIA) ctx.waitUntil(sweep(env.MEDIA).catch(() => undefined));
       // Receipts may be retried after the caller lost the response. The store
       // claims jobs atomically and verifies the connection again at completion.
-      if (typeof result.job_id === 'string') ctx.waitUntil(process(result.job_id).catch(() => undefined));
+      if (typeof result.job_id === 'string') ctx.waitUntil(process(result.job_id).catch(() => {
+        console.warn('Phase 2 job interrupted. Check source status before retrying.');
+      }));
     }
     return { result, seq };
   }
