@@ -1,3 +1,5 @@
+import { trace } from './phase3-trace.ts';
+import { pinCandy } from './phase3-candy.ts';
 import {
   ActionForbiddenError,
   ActionNotFoundError,
@@ -24,7 +26,7 @@ export async function book(g: PhaseGraph) {
       `SELECT b.data_jsonb state,p.data_jsonb policy
     FROM traits b JOIN traits p USING(tenant_id,entity_id) JOIN managed_trait_schemas m
       ON m.tenant_id=b.tenant_id AND m.trait_name=b.trait_name
-    WHERE b.tenant_id=$1 AND b.trait_name='#playbook' AND p.trait_name='#policy'`,
+    WHERE b.tenant_id=$1 AND b.trait_name='#playbook' AND p.trait_name='#policy' AND b.scope_key='global' AND p.scope_key='global' AND b.data_jsonb ? 'active_model_id'`,
       [g.tenant],
     )
   ).rows[0];
@@ -73,10 +75,26 @@ export async function control(
       ORDER BY t.created_at DESC LIMIT 50`,
       [...g.permissions, entity_id],
     );
+    let visibleHealth = health;
+    if (health === 'pending' && (await p.phase3Enabled?.(g.auth))) {
+      const pending = (
+        await g.db.query(
+          `SELECT job_id,created_at FROM source_jobs WHERE tenant_id=$1 AND entity_id=$2
+       AND generation=$3 AND kind='canary' AND runtime_plan IS NOT NULL`,
+          [g.tenant, entity_id, current.state.trial],
+        )
+      ).rows[0];
+      if (
+        !pending ||
+        Date.now() - pending.created_at.getTime() > 300000 ||
+        !(await trace(g, pending.job_id)).valid
+      )
+        visibleHealth = 'failed';
+    }
     return {
       entity_id,
       revision,
-      health,
+      health: visibleHealth,
       previous_model_id,
       active_model_id,
       candidate,
@@ -130,6 +148,7 @@ export async function control(
     state = { ...state, ...next };
   }
   await audit(g, state, name, state.candidate ?? state.active_model_id);
+  if (job_id) await pinCandy(g, p, job_id);
   return { entity_id: state.entity_id, revision: state.revision, status: state.health, job_id };
 }
 async function reserve(
@@ -223,5 +242,6 @@ export async function changeCandy(
   }
   item.revision = await g.advance(entity_id, item.revision);
   await g.save(doc);
+  if (job_id) await pinCandy(g, p, job_id);
   return { entity_id, revision: item.revision, status: job_id ? 'pending' : 'ready', job_id };
 }

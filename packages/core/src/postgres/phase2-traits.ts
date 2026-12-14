@@ -1,3 +1,4 @@
+import { runStep } from '../playbook.ts';
 import { z } from 'zod';
 import { candyPolicy, visualMeta } from '../actions/phase2.ts';
 
@@ -7,6 +8,17 @@ const status = z.enum(['ready', 'failed', 'pending']);
 const label = z.string().min(1).max(256);
 const nullable = label.nullable();
 const schemas: Record<string, z.ZodObject> = {
+  '#inbox': z.strictObject({ book: z.uuid() }),
+  '#run-step': runStep,
+  '#runtime-fact': z.strictObject({
+    quota: z.number().nonnegative(),
+    run: z.uuid(),
+    graph: z.string(),
+    verified_at: z.string(),
+    stale_after: z.string(),
+    source_sensor_id: z.uuid(),
+  }),
+  '#delivery': z.strictObject({ run: z.uuid(), digest: z.string(), document: z.string().max(65536) }),
   '#source': z.strictObject({ kind: label, status, revision: z.int().positive() }),
   '#visual-meta': visualMeta,
   '#transcript': z.strictObject({ text: z.string().min(1).max(32768), language: label }),

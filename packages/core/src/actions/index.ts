@@ -50,3 +50,4 @@ export const syncActionRegistry: typeof actionRegistry = new Map([
 export type RegisteredAction =
   (typeof actionModules)[number]['actions'][number] | (typeof syncActions)[number];
 export { viewActionModule };
+export * from './phase3.ts';

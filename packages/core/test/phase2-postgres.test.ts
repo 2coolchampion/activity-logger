@@ -4,6 +4,7 @@ import { test, beforeEach, expect, vi } from 'vitest';
 import {
   executeAction,
   syncActionRegistry,
+  phase3ActionModule,
   graphScopes,
   ActionForbiddenError,
   ActionConflictError,
@@ -585,4 +586,270 @@ test('maintenance removes only proven expired publications, preserving dedup, hi
   expect(bucket.remove).not.toHaveBeenCalled();
   expect(await cleanExpiredPublications(db, bucket, true)).toEqual({ eligible: 1, removed: 1 });
   expect(bucket.remove).toHaveBeenCalledExactlyOnceWith(auth.tenantId, 'b'.repeat(64));
+});
+
+const extended = new Map(syncActionRegistry);
+for (const action of phase3ActionModule.actions) extended.set(action.name, action);
+function phase3() {
+  p.phase3Enabled = async () => true;
+  p.phase3Execute = async () => true;
+  return (name: string, input: unknown = {}, actor = auth, target = store) =>
+    executeAction(extended, name, input, actor, target);
+}
+async function entityId() {
+  return String((await call('entity_create', op())).entity_id);
+}
+async function schemaFor(trait_name: string, type: string) {
+  await call('schema_apply', { ...op(), trait_name, schema: { type } });
+}
+async function setField(entity_id: string, trait_name: string, data: unknown, base_revision?: number) {
+  await call('trait_set', { ...op(), entity_id, trait_name, data, base_revision });
+}
+test('shared inodes, authorization lineage, deployment parity and anchored privacy across transports', async () => {
+  const run = phase3();
+  const a = await entityId(),
+    b = await entityId(),
+    inode = await entityId();
+  await schemaFor('#skill', 'object');
+  await schemaFor('skill.content', 'string');
+  await call('text_patch', {
+    ...op(),
+    entity_id: inode,
+    base_revision: 0,
+    start_utf16: 0,
+    end_utf16: 0,
+    text: 'shared',
+  });
+  for (const [root, path] of [
+    [a, 'scripts/a.sh'],
+    [b, 'ref/b.md'],
+  ] as const) {
+    await setField(root, '#skill', { name: 'fixture', description: 'synthetic', triggers: [], version: '1' });
+    await setField(root, 'skill.content', 'Use this');
+    await call('edge_upsert', {
+      ...op(),
+      source_id: root,
+      target_id: inode,
+      relation_type: 'has_resource',
+      props: { relative_path: path },
+    });
+  }
+  const first = await run('read_skill', { skill_id: a });
+  for (const transport of ['cli', 'http', 'mcp'] as const)
+    expect(await run('read_skill', { skill_id: a }, { ...auth, transport })).toEqual(first);
+  const request = { skill_id: a, destination: 'harness' };
+  const preview = await run('authorize_skill_deployment', request);
+  expect(preview).toMatchObject(first);
+  await expect(run('read_skill', { skill_id: a }, await owner('other'))).rejects.toThrow();
+  await expect(run('read_skill', { skill_id: a }, { ...auth, excludedEntityIds: [inode] })).rejects.toThrow();
+  await call('text_patch', {
+    ...op(),
+    entity_id: inode,
+    base_revision: 1,
+    start_utf16: 0,
+    end_utf16: 6,
+    text: 'new',
+  });
+  const next = await run('authorize_skill_deployment', request);
+  expect(next.lineage).toEqual(preview.lineage);
+  expect(next.source_revision).not.toEqual(preview.source_revision);
+  expect(next.digest).not.toEqual(preview.digest);
+  expect(await run('read_skill', { skill_id: b })).toMatchObject({
+    resources: [{ relative_path: 'ref/b.md', content: 'new' }],
+  });
+  p.phase3Execute = async () => false;
+  await expect(run('authorize_skill_deployment', request)).rejects.toThrow();
+  p.phase3Execute = async () => true;
+  await call('text_promote', {
+    ...op(),
+    entity_id: inode,
+    base_revision: 2,
+    start_utf16: 0,
+    end_utf16: 1,
+    label: '#secret',
+    is_secret: true,
+  });
+  await expect(run('read_skill', { skill_id: b })).rejects.toThrow();
+  await expect(run('authorize_skill_deployment', request)).rejects.toThrow();
+});
+async function runnerFixture() {
+  const run = phase3();
+  const sensor = await entityId(),
+    backup = await entityId(),
+    policy = await entityId(),
+    view = await entityId();
+  await schemaFor('runner.quota', 'number');
+  await schemaFor('runner.name', 'string');
+  for (const [sort_order, runner] of [sensor, backup].entries()) {
+    await setField(runner, 'runner.quota', 10);
+    await setField(runner, 'runner.name', sort_order ? 'backup' : 'first');
+    await call('edge_upsert', {
+      ...op(),
+      source_id: policy,
+      target_id: runner,
+      relation_type: 'runner_candidate',
+      sort_order,
+    });
+  }
+  await call('resolver_slot_upsert', {
+    ...op(),
+    container_id: view,
+    slot_key: 'build',
+    target_entity_id: policy,
+  });
+  const { playbook_id } = await run('playbook_define', {
+    ...op(),
+    sensor_id: sensor,
+    policy_id: policy,
+    view_id: view,
+  });
+  const preview = () => run('playbook_preview', { playbook_id, quota: 0 });
+  const request = async () => ({
+    ...op(),
+    playbook_id,
+    base_revision: 1,
+    source_revision: (await preview()).source_revision,
+  });
+  return { run, sensor, backup, playbook_id, preview, request };
+}
+test('runner refresh, pure preview, interruption after intent and exactly one committed delivery', async () => {
+  const { run, sensor, backup, playbook_id, preview, request } = await runnerFixture();
+  const first = await preview();
+  expect(first).toMatchObject({
+    health: 'idle',
+    fact: null,
+    before: { slots: [{ runner_id: sensor }] },
+    after: { slots: [{ runner_id: backup }] },
+  });
+  expect(await preview()).toEqual(first);
+  await expect(run('playbook_preview', { playbook_id }, await owner('second'))).rejects.toThrow();
+  const refresh = await request();
+  expect(await run('sensor_refresh', refresh)).toMatchObject({ status: 'ready' });
+  expect(await preview()).toMatchObject({ fact: { quota: 10, source_sensor_id: sensor, stale: false } });
+  const deploy = await request();
+  await store.phase3!.prepare('playbook_deploy', { ...deploy, scope: 'global' }, auth);
+  p.phase3Enabled = async () => false;
+  await expect(run('playbook_deploy', deploy)).rejects.toThrow();
+  p.phase3Enabled = async () => true;
+  const [a, b] = await Promise.all([
+    run('playbook_deploy', deploy),
+    run('playbook_deploy', deploy, auth, new PostgresActionStore(peer, p)),
+  ]);
+  expect(a).toEqual(b);
+  expect(a.status).toBe('ready');
+  expect(await run('playbook_delivery', { playbook_id })).toMatchObject({ run_id: a.run_id });
+  await expect(run('playbook_deploy', deploy, { ...auth, actorId: 'different' })).rejects.toThrow();
+  await expect(run('playbook_deploy', { ...deploy, base_revision: 2 })).rejects.toThrow();
+  const history = () => run('playbook_history', { run_id: a.run_id });
+  expect(await history()).toMatchObject({
+    valid: true,
+    steps: [{ result: 'intent' }, { result: 'dispatch' }, { result: 'success' }],
+  });
+  await expect(
+    run('playbook_history', { run_id: a.run_id }, { ...auth, excludedEntityIds: [backup] }),
+  ).rejects.toThrow();
+  await call('edge_upsert', {
+    ...op(),
+    source_id: sensor,
+    target_id: playbook_id,
+    relation_type: 'feeds',
+    base_revision: 1,
+    props: { input: 'other' },
+  });
+  await expect(preview()).rejects.toThrow();
+  expect((await history()).valid).toBe(true);
+  await db.query(
+    'UPDATE source_jobs SET runtime_nodes=ARRAY[runtime_nodes[1],runtime_nodes[3]] WHERE job_id=$1',
+    [a.run_id],
+  );
+  expect(await history()).toMatchObject({ valid: false, diagnostic: 'invalid_trace' });
+});
+test('managed evidence resists ordinary graph edits and changed bindings block pending probes', async () => {
+  const { run, sensor, playbook_id, request } = await runnerFixture();
+  const refresh = await request();
+  await store.phase3!.prepare('sensor_refresh', { ...refresh, scope: 'global' }, auth);
+  const { rows } = await db.query("SELECT entity_id,data_jsonb FROM traits WHERE trait_name='#run-step'");
+  await expect(
+    call('trait_set', {
+      ...op(),
+      trait_name: '#run-step',
+      entity_id: rows[0].entity_id,
+      data: rows[0].data_jsonb,
+    }),
+  ).rejects.toThrow();
+  await expect(
+    call('schema_apply', { ...op(), trait_name: '#run-step', schema: { type: 'object' } }),
+  ).rejects.toThrow();
+  await call('edge_upsert', {
+    ...op(),
+    source_id: sensor,
+    target_id: playbook_id,
+    relation_type: 'triggers',
+    base_revision: 1,
+    props: { event: 'quota' },
+  });
+  expect(await run('sensor_refresh', refresh)).toMatchObject({ status: 'failed' });
+  expect((await db.query("SELECT 1 FROM traits WHERE trait_name='#runtime-fact'")).rowCount).toBe(0);
+});
+test('Candy pins the reviewed wiring, preserves legacy audit, charges one attempt and verifies promotion', async () => {
+  await call('candy_configure', { ...op(), base_revision: 0, policy });
+  const run = phase3();
+  const propose = (base_revision: number, candidate: string) =>
+    run('candy_propose', { ...op(), base_revision, candidate, adapter: 'genai-v1beta' });
+  const rejected = await propose(1, 'bad');
+  p.generate = vi.fn(async () => ({ ...png, transparent: false }));
+  await processReceipt(rejected);
+  expect(await call('candy_status')).toMatchObject({ health: 'failed', revision: 3, spent_micros: 10 });
+  p.generate = vi.fn(async () => png);
+  const good = await propose(3, 'good');
+  await processReceipt(good);
+  await processReceipt(good);
+  expect(p.generate).toHaveBeenCalledTimes(1);
+  expect(await call('candy_status')).toMatchObject({
+    active_model_id: 'good',
+    previous_model_id: 'gemini-nano-banana-3',
+    spent_micros: 17,
+  });
+  expect(await run('playbook_history', { run_id: good.job_id })).toMatchObject({
+    valid: true,
+    steps: [{ result: 'intent' }, { result: 'dispatch' }, { result: 'canary' }, { result: 'success' }],
+  });
+  expect(await run('candy_history')).toMatchObject({
+    legacy: expect.arrayContaining([
+      expect.objectContaining({ verifiable: false, event: 'candy_configure' }),
+    ]),
+  });
+  await call('candy_rollback', { ...op(), base_revision: 5 });
+  await expect(propose(6, 'good')).rejects.toThrow();
+  const stale = await propose(6, 'next');
+  await db.query("UPDATE edges SET revision=revision+1 WHERE relation_type='executed_by'");
+  await expect(processReceipt(stale)).rejects.toThrow();
+  expect(p.generate).toHaveBeenCalledTimes(1);
+});
+test('an abandoned refresh leaves the previous permitted observation stale', async () => {
+  const { run, preview, request } = await runnerFixture();
+  await run('sensor_refresh', await request());
+  const { fact } = await preview();
+  const retry = await request();
+  await store.phase3!.prepare('sensor_refresh', { ...retry, scope: 'global' }, auth);
+  expect(await preview()).toMatchObject({ fact, health: 'pending' });
+  // Model a process dying after reserving the probe.
+  await db.query("UPDATE source_jobs SET created_at=created_at-interval '31 seconds' WHERE kind='playbook'");
+  expect(await preview()).toMatchObject({ fact: { ...(fact as object), stale: true }, health: 'failed' });
+  expect(await run('sensor_refresh', retry)).toMatchObject({ status: 'failed' });
+});
+test('a structurally legal but substituted intent cannot dispatch a quota probe', async () => {
+  const { run, request, preview } = await runnerFixture();
+  const input = await request();
+  await store.phase3!.prepare('sensor_refresh', { ...input, scope: 'global' }, auth);
+  // Simulate storage corruption. Editing both copies preserves step shape and
+  // internal agreement, but violates the independent job digest.
+  await db.query(
+    `UPDATE source_jobs SET runtime_plan=jsonb_set(runtime_plan,'{operation}','"replacement"') WHERE kind='playbook'`,
+  );
+  await db.query(
+    `UPDATE traits SET data_jsonb=jsonb_set(data_jsonb,'{operation}','"replacement"') WHERE trait_name='#run-step'`,
+  );
+  await expect(run('sensor_refresh', input)).rejects.toThrow();
+  expect(await preview()).toMatchObject({ health: 'failed', fact: null });
 });

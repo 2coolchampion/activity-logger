@@ -19,7 +19,7 @@ const choice = z.strictObject({
   instructions: z.string().nullable(),
   detail: z.string().nullable(),
 });
-const view = z.strictObject({ view_id: id, slots: z.array(choice) });
+export const view = z.strictObject({ view_id: id, slots: z.array(choice) });
 const edit = z.strictObject({
   entity_id: id, scope: scopeKey.default('global'), quota: z.number().nonnegative(),
 });
