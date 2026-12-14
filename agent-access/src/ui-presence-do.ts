@@ -4,6 +4,7 @@ import type { PresenceSession } from '@activity-logger/core';
 
 type Tab = Pick<PresenceSession, 'connectionId' | 'credentialEpoch' | 'expiresAtMs'> & {
   tab: string;
+  focusPending?: boolean;
   live?: Pick<PresenceSession, 'snapshot' | 'at' | 'version'>;
 };
 
@@ -51,10 +52,36 @@ export class UiPresenceDurableObject extends DurableObject {
     return this.current()?.session ?? null;
   }
 
+  async streamerActive() {
+    const current = this.current();
+    return !!current && current.session.snapshot?.streamer_mode !== false;
+  }
+
+  async captureSession(): Promise<PresenceSession | null> {
+    let session: PresenceSession | null = null;
+    for (const socket of this.ctx.getWebSockets()) {
+      const tab = read(socket);
+      if (!tab?.live) continue;
+      if (session || tab.focusPending || !tab.live.snapshot) return null;
+      const { connectionId, credentialEpoch, expiresAtMs, live } = tab;
+      session = {
+        connectionId, credentialEpoch, expiresAtMs, ...live,
+        snapshot: { ...tab.live.snapshot, selection: null, peek: null },
+      };
+    }
+    return session;
+  }
+
   async send(version: string, entity_ids: string[]) {
     const active = this.current();
     if (!active?.session.snapshot || active.session.version !== version) return false;
     try {
+      // A focus request is not evidence of the new View. Wait for the
+      // foreground tab's next heartbeat before accepting a capture.
+      const state = read(active.socket);
+      if (!state) return false;
+      state.focusPending = true;
+      save(active.socket, state);
       active.socket.send(JSON.stringify({ type: 'focus', entity_ids }));
       return true;
     } catch {
@@ -78,6 +105,7 @@ export class UiPresenceDurableObject extends DurableObject {
         if (state?.live) save(other, { ...state, live: undefined });
       }
     }
+    tab.focusPending = undefined;
     tab.live = snapshot ? { at: Date.now(), version: crypto.randomUUID(), snapshot } : undefined;
     save(socket, tab);
   }

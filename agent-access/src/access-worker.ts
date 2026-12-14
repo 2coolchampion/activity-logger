@@ -1,5 +1,5 @@
 import { graphActions } from './phase2-actions';
-import { phase2Enabled, recordConsent, type Phase2Env } from './phase2-provider';
+import { phase2Enabled, phase3Configured, recordConsent, type Phase2Env } from './phase2-provider';
 import { handlePresence } from './v2-presence';
 import { handleText } from './v2-text-http';
 import { handleSync } from './v2-sync-http';
@@ -55,7 +55,7 @@ const descriptions: Record<GraphScope, string> = {
   'graph:write': 'Create Entities and change Entity metadata, Traits, Edges and Resolver Slots.',
   'media:write': 'Stage private uploads. Attaching them also requires graph:write.',
   'schema:write': 'Publish and roll back Trait schemas and see affected Entity IDs.',
-  'ui:context': 'Read the current user interface context.',
+  'ui:context': 'Read current UI context and, when enabled with graph:read, request a redacted Canvas layout image.',
   'ui:control': 'Control the user interface.',
 };
 
@@ -326,7 +326,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
       try {
         graph = await grantConnection(env.TENANT_SYNC, db, owner, scope, connection, null);
         if (scope.includes('graph:read')) await recordConsent(env, graph, form.get('grant_providers') === '1',
-          scope.includes('graph:write') && form.get('grant_candy_admin') === '1');
+          scope.includes('graph:write') && form.get('grant_candy_admin') === '1', form.get('grant_playbooks') === '1');
       } catch {
         return new Response('Graph access unavailable.', { status: 503, headers: { 'Cache-Control': 'no-store' } });
       }
@@ -383,6 +383,7 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
     <p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>
     ${requested.graph.includes('media:write') ? '<p><label><input name="grant_media" type="checkbox" value="1" required> Allow private media uploads</label></p>' : ''}
     ${phase2Enabled(env) && env.PHASE2_AI_ENABLED === 'true' && requested.graph.includes('graph:read') ? '<p><label><input name="grant_providers" type="checkbox" value="1"> Allow Cloudflare Workers AI and Google Gemini to process permitted text, queries and media for this connection. Generation may incur charges.</label></p>' : ''}
+    ${phase3Configured(env) && requested.graph.includes('graph:read') && requested.graph.includes('graph:write') ? '<p><label><input name="grant_playbooks" type="checkbox" value="1"> Allow Sensor refresh, Playbook execution and skill deployment to the configured harness for this connection</label></p>' : ''}
     ${phase2Enabled(env) && requested.graph.includes('graph:read') && requested.graph.includes('graph:write') ? '<p><label><input name="grant_candy_admin" type="checkbox" value="1"> Allow changing Candy models, prompts, spending limits and promotion policy</label></p>' : ''}
     ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret graph data</label></p>' : ''}
     ${requested.read && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}

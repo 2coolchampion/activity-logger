@@ -44,9 +44,10 @@ export async function handleActions(
   ctx: ExecutionContext,
 ) {
   const { pathname, searchParams } = new URL(request.url);
-  if (searchParams.get('streamer_mode') === '1')
+  const streamer = searchParams.get('streamer_mode') === '1';
+  if (streamer)
     auth = { ...auth, scopes: auth.scopes.filter(scope => scope !== 'graph:read-secret') };
-  const operations = await graphActions(env, db, auth, ctx, searchParams.get('sync') === '1');
+  const operations = await graphActions(env, db, auth, ctx, searchParams.get('sync') === '1', streamer);
   if (pathname.startsWith('/v2/media/')) return operations.download(request);
   const { registry } = operations;
   if (pathname === '/v2/actions' && request.method === 'GET') {
