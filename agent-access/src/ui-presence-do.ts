@@ -4,6 +4,7 @@ import type { PresenceSession } from '@activity-logger/core';
 
 type Tab = Pick<PresenceSession, 'connectionId' | 'credentialEpoch' | 'expiresAtMs'> & {
   tab: string;
+  streamerMode?: boolean;
   focusPending?: boolean;
   live?: Pick<PresenceSession, 'snapshot' | 'at' | 'version'>;
 };
@@ -17,6 +18,8 @@ function read(socket: WebSocket): Tab | undefined {
     socket.close(1008);
     return;
   }
+  // Upgrade existing attachments before dropping stale or superseded snapshots.
+  if (state.live) state.streamerMode ??= state.live.snapshot?.streamer_mode !== false;
   if (state.live?.snapshot && Date.now() - state.live.at >= presenceTtlMs) {
     state.live.snapshot = null;
     save(socket, state);
@@ -53,14 +56,14 @@ export class UiPresenceDurableObject extends DurableObject {
   }
 
   async streamerActive() {
-    const current = this.current();
-    return !!current && current.session.snapshot?.streamer_mode !== false;
+    return this.ctx.getWebSockets().some(socket => read(socket)?.streamerMode === true);
   }
 
   async captureSession(): Promise<PresenceSession | null> {
     let session: PresenceSession | null = null;
     for (const socket of this.ctx.getWebSockets()) {
       const tab = read(socket);
+      if (tab?.streamerMode) return null;
       if (!tab?.live) continue;
       if (session || tab.focusPending || !tab.live.snapshot) return null;
       const { connectionId, credentialEpoch, expiresAtMs, live } = tab;
@@ -97,6 +100,8 @@ export class UiPresenceDurableObject extends DurableObject {
 
   private update(socket: WebSocket, tab: Tab, snapshot: PresenceSnapshot | null) {
     if (snapshot) {
+      // Blur clears focus only. Only this socket's next snapshot can lift its mask.
+      tab.streamerMode = snapshot.streamer_mode;
       // A superseded tab must never become active again just because the
       // foreground socket disconnects.
       for (const other of this.ctx.getWebSockets()) {
@@ -128,8 +133,9 @@ export class UiPresenceDurableObject extends DurableObject {
       const beat = parseHeartbeat(await request.text());
       if (!beat) return new Response(null, { status: 400 });
       const socket = existing();
-      if (!socket) return new Response(null, { status: 404 });
-      this.update(socket, tab, beat.snapshot);
+      const state = socket && read(socket);
+      if (!socket || !state) return new Response(null, { status: 404 });
+      this.update(socket, state, beat.snapshot);
       return new Response(null, { status: 204 });
     }
     return new Response(null, { status: 404 });

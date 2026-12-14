@@ -41,15 +41,17 @@ async function phase3Active(env: Phase2Env, auth: ActionAuthContext, execution =
   if (!phase3Configured(env) || !env.MEDIA || auth.actorId !== auth.tenantId || auth.revokedAtMs !== null ||
       !auth.scopes.includes('graph:read') || (execution && !auth.scopes.includes('graph:write'))) return false;
   try {
-    if (execution && env.UI_PRESENCE) {
-      const binding = env.UI_PRESENCE;
-      if (await binding.get(binding.idFromName(auth.tenantId)).streamerActive()) return false;
-    }
     const [off, paused, granted] = await Promise.all([
       env.MEDIA.head('control/disabled'), env.MEDIA.head('control/phase3-disabled'),
       execution ? env.MEDIA.head(permissionKey(auth, 'playbooks')) : true,
     ]);
-    return !off && !paused && !!granted && (auth.expiresAtMs === null || auth.expiresAtMs > Date.now());
+    if (off || paused || !granted) return false;
+    // Check the socket masks after R2 so a blur during consent lookup cannot authorize execution.
+    if (execution && env.UI_PRESENCE) {
+      const binding = env.UI_PRESENCE;
+      if (await binding.get(binding.idFromName(auth.tenantId)).streamerActive()) return false;
+    }
+    return auth.expiresAtMs === null || auth.expiresAtMs > Date.now();
   } catch {
     return false;
   }

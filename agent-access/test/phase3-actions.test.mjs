@@ -25,17 +25,28 @@ test('Phase 3 filters the shared registry and rechecks live Canvas and skill del
   assert.ok(restricted.some(a => a.name === 'read_skill'));
   assert.ok(!restricted.some(a => [capture, executor, 'sensor_refresh'].includes(a.name)));
 
-  const login = await fetch(origin + '/v2/session/login', {
+  const loginWith = allow_playbooks => fetch(origin + '/v2/session/login', {
     method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ code: worker.ownerCode, allow_secret: true, allow_playbooks: true }),
+    body: JSON.stringify({ code: worker.ownerCode, allow_secret: true, allow_playbooks,
+      allow_media: true, allow_providers: true, allow_candy_admin: true }),
   });
-  const owner = { Origin: origin, Cookie: login.headers.get('set-cookie').split(';')[0] };
+  const ownerHeaders = async allow => {
+    const login = await loginWith(allow);
+    assert.equal(login.status, 200);
+    return { Origin: origin, Cookie: login.headers.get('set-cookie').split(';')[0] };
+  };
+  const withoutExecution = await ownerHeaders(false);
+  const owner = await ownerHeaders(true);
   const bearer = agent => ({ Authorization: 'Bearer ' + agent.tokens.access_token });
   const post = (name, input = {}, headers = owner) => fetch(origin + '/v2/actions/' + name, {
     method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(input),
   });
   const discovery = await (await fetch(origin + '/v2/actions?sync=1', { headers: owner })).json();
-  assert.ok(discovery.actions.some(a => a.name === 'playbook_define'));
+  const limited = await (await fetch(origin + '/v2/actions?sync=1', { headers: withoutExecution })).json();
+  for (const name of ['playbook_define', 'candy_generate', 'candy_propose']) {
+    assert.ok(discovery.actions.some(a => a.name === name), name);
+    assert.ok(!limited.actions.some(a => a.name === name), name);
+  }
   assert.equal(discovery.actions.find(a => a.name === capture).sensitivity, 'secret-aware');
 
   const write = async (name, input) => {
@@ -94,11 +105,11 @@ test('Phase 3 filters the shared registry and rechecks live Canvas and skill del
   await once(socket, 'open', { signal: AbortSignal.timeout(10000) });
   const snapshot = {
     mode: 'focus', filtered: false, streamer_mode: false, scope: 'global', focus: [entity_id],
-    visible: [entity_id, hidden, visible], local: [], peek: null, selection: null,
+    visible: [entity_id, hidden, visible], local_only: false, local: [], peek: null, selection: null,
   };
-  const beat = async changes => {
-    const ack = once(socket, 'message', { signal: AbortSignal.timeout(10000) });
-    socket.send(JSON.stringify({ snapshot: { ...snapshot, ...changes } }));
+  const beat = async (changes, ws = socket) => {
+    const ack = once(ws, 'message', { signal: AbortSignal.timeout(10000) });
+    ws.send(JSON.stringify({ snapshot: changes === null ? null : { ...snapshot, ...changes } }));
     await ack;
   };
   await beat({});
@@ -117,7 +128,17 @@ test('Phase 3 filters the shared registry and rechecks live Canvas and skill del
   await beat({ streamer_mode: true });
   await denied(full);
   assert.equal((await post(executor, target, bearer(full))).status, 404);
+  await beat(null);
+  assert.equal((await post(executor, target, bearer(full))).status, 404);
+  const other = new WebSocket(origin.replace('http:', 'ws:') + '/v2/presence/ws?tab=' + crypto.randomUUID(),
+    { headers: owner });
+  t.after(() => other.close());
+  await once(other, 'open', { signal: AbortSignal.timeout(10000) });
+  await beat({}, other);
+  await denied(full);
+  assert.equal((await post(executor, target, bearer(full))).status, 404);
   await beat({});
+  assert.equal((await post(executor, target, bearer(full))).status, 200);
   const command = once(socket, 'message', { signal: AbortSignal.timeout(10000) });
   assert.equal(onlyText(await full.call('focus_ui_entities', { entity_ids: [entity_id] })).status, 'dispatched');
   await command;
