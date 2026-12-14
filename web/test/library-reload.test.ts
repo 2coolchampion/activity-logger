@@ -4,7 +4,10 @@ import { connect } from '../src/library/LibraryGate';
 import { libraryTransaction, replaceLibrary } from '../src/library/cache';
 import { openReplica } from '../src/sync/replica-db';
 
-it('keeps offline authorization when navigation aborts the outgoing page’s IndexedDB read', async () => {
+it.each([
+  'abort before pagehide', 'abort after pagehide', 'online during unload', 'normal reconnect',
+  'canceled navigation', 'interaction after cancellation', 'expiry during unload', 'back-forward cache restore',
+])('offline library access — %s', async scenario => {
   const db = await openReplica(crypto.randomUUID());
   const expires = Date.now() + 60000;
   const session = JSON.stringify(['owner', expires]);
@@ -13,8 +16,10 @@ it('keeps offline authorization when navigation aborts the outgoing page’s Ind
   }]);
   await libraryTransaction(db, () => snapshot);
   const tab = new Map([['canvas-library-session', session]]);
-  const browser = new EventTarget();
+  const browser = Object.assign(new EventTarget(), { navigation: new EventTarget() });
   vi.stubGlobal('window', browser);
+  // Expiry broadcasts a clear asynchronously. Keep each simulated tab group isolated.
+  vi.stubGlobal('BroadcastChannel', class { postMessage() {} close() {} });
   vi.stubGlobal('document', new EventTarget());
   vi.stubGlobal('navigator', { onLine: false });
   vi.stubGlobal('localStorage', { getItem: () => null });
@@ -24,12 +29,55 @@ it('keeps offline authorization when navigation aborts the outgoing page’s Ind
   let read!: IDBTransaction;
   vi.spyOn(db, 'transaction').mockImplementationOnce((...args) => read = transaction(...args));
   const notice = vi.fn();
-  const outgoing = connect(db, vi.fn(), notice);
+  const shown = vi.fn();
+  const outgoing = connect(db, shown, notice);
   try {
-    browser.dispatchEvent(new Event('pagehide'));
-    const aborted = new Promise(resolve => read.addEventListener('abort', resolve));
-    read.abort();
-    await aborted;
+    if (!scenario.startsWith('abort')) {
+      await vi.waitFor(() => expect(shown).toHaveBeenCalled());
+      if (scenario !== 'normal reconnect') browser.dispatchEvent(new Event('beforeunload'));
+      vi.stubGlobal('navigator', { onLine: true });
+      browser.dispatchEvent(new Event('online'));
+      expect(shown).toHaveBeenLastCalledWith(expect.objectContaining({ items: [], history: [], refreshing: true }));
+      if (scenario === 'normal reconnect') {
+        expect(tab.has('canvas-library-session')).toBe(false);
+        return;
+      }
+      if (scenario === 'expiry during unload') {
+        vi.spyOn(Date, 'now').mockReturnValue(expires);
+        document.dispatchEvent(new Event('visibilitychange'));
+        expect(tab.has('canvas-library-session')).toBe(false);
+        expect(notice).toHaveBeenCalledWith('Session expired. Sign in again.');
+        return;
+      }
+      if (scenario !== 'online during unload') {
+        vi.stubGlobal('navigator', { onLine: false });
+        browser.dispatchEvent(new Event('offline'));
+        if (scenario === 'canceled navigation') browser.navigation.dispatchEvent(new Event('navigateerror'));
+        else if (scenario === 'interaction after cancellation') browser.dispatchEvent(new Event('pointerdown'));
+        else {
+          browser.dispatchEvent(Object.assign(new Event('pagehide'), { persisted: true }));
+          browser.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+        }
+        await vi.waitFor(() => expect(notice).toHaveBeenCalledWith('Connect to sign in.'));
+        expect(tab.has('canvas-library-session')).toBe(false);
+        return;
+      }
+      // Chrome ran a timer while still reporting online, then silently
+      // returned to offline before pagehide.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(tab.get('canvas-library-session')).toBe(session);
+      vi.stubGlobal('navigator', { onLine: false });
+      browser.dispatchEvent(new Event('pagehide'));
+    } else {
+      browser.dispatchEvent(new Event('beforeunload'));
+      if (scenario === 'abort after pagehide') browser.dispatchEvent(new Event('pagehide'));
+      const aborted = new Promise(resolve => read.addEventListener('abort', resolve));
+      read.abort();
+      await aborted;
+      // Allow the rejected read to reach the outgoing connection before pagehide.
+      await new Promise(resolve => setImmediate(resolve));
+      if (scenario === 'abort before pagehide') browser.dispatchEvent(new Event('pagehide'));
+    }
     const publish = vi.fn();
     const incoming = connect(await openReplica(db.name), publish, notice);
     try {
@@ -43,6 +91,7 @@ it('keeps offline authorization when navigation aborts the outgoing page’s Ind
     expect(tab.get('canvas-library-session')).toBe(session);
   } finally {
     outgoing.stop();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
 });

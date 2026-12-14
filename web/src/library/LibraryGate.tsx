@@ -26,6 +26,8 @@ function restrictedSession(auth: Awaited<ReturnType<Client['session']>>) {
 export function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void) {
   let current: State | undefined;
   let stopped = false;
+  let leavingOffline = false;
+  let reconnectPending = false;
   let request: AbortController | undefined;
   let socket: WebSocket | undefined;
   let reconnect: ReturnType<typeof setTimeout>;
@@ -68,7 +70,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     else void checkAccess();
   });
   function checkAccess() {
-    if (!request && current?.online && navigator.onLine) void pull(true);
+    if (!leavingOffline && !request && current?.online && navigator.onLine) void pull(true);
   }
   const timer = setInterval(checkAccess, 60000);
   lifetime.signal.addEventListener('abort', () => clearInterval(timer));
@@ -98,9 +100,19 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   }
   function withdraw() {
     sessionStorage.removeItem(key);
+    hideContent();
+  }
+  function hideContent() {
     if (current) publish({ ...current, items: [], history: [], online: false, refreshing: true });
   }
-  function refresh() { return pull(false); }
+  function refresh() {
+    if (stopped) return;
+    leavingOffline = false;
+    // A surviving page must revalidate even if it went offline again.
+    if (reconnectPending) sessionStorage.removeItem(key);
+    reconnectPending = false;
+    return pull(false);
+  }
   async function pull(background: boolean) {
     if (stopped) return;
     if (navigator.onLine) request?.abort();
@@ -110,13 +122,16 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     // A stalled background request must not block all future checks.
     const api = libraryClient(background ? AbortSignal.any([signal, AbortSignal.timeout(55000)]) : signal);
     let preserveCache = background;
+    let readingOffline = false;
     try {
       // A disconnected sign-out clears the replica immediately. Never resume
       // that cookie on a reload while the server logout is still pending.
       if (localStorage.getItem(pendingLogout))
         return forget('Signed out locally. Sign in again to open the library.', false);
       if (!navigator.onLine) {
+        readingOffline = true;
         const cached = await libraryTransaction(db);
+        readingOffline = false;
         if (signal.aborted || navigator.onLine) return;
         if (cached && cached.expires <= Date.now()) return forget('Session expired. Connect to sign in.');
         if (!cached || cached.refreshing || cached.session !== sessionStorage.getItem(key))
@@ -161,6 +176,9 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       show({ ...snapshot, actions, online: true, refreshing: false });
     } catch (error) {
       if (!signal.aborted) {
+        // A read-only transaction has no epoch check. Its abort during
+        // navigation is not evidence of a partition change.
+        if (readingOffline && leavingOffline) return hideContent();
         if (error instanceof PartitionChanged) return forget('Session changed. Sign in again.', false);
         const status = error instanceof Error && 'status' in error ? error.status : undefined;
         if (preserveCache && (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError') ||
@@ -184,14 +202,36 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       notice('Signed out.');
     } catch { notice('Could not finish signing out. Reconnect and retry.'); }
   }
-  window.addEventListener('online', refresh, { signal: lifetime.signal });
-  window.addEventListener('offline', refresh, { signal: lifetime.signal });
-  // Navigation can abort a pending offline read. Retire its callbacks before
-  // they can interpret that abort as a session change in the incoming page.
+  // Chrome can briefly report online during an offline reload. Even a
+  // timer can run before pagehide, while the next document shares our key.
+  window.addEventListener('beforeunload', e => {
+    leavingOffline = !navigator.onLine && !e.defaultPrevented;
+  }, { signal: lifetime.signal });
+  function connectivityChanged(event: Event) {
+    if (!leavingOffline) return refresh();
+    reconnectPending ||= event.type === 'online' || navigator.onLine;
+    disconnect();
+    hideContent();
+  }
+  // Navigation failure or renewed interaction means this document survived.
+  // Input also covers browsers without the Navigation API.
+  function resumeIfStillHere() {
+    if (leavingOffline) void refresh();
+  }
+  const navigation = (window as Window & { navigation?: EventTarget }).navigation;
+  navigation?.addEventListener('navigateerror', resumeIfStillHere, { signal: lifetime.signal });
+  for (const type of ['pointerdown', 'keydown']) {
+    window.addEventListener(type, resumeIfStillHere, { signal: lifetime.signal, capture: true });
+  }
+  window.addEventListener('online', connectivityChanged, { signal: lifetime.signal });
+  window.addEventListener('offline', connectivityChanged, { signal: lifetime.signal });
   window.addEventListener('pagehide', e => {
     if (!e.persisted) stop();
+    else disconnect();
   }, { signal: lifetime.signal });
-  window.addEventListener('pageshow', e => { if (e.persisted) void refresh(); }, { signal: lifetime.signal });
+  window.addEventListener('pageshow', e => {
+    if (e.persisted) void refresh();
+  }, { signal: lifetime.signal });
   void refresh();
   return { stop, refresh, client, logout, pair: (a: string, b: string) => recordPair(db, current!.session, a, b) };
 }
