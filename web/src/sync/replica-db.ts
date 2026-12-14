@@ -67,6 +67,9 @@ export async function clearAllReplicas(database?: IDBDatabase) {
       const session = tx.objectStore('session');
       const epoch = session.get('epoch');
       epoch.onsuccess = () => session.put((epoch.result ?? 0) + 1, 'epoch');
+      const libraryEpoch = session.get('libraryEpoch');
+      libraryEpoch.onsuccess = () => session.put((libraryEpoch.result ?? 0) + 1, 'libraryEpoch');
+      session.delete('library');
       tx.objectStore('replicas').clear();
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);

@@ -1,0 +1,41 @@
+.library-login {
+  grid-column: 1 / -1;
+  align-self: center;
+  justify-self: center;
+  width: min(420px, 96vw);
+  max-height: 90vh;
+  overflow: auto;
+}
+.library-login a { display: inline-block; margin-top: 1rem; color: #124c43; }
+.library-panel {
+  position: fixed;
+  top: 72px;
+  right: 1rem;
+  width: min(410px, 92vw);
+  max-height: calc(100dvh - 100px);
+  overflow: auto;
+  z-index: 200;
+  box-shadow: 0 12px 40px #102f2a25;
+}
+.library-form, .library-panel, .library-source { font-size: .9rem; overflow-wrap: anywhere; }
+.library-form fieldset { min-width: 0; border: none; padding: 0; margin: 0; }
+.library-form label { display: block; margin: .8rem 0; font-weight: 500; }
+.canvas-shell .library-form :is(input:not([type=checkbox]), textarea, select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  color: inherit;
+  font: inherit;
+  padding: 8px;
+  background: #fffef9;
+  border: 1px solid #cad9d2;
+  border-radius: 8px;
+}
+.canvas-shell .library-form input[type=checkbox] { min-width: auto; }
+.library-form summary { cursor: pointer; color: #124c43; font-weight: 600; margin: 1rem 0; }
+.library-form [role=alert], .library-source [role=alert] { color: #80351a; }
+.library-form .candy-sticker { display: grid; }
+.source-media :is(img, audio) { width: 100%; max-height: 42vh; object-fit: contain; margin-block: 12px; }
+.source-links { display: grid; gap: 6px; margin-bottom: 1rem; }
+.source-links button { text-align: left; }
+.canvas-tile > button[data-active=true] { outline: 3px solid #298473; outline-offset: 2px; }

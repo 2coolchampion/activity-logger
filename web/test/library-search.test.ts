@@ -1,0 +1,18 @@
+import { expect, it } from 'vitest';
+import { prepareAuthorizedCanvasItems, searchCanvas } from '@activity-logger/core/layout';
+import { mergeSearch, splitQuery } from '../src/library/search';
+
+const items = prepareAuthorizedCanvasItems(['exact', 'similar', 'unrelated', 'protected'].map(entityId => ({
+  entityId, title: entityId, body: entityId === 'exact' ? 'Čamac log.error()' : 'boat',
+  traits: ['image', entityId === 'unrelated' ? 'red' : 'blue'],
+  kind: 'note', isSecret: entityId === 'protected',
+})), { scopes: ['graph:read'] });
+
+it('keeps lexical order and joins suggestions once to current visible facet matches', () => {
+  expect(splitQuery(' #blue  čamac log.error() ')).toEqual({ filters: '#blue', terms: 'čamac log.error()' });
+  const query = '#blue čamac log.error()';
+  expect(mergeSearch(items, query, [])).toEqual(searchCanvas(items, query));
+  const result = mergeSearch(items, query, ['deleted', 'protected', 'unrelated', 'similar', 'similar', 'exact']);
+  expect(result.clusters).toEqual([{ key: 'blue', entityIds: ['exact', 'similar'] }]);
+  expect(result.hits.map(item => item.entityId)).toEqual(['exact', 'similar']);
+});
