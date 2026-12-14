@@ -8,7 +8,7 @@ import { createRehearsal } from './release-rehearsal-worker.mjs';
 
 // Hyperdrive reconstructs the connection URL. A disposable login keeps search_path
 // scoped to this test even when URL options are stripped.
-export async function startGraph(t, { tenantSync = false, textStreams = false, phase2 = false } = {}) {
+export async function startGraph(t, { tenantSync = false, textStreams = false, phase2 = false, vars = {} } = {}) {
   const url = new URL(process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres');
   const db = new Client({ connectionString: url.href });
   await db.connect();
@@ -61,6 +61,6 @@ export async function startGraph(t, { tenantSync = false, textStreams = false, p
   worker = await createRehearsal(t, path);
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', resolve('fixtures/release-rehearsal.sql'));
-  await worker.start();
+  await worker.start(vars);
   return { worker, db };
 }

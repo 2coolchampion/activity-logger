@@ -5,10 +5,15 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { encode } from 'fast-png';
 import { startGraph } from './graph-worker.mjs';
-import { authorize, onlyText, registerClient } from './query-worker.mjs';
+import { editPhoneNote, recoverPhoneEdit, stagePhoneNote } from './phone-note.mjs';
+import { authorize, onlyText, registerClient, submitApproval } from './query-worker.mjs';
 
 test('Phase 2 shares OAuth, strict HTTP/MCP receipts, DO notifications and private R2 access', { timeout: 150000 }, async t => {
-  const { worker, db } = await startGraph(t, { phase2: true });
+  const staging = journal => ({ RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: journal });
+  const enabled = 'legacy-phase2-on', disabled = 'legacy-phase2-off';
+  const { worker, db } = await startGraph(t, { phase2: true, vars: staging(enabled) });
+  await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
+    `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${enabled}', 0), ('${disabled}', 0)`);
   const { origin } = worker;
   const registration = await registerClient(origin);
   const connect = (scope, options) => authorize(t, worker, registration, scope, options);
@@ -97,10 +102,54 @@ test('Phase 2 shares OAuth, strict HTTP/MCP receipts, DO notifications and priva
   assert.equal((await get(second.url)).status, 200);
   await db.query('UPDATE entities SET deleted_at=now() WHERE entity_id=$1', [entity_id]);
   assert.equal((await get(second.url)).status, 200);
+  await t.test('legacy journal with Phase 2 enabled', t => checkLegacyJournal(t, worker, registration, enabled, agent));
   await db.query('UPDATE connection_policies SET revoked_at=now()');
   assert.ok(!(await post('import_text', input)).ok);
-  await worker.start({ PHASE2_ENABLED: 'false' });
+  await worker.start({ ...staging(disabled), PHASE2_ENABLED: 'false' });
   const legacy = await connect('notes:synced-query graph:read');
   const names = (await legacy.client.listTools()).tools.map(tool => tool.name);
   assert.ok(names.includes('entity_get') && !names.includes('source_list'));
+  await t.test('legacy journal with Phase 2 disabled', t => checkLegacyJournal(t, worker, registration, disabled, legacy));
 });
+
+async function checkLegacyJournal(t, worker, registration, journal, other) {
+  const phone = await stagePhoneNote(worker, journal);
+  const editor = await authorize(t, worker, registration, 'notes:synced-query notes:synced-write',
+    { connectionLabel: 'MacBook Air' });
+  const request = async (client = editor) => onlyText(await client.call('request_synced_notes', {
+    from: '2025-05-10', to: '2025-05-10', time_zone: 'Europe/Zagreb',
+  }));
+  async function approve(decision) {
+    const query = await request();
+    assert.equal(query.status, 'pending');
+    const pending = await editor.call('list_synced_notes', { execution_id: query.execution_id });
+    assert.deepEqual(onlyText(pending), { status: 'pending' });
+    const review = await submitApproval(query.approval_url, { decision: 'review', code: worker.ownerCode });
+    const proof = (await review.text()).match(/name="proof" value="([a-f0-9]+)"/)?.[1];
+    assert.ok(proof);
+    const response = await submitApproval(query.approval_url, { decision, proof });
+    assert.equal(response.status, 200);
+    if (decision === 'grant') assert.match(await response.text(), /30 days|30-day/);
+    return query;
+  }
+  async function read({ execution_id }, revision, text) {
+    const page = onlyText(await editor.call('list_synced_notes', { execution_id }));
+    assert.equal(page.status, 'approved');
+    assert.equal(page.notes.length, 1);
+    assert.equal(page.notes[0].revision, revision);
+    const { ref } = page.notes[0];
+    const details = onlyText(await editor.call('get_synced_notes', { execution_id, refs: [ref] }));
+    assert.deepEqual(details.notes, [{ ref, note_id: phone.phoneNoteId, revision, text }]);
+  }
+
+  const once = await approve('approve');
+  await read(once, 1, 'Typed on Android phone.');
+  const edit = await editPhoneNote(editor, phone.phoneNoteId);
+  await read(await approve('grant'), 2, 'Typed on Android phone. Polished on MacBook Air.');
+  await recoverPhoneEdit(editor, phone, edit);
+  const fresh = await request();
+  assert.equal(fresh.status, 'approved');
+  assert.equal((await request(other)).status, 'pending');
+  await read(fresh, 3, 'Typed on Android phone. Polished on MacBook Air. Updated on phone.');
+  await read(once, 1, 'Typed on Android phone.');
+}
