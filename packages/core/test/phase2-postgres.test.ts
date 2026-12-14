@@ -566,7 +566,7 @@ test('maintenance removes only proven expired publications, preserving dedup, hi
   await stage('f');
   await db.query("UPDATE media_staging SET expires_at=now()-interval '2 days'");
   await stage('c');
-  publishers.delete('d');
+  expect(publishers.delete('d'.repeat(64))).toBe(true);
   await db.query("UPDATE source_originals SET original=jsonb_build_object('sha256',$1::text)", [
     'e'.repeat(64),
   ]);
