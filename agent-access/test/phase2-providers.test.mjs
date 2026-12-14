@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { encode } from 'fast-png';
+import { stillJxl } from '../src/still-jxl.ts';
 import { generateCandy } from '../src/phase2-gemini.ts';
 import { original, publish, serveAsset, signUpload, storeAsset, sweep, variant } from '../src/phase2-media.ts';
 import { phase2Provider, recordConsent } from '../src/phase2-provider.ts';
@@ -265,4 +266,69 @@ test('text fallback is isolated, consent is connection-specific and malformed pr
   assert.equal(p.enabled(), false);
   assert.equal(await p.consent(auth), false);
   assert.equal(await p.admin(auth), false);
+});
+
+// libjxl 0.7 JxlEncoderAddImageFrame: black RGB, then white for animations.
+// The 1x1 raw and 8x8 boxed files exercise both SizeHeader encodings.
+const rawStill = Buffer.from('ff0a0090010012880200b8005de5120000152aa38c1bbc9cebf9f24387c5b48deb0c6db56d6149a2c838364927704812491aa0253318ceaa2401', 'hex');
+const rawAnimation = Buffer.from('ff0a0010411300c809001250012800b8005de5120000152aa38c1bbc9cebf9f24387c5b48deb0c6db56d6149a2c838364927704812491aa0253318ceaa2401001250210a00d0005de5120000152aa38c1bbc9cebf9f24387c5b48deb0c6db56d6149a2c838364927704812eb30c6051886010060e64a86d1549200', 'hex');
+const boxedStill = Buffer.from('0000000c4a584c200d0a870a00000014667479706a786c20000000006a786c20000000416a786c63ff0a41060012880200b8005de5120000152aa38c1bbc9cebf9f24387c5b48deb0c6db56d6149a2c838364927704812491aa0253318ceaa2401', 'hex');
+const boxedAnimation = Buffer.from('0000000c4a584c200d0a870a00000014667479706a786c20000000006a786c200000004a6a786c7000000000ff0a41044d002027001250012800b8005de5120000152aa38c1bbc9cebf9f24387c5b48deb0c6db56d6149a2c838364927704812491aa0253318ceaa2401000000486a786c7080000001001250210a00d0005de5120000152aa38c1bbc9cebf9f24387c5b48deb0c6db56d6149a2c838364927704812eb30c6051886010060e64a86d1549200', 'hex');
+
+test('JPEG XL headers span stream chunks and ordered partial codestream boxes', () => {
+  const split = Buffer.concat([boxedStill.subarray(0, 32),
+    Buffer.from('0000000f6a786c7000000000', 'hex'), rawStill.subarray(0, 3),
+    Buffer.from('000000436a786c7080000001', 'hex'), rawStill.subarray(3)]);
+  function inspect(bytes) {
+    const parser = stillJxl(bytes.length);
+    for (const byte of bytes) parser.push(Uint8Array.of(byte));
+    return parser.finish();
+  }
+  assert.equal(inspect(split), 1);
+  assert.equal(inspect(boxedStill), 64);
+  assert.equal(inspect(rawStill), 1);
+  assert.throws(() => inspect(split.subarray(0, 47)));
+  split[58] = 2;
+  assert.throws(() => inspect(split));
+  const unknown = Buffer.from(boxedStill);
+  unknown.write('junk', 36);
+  for (const bytes of [unknown, rawAnimation, boxedAnimation]) assert.throws(() => inspect(bytes));
+});
+
+test('JPEG XL publication requires a decodable still and preserves the exact original', async () => {
+  const env = setup();
+  const mime = 'image/jxl';
+  const now = 1800000000000;
+  const finalize = async bytes => {
+    const intent = { tenantId, sha256: hash(bytes), uploadId: crypto.randomUUID(), size: bytes.length,
+      expiresAt: new Date(now + 300000).toISOString(), mime };
+    const key = new URL((await signUpload(env, intent, now)).put_url).pathname.slice('/private/'.length);
+    await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: mime } });
+    await publish(env.MEDIA, intent, () => now, env.IMAGES);
+  };
+  env.IMAGES.info = async stream => {
+    const side = (await new Response(stream).bytes())[0] === 0xff ? 1 : 8;
+    return { format: mime, width: side, height: side };
+  };
+  for (const bytes of [rawAnimation, boxedAnimation, png(), rawStill.subarray(0, 5),
+    boxedStill.subarray(0, -1), boxedStill.subarray(0, 32), Buffer.concat([boxedStill, boxedStill.subarray(32)]),
+    Buffer.concat([boxedStill.subarray(0, 40), Buffer.alloc(boxedStill.length - 40)]),
+    Buffer.concat([rawStill.subarray(0, 2), Buffer.alloc(50, 255)])]) {
+    await assert.rejects(finalize(bytes), bytes.toString('hex'));
+    assert.equal(await env.MEDIA.head(original(tenantId, hash(bytes))), null);
+  }
+  assert.equal(env.calls.length, 0);
+  for (const bytes of [rawStill, boxedStill]) {
+    await finalize(bytes);
+    const resolve = async () => ({ tenantId, sha256: hash(bytes), mime });
+    const response = await serveAsset(env, 'original', resolve);
+    assert.equal(response.headers.get('Content-Type'), mime);
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes);
+    assert.deepEqual(Buffer.from(await (await serveAsset(env, 'webp', resolve)).arrayBuffer()), webp);
+    assert.deepEqual(env.calls.at(-1).source, bytes);
+  }
+  env.IMAGES.input = () => { throw Error('decode failed'); };
+  const truncated = rawStill.subarray(0, 32);
+  await assert.rejects(finalize(truncated), /decode failed/);
+  assert.equal(await env.MEDIA.head(original(tenantId, hash(truncated))), null);
 });

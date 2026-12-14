@@ -2,10 +2,12 @@ import { ActionConflictError, ActionError, ActionValidationError } from '@activi
 import type { Client } from './client';
 
 export type Source = { source_id: string; source_version: string; captured_at: string; base_revision: number };
-const formats = ['image/png', 'image/jpeg', 'image/avif', 'image/webp', 'audio/mp4', 'audio/x-m4a'] as const;
+const formats = ['image/png', 'image/jpeg', 'image/avif', 'image/jxl', 'image/webp', 'audio/mp4', 'audio/x-m4a'] as const;
 
 export function upload(file: File, source: Source) {
-  const mime = formats.find(value => file.type === value) ?? (/\.m4a$/i.test(file.name) ? 'audio/mp4' : undefined);
+  const mime = formats.find(value => file.type === value) ??
+    (/\.jxl$/i.test(file.name) && (!file.type || file.type === 'application/octet-stream') ? 'image/jxl' :
+      /\.m4a$/i.test(file.name) ? 'audio/mp4' : undefined);
   if (!mime || !file.size || file.size > 33554432) throw new ActionValidationError();
   let stageId = crypto.randomUUID();
   let intent: { upload_id: string; expires_at: string } | undefined;

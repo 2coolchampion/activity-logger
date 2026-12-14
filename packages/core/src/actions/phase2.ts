@@ -20,7 +20,7 @@ const label = z
 const networkUrl = z.url().regex(/^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1)(?::[0-9]+)?\//);
 const readUrl = z.union([networkUrl, z.string().regex(/^\/[^/\\]/)]);
 const model = z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/);
-const mime = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'audio/mp4', 'audio/x-m4a']);
+const mime = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'image/jxl', 'audio/mp4', 'audio/x-m4a']);
 const source = {
   source_id: label,
   source_version: label,

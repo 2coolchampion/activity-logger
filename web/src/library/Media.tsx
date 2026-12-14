@@ -12,11 +12,38 @@ async function privateBlob(entity_id: string, variant: MediaVariant, signal: Abo
   if ([401, 403, 404].includes(response.status)) refresh();
   if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== mime)
     throw Error('Unavailable');
-  if (mime === 'image/svg+xml') {
+  if ((variant === 'webp' || variant === 'avif') && mime !== 'image/' + variant) throw Error('Invalid variant');
+  if (mime === 'image/jxl') {
+    if (variant !== 'original') throw Error('Invalid JPEG XL variant');
+  } else if (mime === 'image/svg+xml') {
     if (variant !== 'candy' || !response.headers.get('Content-Security-Policy')?.includes('sandbox'))
       throw Error('Unsafe image');
   } else if (!/^(image\/(webp|avif|png|jpeg)|audio\/(mp4|x-m4a))$/.test(mime)) throw Error('Unsupported media');
   return response.blob();
+}
+
+// Probe the actual original. Browser MIME support alone doesn't guarantee
+// decoding. Each fallback gets its own authorized, same-origin media read.
+export async function previewUrl(entity: string, variant: MediaVariant, signal: AbortSignal, refresh: () => void) {
+  const original = await privateBlob(entity, variant, signal, refresh);
+  signal.throwIfAborted();
+  if (original.type.split(';')[0] !== 'image/jxl') return URL.createObjectURL(original);
+  for (const candidate of ['original', 'webp', 'avif'] as const) {
+    const blob = candidate === 'original' ? original : await privateBlob(entity, candidate, signal, refresh);
+    signal.throwIfAborted();
+    const url = URL.createObjectURL(blob);
+    const image = new Image();
+    image.src = url;
+    try {
+      await image.decode();
+      signal.throwIfAborted();
+      return url;
+    } catch {
+      URL.revokeObjectURL(url);
+      signal.throwIfAborted();
+    }
+  }
+  throw Error('Preview unavailable');
 }
 
 // Decode private Candy in an isolated Image. Only a rasterized PNG reaches the
@@ -40,9 +67,9 @@ export function usePrivateMedia(library: Library, item: Phase2Item, variant?: Me
     if (!variant || !library.online) return;
     const controller = new AbortController();
     let src: string | undefined;
-    void privateBlob(item.entity_id, variant, controller.signal, library.refresh).then(async blob => {
-      if (controller.signal.aborted) return;
-      src = URL.createObjectURL(blob);
+    void previewUrl(item.entity_id, variant, controller.signal, library.refresh).then(async url => {
+      if (controller.signal.aborted) return URL.revokeObjectURL(url);
+      src = url;
       const sticker = variant === 'candy' ? await bitmap(src) : undefined;
       if (!controller.signal.aborted) set({ item, variant, src, sticker });
     }).catch(() => { if (!controller.signal.aborted) set({ item, variant }); });

@@ -64,7 +64,7 @@ export function ImportSource({ library, done }: { library: Library; done: (id: s
         <option value="media" disabled={!library.actions.includes('media_stage')}>Image or voice</option>
       </select></label>
       {kind === 'media' && <label>Original file · up to 32 MiB<input name="file" required type="file"
-        accept="image/png,image/jpeg,image/webp,image/avif,.m4a,audio/mp4,audio/x-m4a"
+        accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,.jxl,.m4a,audio/mp4,audio/x-m4a"
         onChange={e => setName(e.currentTarget.files?.[0]?.name ?? '')} /></label>}
       <label>{kind === 'existing' ? 'Entity ID' : 'Source ID'}<input value={name} maxLength={256} required onChange={e => setName(e.target.value)} /></label>
       {kind !== 'existing' && <><label>Version<input name="version" maxLength={256} required defaultValue="1" /></label>

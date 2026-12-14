@@ -1,6 +1,7 @@
 import type { UploadIntent, PrivateAsset, MediaVariant } from '@activity-logger/core';
 import { createHash } from 'node:crypto';
 import { AwsV4Signer } from 'aws4fetch';
+import { stillJxl } from './still-jxl.ts';
 
 export type MediaBindings = {
   MEDIA?: R2Bucket;
@@ -158,6 +159,7 @@ export async function publish(media: R2Bucket, intent: UploadIntent, now = Date.
   requireMedia(file && file.size === intent.size && file.httpMetadata?.contentType === intent.mime);
   const hash = createHash('sha256');
   const track = intent.mime.startsWith('audio/') ? audioTrack(intent.size) : undefined;
+  const jxl = intent.mime === 'image/jxl' ? stillJxl(intent.size) : undefined;
   const prefix = new Uint8Array(32);
   let count = 0;
   const reader = file.body.getReader();
@@ -168,10 +170,13 @@ export async function publish(media: R2Bucket, intent: UploadIntent, now = Date.
     count += value.byteLength;
     requireMedia(count <= intent.size);
     track?.push(value);
+    jxl?.push(value);
     hash.update(value);
   }
-  requireMedia(count === intent.size && matchesType(prefix.subarray(0, count), intent.mime)
+  requireMedia(count === intent.size && (jxl || matchesType(prefix.subarray(0, count), intent.mime))
     && hash.digest('hex') === intent.sha256 && now() < Date.parse(intent.expiresAt));
+  const pixels = jxl?.finish();
+  if (jxl) requireMedia(images);
   if (track) requireMedia(track.valid());
   else if (images) {
     const inspect = await media.get(key, { onlyIf: { etagMatches: file.etag } });
@@ -179,6 +184,14 @@ export async function publish(media: R2Bucket, intent: UploadIntent, now = Date.
     const info = await images.info(inspect.body);
     requireMedia('width' in info && info.format === intent.mime && info.width > 0 && info.height > 0 &&
       info.width * info.height <= 40000000);
+    if (pixels !== undefined) requireMedia(info.width * info.height === pixels);
+  }
+  // Metadata alone can describe a truncated codestream. Require a real
+  // decode before attaching JXL, including support for the default preview.
+  if (jxl && images) {
+    const probe = await media.get(key, { onlyIf: { etagMatches: file.etag } });
+    requireMedia(probe && 'body' in probe && probe.version === file.version);
+    await render(images, probe.body, 'image/webp', 1);
   }
   const pinned = await media.get(key, { onlyIf: { etagMatches: file.etag } });
   requireMedia(pinned && 'body' in pinned && pinned.version === file.version);
@@ -207,6 +220,17 @@ export async function bounded(stream: ReadableStream<Uint8Array>, max: number) {
   }
 }
 
+async function render(images: ImagesBinding, body: ReadableStream<Uint8Array>,
+  mime: 'image/webp' | 'image/avif', width: number) {
+  const output = await images.input(body)
+    .transform({ width, height: width, fit: 'scale-down' })
+    .output({ format: mime, quality: 78 });
+  requireMedia(output.contentType() === mime);
+  const bytes = await bounded(output.image(), 1024 * 1024);
+  requireMedia(matchesType(bytes, mime));
+  return bytes;
+}
+
 export async function variant(env: MediaBindings, tenant: string, digest: string,
   format: 'webp' | 'avif', width: number) {
   const media = bucket(env);
@@ -219,12 +243,7 @@ export async function variant(env: MediaBindings, tenant: string, digest: string
   requireMedia(file);
   requireMedia(file.httpMetadata?.contentType?.startsWith('image/'));
   const mime = `image/${format}` as const;
-  const output = await env.IMAGES.input(file.body)
-    .transform({ width, height: width, fit: 'scale-down' })
-    .output({ format: mime, quality: 78 });
-  requireMedia(output.contentType() === mime);
-  const bytes = await bounded(output.image(), 1024 * 1024);
-  requireMedia(matchesType(bytes, mime));
+  const bytes = await render(env.IMAGES, file.body, mime, width);
   await media.put(key, bytes, { onlyIf: new Headers({ 'If-None-Match': '*' }), httpMetadata: { contentType: mime } });
   const result = await media.get(key);
   requireMedia(result);
