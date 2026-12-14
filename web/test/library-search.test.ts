@@ -16,3 +16,12 @@ it('keeps lexical order and joins suggestions once to current visible facet matc
   expect(result.clusters).toEqual([{ key: 'blue', entityIds: ['exact', 'similar'] }]);
   expect(result.hits.map(item => item.entityId)).toEqual(['exact', 'similar']);
 });
+
+it('fuses eligible offline rankings by reciprocal rank with stable ties and groups', () => {
+  const query = '#blue boat';
+  const result = mergeSearch(items, query, [], ['unrelated', 'exact', 'similar']);
+  expect(result.hits.map(item => item.entityId)).toEqual(['similar', 'exact']);
+  expect(result.clusters).toEqual([{ key: 'blue', entityIds: ['similar', 'exact'] }]);
+  const tie = mergeSearch(items, '#blue čamac', [], ['similar']);
+  expect(tie.clusters).toEqual([{ key: 'blue', entityIds: ['exact', 'similar'] }]);
+});

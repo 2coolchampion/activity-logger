@@ -1,3 +1,4 @@
+import { reciprocalRankFusion } from '@activity-logger/core';
 import { searchCanvas, type AuthorizedCanvasItem } from '@activity-logger/core/layout';
 
 // A remote match is only a ranking hint. Never use its text, counts or facets.
@@ -10,13 +11,25 @@ export function splitQuery(query: string) {
   return { filters: filters.join(' '), terms: terms.join(' ') };
 }
 
-export function mergeSearch(items: readonly AuthorizedCanvasItem[], query: string, remote: readonly string[]) {
+export function mergeSearch(items: readonly AuthorizedCanvasItem[], query: string, remote: readonly string[],
+  offline: readonly string[] = []) {
   const local = searchCanvas(items, query);
   const { filters, terms } = splitQuery(query);
-  if (!terms || !remote.length) return local;
+  if (!terms || (!remote.length && !offline.length)) return local;
   const eligible = searchCanvas(items, filters);
   const byId = new Map(eligible.hits.map(item => [item.entityId, item]));
   const group = new Map(eligible.clusters.flatMap(g => g.entityIds.map(id => [id, g.key] as const)));
+  if (offline.length) {
+    const ranks = reciprocalRankFusion(local.hits.map(item => item.entityId), offline.filter(id => byId.has(id)));
+    const groups = new Map<string, string[]>();
+    for (const { id } of ranks) {
+      const key = group.get(id)!;
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key)!.push(id);
+    }
+    return { hits: ranks.map(({ id }) => byId.get(id)!),
+      clusters: Array.from(groups, ([key, entityIds]) => ({ key, entityIds })) };
+  }
   const seen = new Set(local.hits.map(item => item.entityId));
   const groups = new Map(local.clusters.map(g => [g.key, [...g.entityIds]]));
   for (const id of remote) {

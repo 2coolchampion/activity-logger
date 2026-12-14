@@ -22,7 +22,8 @@ import LibraryGate, { type Library } from '../library/LibraryGate';
 import { LibraryTools, SourceContent } from '../library/LibraryTools';
 import { SourceSticker } from '../library/Candy';
 import { mergeSearch } from '../library/search';
-import { useMatches } from '../library/useMatches';
+import { discardIndex } from '../library/cache';
+import { useMatches, useOfflineMatches } from '../library/useMatches';
 
 type RenderHook = (item: AuthorizedCanvasItem) => ReactNode;
 export interface CanvasExtensionHooks extends PeekExtensionHooks, FocusedInputPasteContract {
@@ -207,15 +208,17 @@ function Canvas({ hooks, journal, generation, library }: {
       focusIds, edges: library?.edges ?? edges, coOpenAffinities: library && masked ? [] : history ?? [], nowMs,
     });
   }), [items, focusIds, history, nowMs, library, matches, pins, masked]);
-  const results = useMemo(() => measure(() => {
-    const candidates = library ? items.filter(item =>
+  const candidates = useMemo(() => library ? items.filter(item =>
       item.traits[0] !== 'turn' || /(?:^|\s)(#|trait:)turn(?:\s|$)/i.test(query))
-      .map(item => ({ ...item, pinned: pins.includes(item.entityId) })) : items;
-    const { hits, clusters } = mergeSearch(candidates, query, matches.map(hit => hit.entity_id));
+      .map(item => ({ ...item, pinned: pins.includes(item.entityId) })) : items,
+    [library, items, query, pins]);
+  const offline = useOfflineMatches(library, masked, query, candidates);
+  const results = useMemo(() => measure(() => {
+    const { hits, clusters } = mergeSearch(candidates, query, matches.map(hit => hit.entity_id), offline);
     const buckets = mode === 'compact-list'
       ? compactDateBuckets(hits, nowMs, Intl.DateTimeFormat().resolvedOptions().timeZone) : [];
     return { clusters, buckets, count: hits.length };
-  }), [items, query, mode, nowMs, matches, library, pins]);
+  }), [candidates, query, mode, nowMs, matches, offline]);
   const layout = useMemo(() => measure(() => engine({
     viewport, focusIds, mode, rankedCandidates: ranking.value, previousLayout: previous.current,
     searchClusters: results.value.clusters, compactBuckets: results.value.buckets,
@@ -269,6 +272,8 @@ function Canvas({ hooks, journal, generation, library }: {
     dispatch({ type: 'promote', id });
   }
   function changePrivacy(key: keyof CanvasPrivacy) {
+    if (library) library.setOfflineSearch(false);
+    else void discardIndex().catch(() => setStorageError(true));
     const saved = togglePrivacy(privacy, key, next => {
       lastControl.current = null;
       previous.current = null;

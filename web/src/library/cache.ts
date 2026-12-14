@@ -1,3 +1,4 @@
+import type { OfflineIndex } from './offline-search';
 import type { Phase2Item } from '@activity-logger/core';
 import type { CoOpenAffinity } from '@activity-logger/core/layout';
 import { openReplica, PartitionChanged } from '../sync/replica-db';
@@ -6,6 +7,7 @@ export interface LibrarySnapshot {
   session: string;
   expires: number;
   refreshing?: boolean;
+  offline?: { partition: string; generation: string; index?: OfflineIndex };
   items: Phase2Item[];
   history: CoOpenAffinity[];
 }
@@ -74,4 +76,29 @@ export async function recordPair(db: IDBDatabase, session: string, a: string, b:
     return current;
   });
   return snapshot?.session === session ? snapshot.history : [];
+}
+
+// The index lives inside the session snapshot so logout, account replacement
+// and invalidation are atomic with removing its source data.
+export function attachIndex(db: IDBDatabase, index: OfflineIndex) {
+  return libraryTransaction(db, old => {
+    if (old?.offline?.generation === index.generation && old.offline.partition === index.partition &&
+        !old.refreshing && old.expires > Date.now()) old.offline.index = index;
+    return old;
+  });
+}
+
+export async function discardIndex(database?: IDBDatabase, generation?: string) {
+  const db = database ?? await openReplica();
+  try {
+    await libraryTransaction(db, old => {
+      if (old?.offline && (!generation || old.offline.generation === generation)) delete old.offline;
+      return old;
+    });
+    if (!generation) {
+      const channel = new BroadcastChannel('canvas-library');
+      channel.postMessage('discard-index');
+      channel.close();
+    }
+  } finally { if (!database) db.close(); }
 }

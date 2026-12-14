@@ -768,3 +768,18 @@ test('late lazy response leaves the replacement policy visible and subscribed', 
   expect(sync.sockets[1].close).not.toHaveBeenCalled();
   expect((await loadReplica(sync.db, 't', 'restricted'))?.cursor).toBe(7);
 });
+
+test('revoking the graph policy invalidates the library even with no open Canvas', async () => {
+  const { libraryEpoch, libraryTransaction, replaceLibrary } = await import('../src/library/cache');
+  const { db, state } = await setup();
+  try {
+    const expires = Date.now() + 60000;
+    const session = JSON.stringify(['t', expires]);
+    await libraryTransaction(db, () => ({ ...replaceLibrary(undefined, session, expires, []),
+      offline: { partition: 'restricted', generation: 'old' } }));
+    const epoch = await libraryEpoch(db);
+    await updateReplica(db, state, () => undefined);
+    expect(await libraryTransaction(db)).toBeUndefined();
+    expect(await libraryEpoch(db)).toBeGreaterThan(epoch);
+  } finally { db.close(); }
+});

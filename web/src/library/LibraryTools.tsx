@@ -22,6 +22,14 @@ export function LibraryTools({ library, masked, open, filter }: Props) {
         <button disabled={masked || !library.online} onClick={() => show('Playbook')}>Playbook</button>
       </div>
       {!masked && panel === 'Library' && <>
+        {(library.offline || (library.online && library.searchPartition)) && <>
+          <label><input type="checkbox" checked={!!library.offline}
+            onChange={event => library.setOfflineSearch(event.target.checked)} /> Offline related matches</label>
+          <p>Save a local index for this session. Matches use word fragments and a small English and Croatian
+            synonym list. Streamer Mode and Narrow access clear the index.</p>
+          {library.offline && <p role="status">{library.offline.index
+            ? 'Offline search ready' : 'Preparing offline search…'}</p>}
+        </>}
         <h3>Sources</h3>
         <div className="actions">{['text', 'voice', 'image', 'conversation', 'idea', 'turn'].map(kind =>
           <button key={kind} onClick={() => { filter('#' + kind); show(''); }}>{kind}</button>)}</div>
