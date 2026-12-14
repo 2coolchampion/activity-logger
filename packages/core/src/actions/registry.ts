@@ -64,13 +64,14 @@ export async function executeAction(
   const action = registry.get(name);
   if (!action) throw new ActionNotFoundError();
   authorize(auth, action);
+  const parsed = action.inputSchema.safeParse(rawInput);
+  if (!parsed.success) throw new ActionValidationError();
+  const input = parsed.data;
+  const prepared = await action.prepare?.(input, auth, store);
   return store.transaction(async (tx) => {
     const verified = tx.verifyConnectionPolicy ? await tx.verifyConnectionPolicy(auth) : auth;
     authorize(verified, action);
-    const parsed = action.inputSchema.safeParse(rawInput);
-    if (!parsed.success) throw new ActionValidationError();
-    const input = parsed.data;
-    const ctx: ActionContext = { auth: verified, store: tx };
+    const ctx: ActionContext = { auth: verified, store: tx, prepared };
     const run = async () => action.outputSchema.parse(await action.handler(input, ctx));
     // Stream writes reserve action_operations in the text store, including
     // binary WebSocket edits. Only the projection transaction assigns sync_seq.

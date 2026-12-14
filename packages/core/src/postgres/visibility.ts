@@ -15,6 +15,6 @@ export function allowed(alias: string, inbound = false) {
 
 export const traitEntities = `JOIN entities e USING(tenant_id,entity_id)
  LEFT JOIN entities c ON c.tenant_id=t.tenant_id AND c.entity_id=t.scope_entity_id`;
-export const traitVisibility = `t.tenant_id=$1 AND ${allowed('e')} AND ($3 OR NOT t.is_secret)
+export const traitVisibility = `NOT EXISTS (SELECT 1 FROM managed_trait_schemas m WHERE m.tenant_id=t.tenant_id AND m.trait_name=t.trait_name) AND t.tenant_id=$1 AND ${allowed('e')} AND ($3 OR NOT t.is_secret)
  AND (t.scope_entity_id IS NULL OR ${allowed('c')})`;
 export const protectedData = '(t.is_secret OR e.is_secret OR coalesce(c.is_secret,false))';

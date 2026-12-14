@@ -8,6 +8,7 @@ export interface Candidate {
   updatedAtMs?: number | null;
   pinned?: boolean;
   fresh?: boolean;
+  similarity?: number;
 }
 export interface RankedCandidate extends Candidate {
   score: number;
