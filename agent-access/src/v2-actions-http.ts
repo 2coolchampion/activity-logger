@@ -1,20 +1,16 @@
 import { isPresence, presenceAction } from './v2-presence';
 import { textResponse } from './v2-text-http';
-import { notifyTenantSync } from './v2-sync-http';
+import { graphActions } from './phase2-actions';
 import {
   ActionError,
   ActionConflictError,
-  syncActionRegistry,
   ActionForbiddenError,
   ActionValidationError,
-  actionRegistry,
   assertSafeJsonInput,
-  executeAction,
   listAuthorizedActions,
   type ActionAuthContext,
 } from '@activity-logger/core';
 import { z } from 'zod';
-import { withStore } from './owner-session';
 
 export async function privateResponse(run: () => Promise<Response>) {
   let response: Response;
@@ -48,7 +44,11 @@ export async function handleActions(
   ctx: ExecutionContext,
 ) {
   const { pathname, searchParams } = new URL(request.url);
-  const registry = searchParams.get('sync') === '1' ? syncActionRegistry : actionRegistry;
+  if (searchParams.get('streamer_mode') === '1')
+    auth = { ...auth, scopes: auth.scopes.filter(scope => scope !== 'graph:read-secret') };
+  const operations = await graphActions(env, db, auth, ctx, searchParams.get('sync') === '1');
+  if (pathname.startsWith('/v2/media/')) return operations.download(request);
+  const { registry } = operations;
   if (pathname === '/v2/actions' && request.method === 'GET') {
     const actions = listAuthorizedActions(registry, auth.scopes)
       .filter((a) => env.UI_PRESENCE || !isPresence(a.name))
@@ -90,10 +90,6 @@ export async function handleActions(
   assertSafeJsonInput(input);
   if (isPresence(name)) return Response.json(await presenceAction(env, db, auth, name, input));
   if (name.startsWith('text_')) return textResponse(env, db, auth, name, input);
-  return withStore(db, async (store) => {
-    const result = await executeAction(registry, name, input, auth, store);
-    const seq = store.syncSeq;
-    await notifyTenantSync(env, auth.tenantId, seq, ctx);
-    return Response.json(result, { headers: seq ? { 'X-Sync-Seq': String(seq) } : {} });
-  });
+  const { result, seq } = await operations.invoke(name, input);
+  return Response.json(result, { headers: seq ? { 'X-Sync-Seq': String(seq) } : {} });
 }

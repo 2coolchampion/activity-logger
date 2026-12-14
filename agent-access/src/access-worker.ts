@@ -1,3 +1,5 @@
+import { graphActions } from './phase2-actions';
+import { phase2Enabled, recordConsent, type Phase2Env } from './phase2-provider';
 import { handlePresence } from './v2-presence';
 import { handleText } from './v2-text-http';
 import { handleSync } from './v2-sync-http';
@@ -26,7 +28,7 @@ import {
 } from './synced-query-store';
 
 // Secrets, local overrides, and the helper injected by OAuthProvider are not Wrangler bindings.
-export type AccessEnv = Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
+export type AccessEnv = Phase2Env & Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
   OAUTH_PROVIDER: OAuthHelpers;
   GRAPH_ACTIONS_ENABLED?: string;
   GRAPH_DB?: Hyperdrive;
@@ -51,6 +53,7 @@ const descriptions: Record<GraphScope, string> = {
   'graph:read': 'Read schemas and graph data except items marked #secret.',
   'graph:read-secret': 'Also read graph data marked #secret.',
   'graph:write': 'Create Entities and change Entity metadata, Traits, Edges and Resolver Slots.',
+  'media:write': 'Stage private uploads. Attaching them also requires graph:write.',
   'schema:write': 'Publish and roll back Trait schemas and see affected Entity IDs.',
   'ui:context': 'Read the current user interface context.',
   'ui:control': 'Control the user interface.',
@@ -83,7 +86,7 @@ export function createAccessWorker<Env extends AccessEnv>(
       const graphSync = url.pathname === '/v2/sync' || url.pathname.startsWith('/v2/sync/');
       const text = url.pathname.startsWith('/v2/text/');
       const presence = url.pathname.startsWith('/v2/presence/');
-      const actions = presence || text || graphSync || url.pathname === '/v2/actions' || url.pathname.startsWith('/v2/actions/');
+      const actions = url.pathname.startsWith('/v2/media/') || presence || text || graphSync || url.pathname === '/v2/actions' || url.pathname.startsWith('/v2/actions/');
       const session = url.pathname === '/v2/session' || url.pathname.startsWith('/v2/session/');
       const identityHeaders = ['X-Tenant-Id', 'X-Actor-Id', 'X-Connection-Id', 'X-Scopes'];
       if (db && (actions || session || url.pathname === '/mcp') && identityHeaders.some(h => request.headers.has(h))) {
@@ -161,13 +164,15 @@ export function createAccessWorker<Env extends AccessEnv>(
             if (!hasSynced && !graph) {
               return insufficientScope(auth, [syncedWrite && !syncedRead ? syncedWriteScope : syncedScope]);
             }
-            const maxRequestBodySize = syncedWrite ? 640 * 1024 : 64 * 1024;
+            const operations = db && graph ? await graphActions(env, db, graph, ctx) : undefined;
+            const maxRequestBodySize = operations?.registry.has('import_chat') && graph?.scopes.includes('graph:write')
+              ? 8 * 1024 * 1024 : syncedWrite ? 640 * 1024 : 64 * 1024;
             const handler = createMcpHandler(() => {
               const server = hasSynced && sync ? createSyncedQueryServer(
                 sync, url.origin, owner, connection, props?.credentialExpiresAtMs ?? null,
                 { canRead: syncedRead, canWrite: syncedWrite },
               ) : new McpServer({ name: 'activity-logger', version: '0.1.0' });
-              if (db && graph) registerGraphTools(server, db, graph, env, ctx);
+              if (db && graph && operations) registerGraphTools(server, db, graph, env, operations);
               return server;
             }, { maxRequestBodySize });
             // The SDK parses tool arguments before invoking the registered callback.
@@ -189,7 +194,7 @@ export function createAccessWorker<Env extends AccessEnv>(
         tokenEndpoint: '/oauth/token',
         clientRegistrationEndpoint: env.ENABLE_DCR === 'true' ? '/oauth/register' : undefined,
         clientIdMetadataDocumentEnabled: true,
-        scopesSupported: db ? [...(sync ? syncedScopes : [offlineScope]), ...graphScopes] : sync ? syncedScopes : [],
+        scopesSupported: db ? [...(sync ? syncedScopes : [offlineScope]), ...graphScopes.filter(s => s !== 'media:write' || phase2Enabled(env))] : sync ? syncedScopes : [],
         requiredScopes: sync ? [syncedScope] : [],
         accessTokenTTL: 15 * 60,
         refreshTokenTTL: 7 * 24 * 60 * 60,
@@ -245,7 +250,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     if (request.method === 'GET') {
       const authorization = await oauth.parseAuthRequest(request);
       const requested = requestedScopes(authorization.scope, sync, db);
-      if (!requested) {
+      if (!requested || (requested.graph.includes('media:write') && !phase2Enabled(env))) {
         return Response.redirect(authorizationErrorRedirect(authorization, 'invalid_scope'), 302);
       }
       const details = await oauth.describeConsent(authorization);
@@ -256,7 +261,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
       const callbackOrigin = new URL(authorization.redirectUri).origin;
       pending.headers.set('Content-Security-Policy',
         `default-src 'none'; form-action 'self' ${callbackOrigin}; frame-ancestors 'none'`);
-      return new Response(consentPage(details, pending.handle, requested), { headers: pending.headers });
+      return new Response(consentPage(details, pending.handle, requested, env), { headers: pending.headers });
     }
 
     if (request.method !== 'POST') return new Response('Method not allowed.', { status: 405 });
@@ -295,10 +300,11 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
 
     const approved = await oauth.approveConsent(request, handle);
     const requested = requestedScopes(approved.request.scope, sync, db);
-    if (!requested) {
+    if (!requested || (requested.graph.includes('media:write') && !phase2Enabled(env))) {
       return new Response('This sign-in scope is unavailable.', { status: 400 });
     }
-    if (requested.graph.includes('graph:read-secret') && form.get('grant_secret') !== '1') {
+    if ((requested.graph.includes('graph:read-secret') && form.get('grant_secret') !== '1') ||
+        (requested.graph.includes('media:write') && form.get('grant_media') !== '1')) {
       return Response.json({ error: 'invalid_scope' }, { status: 400, headers: { 'Cache-Control': 'no-store' } });
     }
     const scope: string[] = [...requested.graph];
@@ -319,6 +325,8 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     if (db && requested.graph.length) {
       try {
         graph = await grantConnection(env.TENANT_SYNC, db, owner, scope, connection, null);
+        if (scope.includes('graph:read')) await recordConsent(env, graph, form.get('grant_providers') === '1',
+          scope.includes('graph:write') && form.get('grant_candy_admin') === '1');
       } catch {
         return new Response('Graph access unavailable.', { status: 503, headers: { 'Cache-Control': 'no-store' } });
       }
@@ -346,7 +354,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
   }
 }
 
-function consentPage(details: ConsentDescription, handle: string, requested: RequestedScopes) {
+function consentPage(details: ConsentDescription, handle: string, requested: RequestedScopes, env: AccessEnv) {
   const clientDomain = details.clientDomain
     ? `Client domain <strong>${escapeHtml(details.clientDomain)}</strong>.`
     : 'This client supplied its own name.';
@@ -373,6 +381,9 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
   <form method="post">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>
+    ${requested.graph.includes('media:write') ? '<p><label><input name="grant_media" type="checkbox" value="1" required> Allow private media uploads</label></p>' : ''}
+    ${phase2Enabled(env) && env.PHASE2_AI_ENABLED === 'true' && requested.graph.includes('graph:read') ? '<p><label><input name="grant_providers" type="checkbox" value="1"> Allow Cloudflare Workers AI and Google Gemini to process permitted text, queries and media for this connection. Generation may incur charges.</label></p>' : ''}
+    ${phase2Enabled(env) && requested.graph.includes('graph:read') && requested.graph.includes('graph:write') ? '<p><label><input name="grant_candy_admin" type="checkbox" value="1"> Allow changing Candy models, prompts, spending limits and promotion policy</label></p>' : ''}
     ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret graph data</label></p>' : ''}
     ${requested.read && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>

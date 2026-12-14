@@ -1,3 +1,4 @@
+import { phase2Enabled, recordConsent, type Phase2Env } from './phase2-provider';
 import {
   ActionAuthError,
   ActionForbiddenError,
@@ -12,7 +13,7 @@ import { revokeSockets } from './sync-sockets';
 import { matchesOwnerCode, ownerId } from './owner-auth';
 
 type GraphEnv = Partial<Pick<DeployEnv, 'GRAPH_ACTIONS_ENABLED' | 'GRAPH_DB' | 'TENANT_SYNC' | 'UI_PRESENCE'>>;
-type SessionEnv = GraphEnv & Pick<DeployEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & { OWNER_ACCESS_CODE?: string };
+type SessionEnv = Phase2Env & GraphEnv & Pick<DeployEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & { OWNER_ACCESS_CODE?: string };
 
 export function graphDatabase(env: GraphEnv) {
   return env.GRAPH_ACTIONS_ENABLED === 'true' ? env.GRAPH_DB : undefined;
@@ -113,14 +114,16 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
     return Response.json({ authenticated: false }, { headers: { 'Set-Cookie': cookie('', 0) } });
   }
   if (pathname !== '/v2/session/login') return new Response(null, { status: 404 });
-  const body = z.strictObject({ code: z.string(), allow_secret: z.boolean().optional() }).safeParse(await request.json().catch(() => null));
+  const body = z.strictObject({ code: z.string(), allow_secret: z.boolean().optional(),
+    allow_media: z.boolean().optional(), allow_providers: z.boolean().optional(), allow_candy_admin: z.boolean().optional() }).safeParse(await request.json().catch(() => null));
   if (!body.success) throw new ActionValidationError();
   if (!matchesOwnerCode(body.data.code, env.OWNER_ACCESS_CODE)) throw new ActionAuthError();
   const auth = await grantConnection(
     env.TENANT_SYNC,
     db,
     await ownerId(body.data.code),
-    body.data.allow_secret === true ? graphScopes : graphScopes.filter((scope) => scope !== 'graph:read-secret'),
+    graphScopes.filter(scope => (scope !== 'graph:read-secret' || body.data.allow_secret === true) &&
+      (scope !== 'media:write' || (phase2Enabled(env) && body.data.allow_media === true))),
     {
       id: crypto.randomUUID(),
       clientName: 'Activity Logger',
@@ -129,6 +132,7 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
     },
     Date.now() + lifetime * 1000,
   );
+  await recordConsent(env, auth, body.data.allow_providers === true, body.data.allow_candy_admin === true);
   const id = crypto.randomUUID() + crypto.randomUUID();
   await env.OAUTH_KV.put(await sessionKey(id), JSON.stringify(auth), { expirationTtl: lifetime });
   return status(auth, { 'Set-Cookie': cookie(id, lifetime) });
