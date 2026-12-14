@@ -63,37 +63,50 @@ export function useCanvasPresence(canvas: Canvas) {
     let composing = false;
     let stopped = false;
     let backoff = 1000;
-    function send() {
-      if (socket?.readyState !== WebSocket.OPEN) return;
-      socket.send(active() ? encodePresence(snapshot(current.current)) : clear);
+    let offlineLatched = false;
+    const isOffline = () => offlineLatched || navigator.onLine === false;
+    function send(ws: WebSocket) {
+      if (stopped || socket !== ws || isOffline() || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(active() ? encodePresence(snapshot(current.current)) : clear);
     }
     function schedule(immediate = false) {
       window.clearTimeout(pending);
-      if (immediate) send();
-      else pending = window.setTimeout(send, 400);
+      const ws = socket;
+      if (stopped || !ws || isOffline()) return;
+      if (immediate) send(ws);
+      else pending = window.setTimeout(() => send(ws), 400);
     }
     publish.current = schedule;
-    function connect() {
-      if (stopped || socket || !navigator.onLine || !active()) return;
+    function cancelRetry() {
       window.clearTimeout(retry);
+      retry = undefined;
+    }
+    function connect() {
+      if (stopped || socket || retry !== undefined || isOffline() || !active()) return;
       const ws = new WebSocket(url);
       socket = ws;
       ws.onopen = () => {
+        if (stopped || socket !== ws || isOffline()) return;
         backoff = 1000;
         schedule();
       };
       ws.onmessage = event => {
-        if (ws !== socket || composing || !active() || typeof event.data !== 'string' || event.data === 'ack') return;
+        if (stopped || socket !== ws || isOffline()) return;
+        if (composing || !active() || typeof event.data !== 'string' || event.data === 'ack') return;
         const canvas = current.current;
         const ids = remoteTargets(event.data, id => !!canvas.store.visible(id));
         if (ids) canvas.focus(ids);
       };
       ws.onclose = event => {
-        if (ws !== socket) return;
+        if (stopped || socket !== ws) return;
+        window.clearTimeout(pending);
         socket = undefined;
         if (event.code === 1008) stopped = true;
-        if (!stopped && active()) {
-          retry = window.setTimeout(connect, backoff);
+        if (!stopped && !isOffline() && active()) {
+          retry = window.setTimeout(() => {
+            retry = undefined;
+            connect();
+          }, backoff);
           backoff = Math.min(30000, backoff * 2);
         }
       };
@@ -104,16 +117,27 @@ export function useCanvasPresence(canvas: Canvas) {
     }
     function disconnect() {
       window.clearTimeout(pending);
-      window.clearTimeout(retry);
-      socket?.close();
+      cancelRetry();
+      const ws = socket;
       socket = undefined;
+      ws?.close();
+    }
+    function offline() {
+      offlineLatched = true;
+      disconnect();
+    }
+    function online() {
+      offlineLatched = false;
+      cancelRetry();
+      activity();
     }
     const start = () => { composing = true; };
     const end = () => { composing = false; activity(); };
-    const events = ['focus', 'blur', 'pageshow', 'online', 'pointerdown', 'keydown'];
+    const events = ['focus', 'blur', 'pageshow', 'pointerdown', 'keydown'];
     for (const name of events) window.addEventListener(name, activity);
     window.addEventListener('pagehide', disconnect);
-    window.addEventListener('offline', disconnect);
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
     document.addEventListener('visibilitychange', activity);
     document.addEventListener('selectionchange', activity);
     document.addEventListener('compositionstart', start);
@@ -125,7 +149,8 @@ export function useCanvasPresence(canvas: Canvas) {
       disconnect();
       for (const name of events) window.removeEventListener(name, activity);
       window.removeEventListener('pagehide', disconnect);
-      window.removeEventListener('offline', disconnect);
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
       document.removeEventListener('visibilitychange', activity);
       document.removeEventListener('selectionchange', activity);
       document.removeEventListener('compositionstart', start);
