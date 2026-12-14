@@ -43,11 +43,22 @@ function fixture(t) {
   const worker = {
     result: bundle('Instructions 🦉\n', { 'bin/sample.sh': 'exit 1\n' }),
     async post(url, options) {
+      const { step, operation_id, installed, recovery, ...input } = JSON.parse(options.body);
+      if (url === settings.origin + '/v2/actions/skill_deployment_step') {
+        const response = {
+          operation_id,
+          run_id: operation_id,
+          status: { dispatch: 'pending', failure: 'failed', success: 'ready' }[step],
+        };
+        return Response.json(response, { status: worker.status ?? 200 });
+      }
       assert.equal(url, settings.origin + '/v2/actions/authorize_skill_deployment');
       assert.equal(options.method, 'POST');
       assert.equal(options.redirect, 'error');
-      assert.deepEqual(JSON.parse(options.body), { skill_id, scope: 'global', destination: 'harness' });
+      assert.deepEqual(input, { skill_id, scope: 'global', destination: 'harness' });
       worker.beforeResponse?.();
+      for (const ref of [installed, recovery])
+        if (ref && ref.lineage !== worker.result.lineage) return new Response(null, { status: 403 });
       return Response.json(worker.result, { status: worker.status ?? 200 });
     },
   };
@@ -300,8 +311,10 @@ test('restart after the pointer moved records recovery without a second switch',
       if (to.endsWith('/current')) process.exit(43);
     };
     syncBuiltinESMExports();
-    await deploy(process.argv[1], 'apply', process.argv[2], 'synthetic', async () =>
-      Response.json(${JSON.stringify(worker.result)}));
+    await deploy(process.argv[1], 'apply', process.argv[2], 'synthetic', async (_,options) => {
+      const {step,operation_id}=JSON.parse(options.body);
+      return Response.json(step ? {operation_id,run_id:operation_id,status:'pending'} : ${JSON.stringify(worker.result)});
+    });
   `,
       config,
       review.preview_id,
@@ -387,4 +400,26 @@ test('two skills follow a shared resource edit under different paths and match l
     await skill.run('apply', next.preview_id);
     assert.equal(fs.readFileSync(join(skill.current, path), 'utf8'), live.resources[0].content);
   }
+});
+
+test('a mismatched dispatch receipt never moves the pointer and restart reconciles failure', async (t) => {
+  const { run, worker, current } = fixture(t);
+  const review = await run('preview');
+  const steps = [];
+  const original = worker.post;
+  worker.post = async (url, options) => {
+    const { step, operation_id } = JSON.parse(options.body);
+    if (step) steps.push([step, operation_id]);
+    if (step === 'dispatch')
+      return Response.json({ status: 'pending', run_id: randomUUID(), operation_id: randomUUID() });
+    return original(url, options);
+  };
+  await assert.rejects(run('apply', review.preview_id));
+  assert.equal(fs.existsSync(current), false);
+  await run('preview');
+  assert.deepEqual(steps, [
+    ['dispatch', steps[0][1]],
+    ['failure', steps[0][1]],
+  ]);
+  assert.equal(fs.existsSync(current), false);
 });

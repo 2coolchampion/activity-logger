@@ -123,7 +123,7 @@ export class Projection {
     this.topology.push(rows.map((f) => [f.entity_id, f.trait_name, f.scope]));
     return rows;
   }
-  async view(id: string, override?: { runner: string; quota: number }) {
+  async view(id: string, override?: { runner: string; quota: number; policy: string }) {
     await this.include(id);
     // Check raw slot cardinality first. A hidden endpoint must not silently
     // remove a required selection or reveal a lower-priority fallback.
@@ -144,9 +144,18 @@ export class Projection {
     if (slots.length !== refs.length) unavailable();
     this.revisions.push(slots);
     this.topology.push(slots.map((s) => [s.slot_key, s.target_entity_id, s.scope]));
+    if (override) {
+      const effective = slots.filter(
+        (s) =>
+          s.scope === this.scope || !slots.some((x) => x.scope === this.scope && x.slot_key === s.slot_key),
+      );
+      if (!effective.length || effective.some((s) => s.target_entity_id !== override.policy)) unavailable();
+    }
     const policies = [...new Set(slots.flatMap((s) => (s.target_entity_id ? [s.target_entity_id] : [])))];
     await this.fields(policies);
     const edges = await this.links(policies, ['runner_candidate']);
+    if (override && !edges.some((e) => e.source_id === override.policy && e.target_id === override.runner))
+      unavailable();
     const runners = [...new Set(edges.map((e) => e.target_id))];
     const fields = await this.fields(runners);
     if (
@@ -198,7 +207,7 @@ export class Projection {
     return doc?.body as string | undefined;
   }
 }
-export async function compileSkill(g: PhaseGraph, id: string, scope: string, deploy: boolean) {
+export async function compileSkill(g: PhaseGraph, id: string, scope: string) {
   const p = new Projection(g, scope);
   let count = 0,
     bytes = 0,
@@ -237,7 +246,23 @@ export async function compileSkill(g: PhaseGraph, id: string, scope: string, dep
   }
   const body = await visit(id, [], false);
   const bundle = await skillBundle(metadata, body, resources);
-  if (!deploy) return bundle;
+  return { bundle, projection: p };
+}
+export async function compileHarness(g: PhaseGraph, id: string, scope: string) {
+  const { bundle, projection: p } = await compileSkill(g, id, scope);
+  // Keep indirect contributors pinned even after the corresponding source
+  // link disappears. A later permission check must still cover those IDs.
+  const ancestors = await g.db.query<{ id: string }>(
+    visibility(false, true) +
+      `,
+    ancestors(id) AS (
+      SELECT unnest($3::uuid[])
+      UNION SELECT d.parent FROM dependencies d JOIN ancestors a ON a.id=d.child WHERE d.parent IS NOT NULL
+    ) SELECT id FROM ancestors ORDER BY id LIMIT 201`,
+    [...g.permissions, [...p.ids]],
+  );
+  await p.include(...ancestors.rows.map((r) => r.id));
+  const dependencies = [...p.ids].sort();
   const lineage = await fingerprint([
     g.tenant,
     g.auth.actorId,
@@ -246,8 +271,11 @@ export async function compileSkill(g: PhaseGraph, id: string, scope: string, dep
     id,
     scope,
     'harness',
-    [...p.ids].sort(),
+    dependencies,
     p.topology,
   ]);
-  return { ...bundle, lineage, source_revision: await fingerprint([lineage, p.revisions, bundle.digest]) };
+  return {
+    dependencies,
+    live: { ...bundle, lineage, source_revision: await fingerprint([lineage, p.revisions, bundle.digest]) },
+  };
 }

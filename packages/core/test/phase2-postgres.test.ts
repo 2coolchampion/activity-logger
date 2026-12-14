@@ -672,14 +672,14 @@ test('shared inodes, authorization lineage, deployment parity and anchored priva
   await expect(run('read_skill', { skill_id: b })).rejects.toThrow();
   await expect(run('authorize_skill_deployment', request)).rejects.toThrow();
 });
-async function runnerFixture() {
+async function runnerFixture(reuse = false) {
   const run = phase3();
   const sensor = await entityId(),
     backup = await entityId(),
     policy = await entityId(),
     view = await entityId();
-  await schemaFor('runner.quota', 'number');
-  await schemaFor('runner.name', 'string');
+  if (!reuse) await schemaFor('runner.quota', 'number');
+  if (!reuse) await schemaFor('runner.name', 'string');
   for (const [sort_order, runner] of [sensor, backup].entries()) {
     await setField(runner, 'runner.quota', 10);
     await setField(runner, 'runner.name', sort_order ? 'backup' : 'first');
@@ -853,3 +853,162 @@ test('a structurally legal but substituted intent cannot dispatch a quota probe'
   await expect(run('sensor_refresh', input)).rejects.toThrow();
   expect(await preview()).toMatchObject({ health: 'failed', fact: null });
 });
+
+test('offline vectors lose reverse derived_from lineage before pagination even for privileged readers', async () => {
+  // Exercise the browser encoder under its own TypeScript configuration.
+  const encoderPath = '../../../web/src/library/offline-search.ts';
+  const { buildIndex, validIndex } = await import(encoderPath);
+  const parent = await entityId();
+  const doc = await call('import_text', { ...source('derived'), text: 'travel by boat' });
+  await processReceipt(doc);
+  await call('edge_upsert', {
+    ...op(),
+    source_id: doc.entity_id,
+    target_id: parent,
+    relation_type: 'derived_from',
+  });
+  const page = () => call('source_list', { limit: 1 });
+  const index = await buildIndex((await page()).items as Phase2Item[], 'fixture', 'one');
+  expect(index.rows.map((row: { id: string }) => row.id)).toEqual([doc.entity_id]);
+  await call('entity_update', { ...op(), entity_id: parent, base_revision: 1, is_secret: true });
+  const after = await page();
+  expect(after).toEqual({ items: [], next: null });
+  expect(await validIndex(index, after.items as Phase2Item[], 'fixture', 'one')).toBe(false);
+  expect((await buildIndex(after.items as Phase2Item[], 'fixture', 'two')).rows).toEqual([]);
+});
+
+test('definition provisions execution schemas and rejects a transition unrelated to the View', async () => {
+  const { run, request, playbook_id, preview } = await runnerFixture();
+  const schemas = async () =>
+    (await db.query('SELECT trait_name,active_version FROM trait_schemas ORDER BY trait_name')).rows;
+  const defined = await schemas();
+  const executor = { ...auth, scopes: ['graph:read', 'graph:write'] };
+  expect(await run('sensor_refresh', await request(), executor)).toMatchObject({ status: 'ready' });
+  expect(await run('playbook_deploy', await request(), executor)).toMatchObject({ status: 'ready' });
+  expect(await schemas()).toEqual(defined);
+  const other = await runnerFixture(true);
+  await db.query(
+    `UPDATE edges SET target_id=(SELECT target_id FROM edges WHERE source_id=$2 AND relation_type='transition')
+ WHERE source_id=$1 AND relation_type='transition'`,
+    [playbook_id, other.playbook_id],
+  );
+  await expect(preview()).rejects.toThrow();
+});
+
+test('compiled harness installs, topology changes and interrupted rollback use verified persisted runs', async (ctx) => {
+  const toolPath = '../../../tools/deploy-skill.mjs';
+  const { deploy } = await import(toolPath);
+  const fs = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const dir = await fs.realpath(
+    await fs.mkdtemp(join((await import('node:os')).tmpdir(), 'verified-skill-')),
+  );
+  ctx.onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = join(dir, 'root'),
+    state = join(dir, 'state'),
+    config = join(dir, 'config');
+  for (const path of [root, state]) await fs.mkdir(path, { mode: 0o700 });
+  const run = phase3(),
+    skill_id = await entityId(),
+    inode = await entityId();
+  await fs.writeFile(
+    config,
+    JSON.stringify({
+      origin: 'https://fixture.invalid',
+      root,
+      state,
+      skill_id,
+      enabled: true,
+      destination: 'harness',
+    }),
+  );
+  await schemaFor('#skill', 'object');
+  await schemaFor('skill.content', 'string');
+  await setField(skill_id, '#skill', { name: 'example', description: 'fixture', triggers: [], version: '1' });
+  await setField(skill_id, 'skill.content', 'body');
+  await call('text_patch', {
+    ...op(),
+    entity_id: inode,
+    base_revision: 0,
+    start_utf16: 0,
+    end_utf16: 0,
+    text: 'resource',
+  });
+  const read = () => run('read_skill', { skill_id });
+  let interrupt = '',
+    last: Record<string, unknown> = {};
+  const post = async (url: string, options: { body: string }) => {
+    const input = JSON.parse(options.body);
+    const result = await run(url.split('/').at(-1)!, input);
+    if (input.step) last = input;
+    if (input.step === interrupt) {
+      interrupt = '';
+      throw Error('lost response');
+    }
+    return Response.json(result);
+  };
+  const invoke = (verb: string, id?: string) => deploy(config, verb, id, 'fixture', post);
+  const preview = () => invoke('preview');
+  const apply = async () => invoke('apply', (await preview()).preview_id);
+  const installed = () => fs.readFile(join(root, 'current', 'SKILL.md'), 'utf8');
+  const first = await apply();
+  expect(await installed()).toBe((await read()).document);
+  expect(await run('playbook_history', { run_id: first.run_id })).toMatchObject({
+    valid: true,
+    plan: { harness: { verb: 'apply' } },
+    steps: [{ result: 'intent' }, { result: 'dispatch' }, { result: 'success' }],
+  });
+  await expect(run('skill_deployment_step', { ...last, step: 'dispatch' })).rejects.toThrow();
+  await expect(run('skill_deployment_step', { ...last, verb: 'rollback' })).rejects.toThrow();
+  await call('edge_upsert', {
+    ...op(),
+    source_id: skill_id,
+    target_id: inode,
+    relation_type: 'has_resource',
+    props: { relative_path: 'guide.txt' },
+  });
+  await setField(skill_id, 'skill.content', 'edited', 1);
+  const review = await preview();
+  expect(review).toMatchObject({
+    added: ['guide.txt'],
+    replaced: ['SKILL.md'],
+    digest: (await read()).digest,
+  });
+  interrupt = 'dispatch';
+  await expect(invoke('apply', review.preview_id)).rejects.toThrow();
+  expect(await fs.realpath(join(root, 'current'))).toBe(join(state, first.current_id, 'tree'));
+  await invoke('apply', review.preview_id);
+  expect(await fs.readFile(join(root, 'current', 'guide.txt'), 'utf8')).toBe('resource');
+  await db.query("DELETE FROM edges WHERE source_id=$1 AND relation_type='has_resource'", [skill_id]);
+  expect((await preview()).removed).toEqual(['guide.txt']);
+  const second = await apply();
+  // An excluded resource belongs only to the recovery version.
+  await store.upsertConnectionPolicy({ ...auth, excludedEntityIds: [inode] });
+  expect((await preview()).removed).toEqual([]);
+  await expect(invoke('rollback', second.current_id)).rejects.toThrow();
+  await store.upsertConnectionPolicy(auth);
+  interrupt = 'success';
+  await expect(invoke('rollback', second.current_id)).rejects.toThrow();
+  const switched = await fs.realpath(join(root, 'current'));
+  await preview();
+  expect(await fs.realpath(join(root, 'current'))).toBe(switched);
+  expect(await fs.readFile(join(root, 'current', 'guide.txt'), 'utf8')).toBe('resource');
+  const runs = (await db.query("SELECT state FROM source_jobs WHERE kind='harness' ORDER BY created_at"))
+    .rows;
+  expect(runs.map((r) => r.state)).toEqual(['ready', 'failed', 'ready', 'ready', 'ready']);
+  const stale = await preview();
+  await call('text_promote', {
+    ...op(),
+    entity_id: inode,
+    base_revision: 1,
+    start_utf16: 0,
+    end_utf16: 1,
+    label: '#secret',
+    is_secret: true,
+  });
+  await expect(invoke('apply', stale.preview_id)).rejects.toThrow();
+  expect(await fs.realpath(join(root, 'current'))).toBe(switched);
+  expect((await read()).resources).toEqual([]);
+  await expect(preview()).rejects.toThrow();
+  await expect(invoke('rollback', String((last.next as { id: string }).id))).rejects.toThrow();
+}, 20000);

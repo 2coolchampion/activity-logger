@@ -78,7 +78,7 @@ export async function appendStep(g: PhaseGraph, plan: Plan, result: Step['result
   const node = await g.create();
   const label = {
     event: plan.event + '.' + result,
-    model: plan.limits?.model ?? 'runner',
+    model: plan.harness ? 'harness.' + plan.harness.verb : (plan.limits?.model ?? 'runner'),
     at: new Date().toISOString(),
   };
   await g.trait(node, '#run-log', label);

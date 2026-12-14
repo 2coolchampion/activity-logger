@@ -1,3 +1,4 @@
+import { phase3ActionModule } from './phase3.ts';
 import { phase2ActionModule } from './phase2.ts';
 export * from './phase2.ts';
 export * from './phase2-provider.ts';
@@ -48,6 +49,8 @@ export const syncActionRegistry: typeof actionRegistry = new Map([
   ...syncActions.map((action) => [action.name, action] as const),
 ]);
 export type RegisteredAction =
-  (typeof actionModules)[number]['actions'][number] | (typeof syncActions)[number];
+  | (typeof phase3ActionModule.actions)[number]
+  | (typeof actionModules)[number]['actions'][number]
+  | (typeof syncActions)[number];
 export { viewActionModule };
 export * from './phase3.ts';

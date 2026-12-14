@@ -8,7 +8,7 @@ const directory = { mode: 0o700 };
 const exclusive = { mode: 0o600, flag: 'wx', flush: true };
 const stat = (path) => fs.lstatSync(path, { throwIfNoEntry: false });
 
-// Hold a local POSIX file lock across both Worker calls. SQLite releases it
+// Hold a local POSIX file lock across Worker calls. SQLite releases it
 // even on abrupt process exit. The lock database stores no application data.
 export function lockState(state) {
   const path = join(state, 'lock.sqlite');
@@ -72,23 +72,30 @@ function releasePath(config, ref) {
   return join(config.state, ref.id);
 }
 
-export function load(config, ref, lineage) {
+export function load(config, ref) {
   const path = releasePath(config, ref);
   check(fs.lstatSync(path).isDirectory());
   const raw = regular(join(path, 'receipt.json'), 256 * 1024);
   check(hash(raw) === ref.hash);
   const receipt = JSON.parse(raw);
-  check(receipt.id === ref.id && receipt.binding === config.binding && receipt.lineage === lineage);
+  check(
+    receipt.id === ref.id &&
+      receipt.binding === config.binding &&
+      isHash(receipt.lineage) &&
+      isHash(receipt.source_revision) &&
+      typeof receipt.operation_id === 'string',
+  );
   const files = readTree(join(path, 'tree'));
   verify(receipt.manifest, receipt.digest, files);
   return { ...receipt, files };
 }
 
-export function stage(config, bundle, previous) {
+export function stage(config, bundle, previous, operation_id) {
   const id = randomUUID();
   const { digest, manifest, source_revision, lineage, files } = bundle;
   const receipt = JSON.stringify({
     id,
+    operation_id,
     binding: config.binding,
     previous,
     digest,
@@ -116,7 +123,7 @@ export function stage(config, bundle, previous) {
   for (const folder of [...folders].reverse()) syncDir(folder);
   fs.writeFileSync(join(path, 'receipt.json'), receipt, exclusive);
   syncDir(path);
-  load(config, ref, lineage);
+  load(config, ref);
   return ref;
 }
 
@@ -137,32 +144,39 @@ const target = (config, ref) => (ref ? join(releasePath(config, ref), 'tree') : 
 
 // The pointer rename is the commit point. After interruption, only accept
 // either endpoint of the recorded switch. Never resume a pending dispatch.
-export function head(config, lineage, operation, next) {
+export function head(config) {
   const path = join(config.state, 'head.json');
   const active = pointer(config);
   if (!stat(path)) {
-    check(!operation && active === null);
-    return null;
+    check(active === null);
+    return { current: null, pending: null, committed: false };
   }
-  const { record, checksum } = JSON.parse(regular(path, 4096));
+  const { record, checksum } = JSON.parse(regular(path, 8192));
   check(checksum === fingerprint(record) && record.binding === config.binding);
   const { current, pending } = record;
-  if (operation) {
-    check(pending?.operation === operation && fingerprint(pending.next) === fingerprint(next));
-    check(active === target(config, current));
-    return current;
-  }
-  if (!pending) {
-    check(active === target(config, current));
-    return current;
-  }
-  const committed = active === target(config, pending.next);
+  const committed = !!pending && active === target(config, pending.next);
   check(committed || active === target(config, current));
-  const ref = committed ? pending.next : current;
-  if (ref) load(config, ref, lineage);
-  if (!committed) discard(config, pending.next);
-  check(['apply', 'rollback'].includes(pending.verb) && /^[0-9a-f-]{36}$/.test(pending.operation));
-  audit(config.state, pending.operation, pending.verb, committed ? 'recovered-commit' : 'recovered-abort');
+  return { current, pending, committed };
+}
+
+export async function reconcile(config, report, recovering = true) {
+  const snapshot = head(config);
+  const { current, pending, committed } = snapshot;
+  if (!pending) return current;
+  const { next, request } = pending;
+  const ref = committed ? next : current;
+  if (ref) load(config, ref);
+  const run = await report(request, committed ? 'success' : 'failure');
+  if (committed || pending.run_id) check(run === pending.run_id);
+  check(fingerprint(snapshot) === fingerprint(head(config)));
+  if (ref) load(config, ref);
+  if (!committed) discard(config, next);
+  audit(
+    config.state,
+    request.operation_id,
+    request.verb,
+    recovering ? (committed ? 'recovered-commit' : 'recovered-abort') : committed ? 'committed' : 'aborted',
+  );
   writeHead(config, ref);
   return ref;
 }
@@ -177,11 +191,11 @@ export function discard(config, next) {
   fs.rmSync(path, { recursive: true });
 }
 
-export function prepare(config, current, next, operation, verb) {
-  writeHead(config, current, { next, operation, verb });
+export function prepare(config, current, next, request, run_id) {
+  writeHead(config, current, { next, request, run_id });
 }
 
-export function activate(config, current, next, operation, verb) {
+export function activate(config, current, next) {
   const temp = join(config.root, '.switch-' + next.id);
   if (!current) {
     fs.symlinkSync(target(config, next), join(config.root, 'current'));
@@ -196,6 +210,4 @@ export function activate(config, current, next, operation, verb) {
     }
   }
   syncDir(config.root);
-  audit(config.state, operation, verb, 'committed');
-  writeHead(config, next);
 }

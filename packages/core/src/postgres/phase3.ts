@@ -19,14 +19,16 @@ import {
   reserveRunner,
   resolveRunner,
 } from './phase3-runner.ts';
+import { harnessStep, reviewHarness } from './phase3-harness.ts';
 import { gate, trace } from './phase3-trace.ts';
 import { control, requireAdmin } from './phase2-candy.ts';
 
 async function dispatch(g: PhaseGraph, p: Phase2Provider, r: Phase3Request) {
   switch (r.name) {
     case 'read_skill':
+      return (await compileSkill(g, r.input.skill_id, r.input.scope)).bundle;
     case 'authorize_skill_deployment':
-      return compileSkill(g, r.input.skill_id, r.input.scope, r.name !== 'read_skill');
+      return reviewHarness(g, r.input);
     case 'playbook_define':
       return defineRunner(g, r.input);
     case 'playbook_preview':
@@ -91,6 +93,13 @@ export function phase3Store(
 ): Phase3Store {
   async function work(g: PhaseGraph, r: Phase3Request, reserve = false) {
     await gate(g, p, r.name === 'read_skill');
+    if (r.name === 'skill_deployment_step') {
+      if (!satisfiesScopes(g.auth.scopes, ['graph:read', 'graph:write'])) throw new ActionForbiddenError();
+      if (reserve && r.input.step !== 'dispatch') return;
+      const result = await harnessStep(g, r.input, reserve);
+      await gate(g, p);
+      return result;
+    }
     if (r.name === 'sensor_refresh' || r.name === 'playbook_deploy') {
       if (!satisfiesScopes(g.auth.scopes, ['graph:read', 'graph:write'])) throw new ActionForbiddenError();
       const prior = await receipt(g, r.name, r.input);

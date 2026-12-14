@@ -16,7 +16,7 @@ import {
 } from '../index.ts';
 import type { PostgresActionStore } from './index.ts';
 import { lockSequence, type SyncWriter } from './sync-write.ts';
-import { PhaseGraph, permitted, requireMatch } from './phase2-graph.ts';
+import { PhaseGraph, permitted, requireMatch, visibility } from './phase2-graph.ts';
 import { changeCandy, control, requireAdmin } from './phase2-candy.ts';
 import { asset, stage, ingest, refresh, backfill, upload } from './phase2-ingest.ts';
 import { candyGate } from './phase3-candy.ts';
@@ -77,7 +77,7 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
     if (name === 'source_list') {
       const limit = Number(i.limit);
       const { rows } = await db.query(
-        permitted +
+        visibility(false, true) +
           ` SELECT ${status} FROM permitted d WHERE ($3::uuid IS NULL OR entity_id>$3)
         ORDER BY entity_id LIMIT $4`,
         [...g.permissions, i.after, limit + 1],

@@ -47,16 +47,16 @@ export function verify(manifest, digest, files) {
   check(fingerprint(pairs) === digest);
 }
 
-export async function authorize(config, token, post) {
+async function invoke(config, token, post, action, input) {
   const { origin, skill_id, scope, destination } = config;
   check(typeof token === 'string' && token.length > 0);
-  const response = await post(origin + '/v2/actions/authorize_skill_deployment', {
+  const response = await post(origin + '/v2/actions/' + action, {
     method: 'POST',
     redirect: 'error',
     cache: 'no-store',
     signal: AbortSignal.timeout(15000),
     headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ skill_id, scope, destination }),
+    body: JSON.stringify({ skill_id, scope, destination, ...input }),
   });
   check(response.status === 200);
   const chunks = [];
@@ -65,7 +65,21 @@ export async function authorize(config, token, post) {
     check((total += chunk.length) <= 2 * 1024 * 1024);
     chunks.push(chunk);
   }
-  const result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+}
+export async function deploymentStep(config, token, post, request, step) {
+  const result = await invoke(config, token, post, 'skill_deployment_step', { ...request, step });
+  check(
+    result.operation_id === request.operation_id &&
+      result.status === { dispatch: 'pending', success: 'ready', failure: 'failed' }[step] &&
+      ((step === 'failure' && result.run_id === null) ||
+        (typeof result.run_id === 'string' &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(result.run_id))),
+  );
+  return result.run_id;
+}
+export async function authorize(config, token, post, releases) {
+  const result = await invoke(config, token, post, 'authorize_skill_deployment', releases);
   const { document, resources, digest, lineage, source_revision, version } = result;
   check(isHash(lineage) && isHash(source_revision) && typeof version === 'string');
   check(Array.isArray(resources) && resources.length <= 64);

@@ -18,6 +18,8 @@ export async function defineRunner(g: PhaseGraph, i: Input<'playbook_define'>) {
   if (new Set([sensor, policy, view]).size !== 3) unavailable();
   const p = new Projection(g, scope);
   await p.include(sensor, policy, view);
+  for (const name of ['#run-log', '#run-step', '#health', '#runtime-fact', '#delivery'])
+    await g.provision(name);
   const book = await g.create(),
     executor = await g.create();
   for (const [id, name] of [
@@ -75,7 +77,11 @@ export async function resolveRunner(g: PhaseGraph, book: string, scope: string, 
     .number()
     .nonnegative()
     .parse(fields.findLast((f) => f.entity_id === sensor && f.trait_name === 'runner.quota')?.data);
-  const initial = await p.view(view, { runner: sensor, quota: raw });
+  // This adapter supports a single policy per View. Reject transitions
+  // outside that policy even if their guards are currently inactive.
+  const target = transitions[0]!.target_id;
+  if (transitions.some((e) => e.target_id !== target)) unavailable();
+  const initial = await p.view(view, { runner: sensor, quota: raw, policy: target });
   if (!initial.slots.length) unavailable();
   const graph = await fingerprint([scope, p.revisions]);
   const policy = await fingerprint([
@@ -131,8 +137,9 @@ export async function resolveRunner(g: PhaseGraph, book: string, scope: string, 
   const quota = fact?.quota ?? raw;
   if (!chooseTransition(rules, quota) || (shadow !== undefined && !chooseTransition(rules, shadow)))
     unavailable();
-  const before = quota === raw ? initial : await p.view(view, { runner: sensor, quota });
-  const after = shadow === undefined ? before : await p.view(view, { runner: sensor, quota: shadow });
+  const before = quota === raw ? initial : await p.view(view, { runner: sensor, quota, policy: target });
+  const after =
+    shadow === undefined ? before : await p.view(view, { runner: sensor, quota: shadow, policy: target });
   const delivered = (
     await g.db.query(
       `SELECT revision FROM traits WHERE tenant_id=$1 AND entity_id=$2 AND scope_key=$3 AND trait_name='#delivery'`,

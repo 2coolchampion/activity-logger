@@ -17,6 +17,9 @@ const limits = z.strictObject({
   max_cost_micros: z.int().positive(),
   expires: z.int(),
 });
+// Stable identifier for the reviewed local harness adapter and its single
+// manual transition. Only the server builds this plan from compiler results.
+export const harnessAdapter = 'db77c063-7968-45b0-a367-a37cc55fcad7';
 export const runPlan = z.strictObject({
   run: id,
   operation: operation_id,
@@ -34,6 +37,14 @@ export const runPlan = z.strictObject({
   quota: z.number().nonnegative(),
   dependencies: z.array(id).max(200),
   limits: limits.optional(),
+  harness: z
+    .strictObject({
+      verb: z.enum(['apply', 'rollback']),
+      binding: digest,
+      release: digest,
+      previous: digest.nullable(),
+    })
+    .optional(),
 });
 const proof = z.strictObject({
   trial: id,
@@ -88,6 +99,21 @@ function advance(
 ): Step | undefined {
   const { run, trigger, feed, binding, executor, graph, policy, event, limits } = plan;
   const selected = chooseTransition(plan.rules, plan.quota);
+  if (
+    plan.harness &&
+    (event !== 'deploy' ||
+      executor !== harnessAdapter ||
+      binding !== harnessAdapter ||
+      trigger !== plan.operation ||
+      feed !== plan.book ||
+      plan.sensor !== plan.book ||
+      !plan.dependencies.includes(plan.book) ||
+      plan.rules.length !== 1 ||
+      selected?.edge !== harnessAdapter ||
+      selected.guard !== 'always' ||
+      selected.priority !== 0)
+  )
+    return;
   const paid = event === 'candidate' || event === 'generate';
   if (!selected || paid !== !!limits || plan.rules.some((r) => (r.guard === 'genai-v1beta') !== paid)) return;
   let to: Step['to'];

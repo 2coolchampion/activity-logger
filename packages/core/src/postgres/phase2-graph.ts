@@ -48,7 +48,7 @@ export function visibility(backfill = false, nativeStreams = false) {
  WHERE s.tenant_id=$1 ${backfill ? 'AND s.entity_id<>$3' : ''} AND (s.intact IS NOT TRUE OR s.projection_status<>'ready'
    OR s.accepted_revision<>s.projected_revision OR (${nativeStreams ? 'd.entity_id IS NOT NULL AND' : ''} s.projected_revision IS DISTINCT FROM d.stream_revision))
  UNION SELECT m.entity_id FROM entity_text_spans m WHERE m.tenant_id=$1 AND
- (m.span_entity_id=ANY($2::uuid[]) OR EXISTS (SELECT 1 FROM traits t WHERE t.tenant_id=m.tenant_id
+ (${nativeStreams ? "m.is_secret OR m.label='#secret' OR" : ''} m.span_entity_id=ANY($2::uuid[]) OR EXISTS (SELECT 1 FROM traits t WHERE t.tenant_id=m.tenant_id
     AND t.entity_id=m.span_entity_id AND (t.trait_name='#secret' OR t.is_secret)))
  UNION SELECT d.entity_id FROM source_documents d WHERE d.tenant_id=$1 AND stream_revision IS NOT NULL
  AND NOT EXISTS (SELECT 1 FROM text_projection_state s WHERE s.tenant_id=d.tenant_id AND s.entity_id=d.entity_id)
@@ -164,19 +164,7 @@ export class PhaseGraph {
     );
     await this.log(key);
   }
-  async trait(
-    entity_id: string,
-    trait_name: string,
-    data: Record<string, unknown>,
-    sensor?: string,
-    layer = 'global',
-  ) {
-    const scope = trait_name === '#candy' ? 'client:web-canvas' : layer;
-    const marker = ['#playbook', '#sensor', '#policy'].includes(trait_name) && Object.keys(data).length === 0;
-    const definition = marker
-      ? z.union([managedSchema(trait_name), z.strictObject({})])
-      : managedSchema(trait_name);
-    const validated = definition.parse(data);
+  async provision(trait_name: string, definition: z.ZodType = managedSchema(trait_name)) {
     const params = [this.tenant, trait_name];
     if (
       !(
@@ -186,6 +174,11 @@ export class PhaseGraph {
         )
       ).rowCount
     ) {
+      if (
+        ['#run-step', '#runtime-fact', '#delivery', '#inbox', '#health', '#run-log'].includes(trait_name) &&
+        !this.auth.scopes.includes('schema:write')
+      )
+        throw new ActionForbiddenError();
       if (await this.store.traits.active(this.tenant, trait_name)) throw new ActionForbiddenError();
       await this.store.schemas.change(this.auth, {
         operation_id: this.operation,
@@ -201,6 +194,21 @@ export class PhaseGraph {
       await this.db.query('INSERT INTO managed_trait_schemas VALUES($1,$2)', params);
       await this.log({ trait_name }, 'schema_apply');
     }
+  }
+  async trait(
+    entity_id: string,
+    trait_name: string,
+    data: Record<string, unknown>,
+    sensor?: string,
+    layer = 'global',
+  ) {
+    const scope = trait_name === '#candy' ? 'client:web-canvas' : layer;
+    const marker = ['#playbook', '#sensor', '#policy'].includes(trait_name) && Object.keys(data).length === 0;
+    const definition = marker
+      ? z.union([managedSchema(trait_name), z.strictObject({})])
+      : managedSchema(trait_name);
+    const validated = definition.parse(data);
+    await this.provision(trait_name, definition);
     let version = 1;
     if (marker) {
       const current = await this.store.traits.active(this.tenant, trait_name);

@@ -154,3 +154,34 @@ test('metadata injection and the combined UTF-8 byte ceiling fail closed', async
     skillBundle(meta, 'Body', [{ relative_path: 'x', content: '💡'.repeat(65536) }]),
   ).rejects.toThrow();
 });
+
+test('UI and CLI validate Phase 3 locally and invoke through the gated HTTP route', async () => {
+  const { createUiActionClient, syncActionRegistry } = await import('../src/index.ts');
+  const { runCli } = await import('../src/cli/index.ts');
+  const skill_id = id(),
+    bundle = await skillBundle(meta, 'Example', []);
+  const calls: string[] = [];
+  const options = {
+    baseUrl: 'https://fixture.invalid',
+    token: 'fixture',
+    fetch: async (url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+      calls.push(String(url));
+      expect(JSON.parse(String(init?.body))).toEqual({ skill_id, scope: 'global' });
+      return Response.json(bundle);
+    },
+  };
+  const client = createUiActionClient(options);
+  expect(await client.invoke('read_skill', { skill_id })).toEqual(bundle);
+  await expect(client.invoke('read_skill', { skill_id: 'invalid' })).rejects.toThrow();
+  const output: string[] = [];
+  expect(
+    await runCli(['invoke', 'read_skill', '--input', JSON.stringify({ skill_id })], {
+      ...options,
+      stdout: (line) => output.push(line),
+      stderr: () => {},
+    }),
+  ).toBe(0);
+  expect(JSON.parse(output[0]!)).toEqual(bundle);
+  expect(calls).toEqual(Array(2).fill(options.baseUrl + '/v2/actions/read_skill'));
+  expect(syncActionRegistry.has('read_skill')).toBe(false);
+});

@@ -2,8 +2,8 @@ import * as fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { activate, audit, head, load, stage, lockState, prepare, discard } from './releases.mjs';
-import { authorize, check, fingerprint, preview } from './skill-bundle.mjs';
+import { activate, reconcile, audit, head, load, stage, lockState, prepare, discard } from './releases.mjs';
+import { authorize, deploymentStep, check, fingerprint, preview } from './skill-bundle.mjs';
 
 function privateDirectory(dir) {
   check(fs.realpathSync.native(dir) === dir);
@@ -34,10 +34,30 @@ export async function deploy(path, verb, id, token, post = fetch) {
   let switching = false;
   try {
     lock = lockState(state);
-    const live = await authorize(config, token, post);
+    const report = async (request, step) => {
+      check(settings(path).binding === binding);
+      const run = await deploymentStep(config, token, post, request, step);
+      check(settings(path).binding === binding);
+      return run;
+    };
+    const current = await reconcile(config, report);
+    const installed = current && load(config, current);
+    const reference = ({ operation_id, id, digest, lineage, source_revision }) => ({
+      operation_id,
+      id,
+      digest,
+      lineage,
+      source_revision,
+    });
+    const releases = installed ? { installed: reference(installed) } : {};
+    let recovery;
+    if (verb === 'rollback') {
+      check(installed?.previous && current.id === id);
+      recovery = load(config, installed.previous);
+      releases.recovery = reference(recovery);
+    }
+    const live = await authorize(config, token, post, releases);
     check(settings(path).binding === binding);
-    const current = head(config, live.lineage);
-    const installed = current && load(config, current, live.lineage);
     const review = preview(binding, live, current?.id ?? null, installed?.manifest);
     if (verb === 'preview') {
       check(id === undefined);
@@ -54,23 +74,36 @@ export async function deploy(path, verb, id, token, post = fetch) {
         return { current_id: current.id, digest: live.digest };
       }
     } else {
-      check(installed?.previous && current.id === id);
-      bundle = load(config, installed.previous, live.lineage);
+      bundle = recovery;
       previous = bundle.previous;
     }
-    next = stage(config, bundle, previous);
-    prepare(config, current, next, operation, verb);
-    const fresh = await authorize(config, token, post);
+    next = stage(config, bundle, previous, operation);
+    const request = {
+      ...releases,
+      verb,
+      binding,
+      operation_id: operation,
+      source_revision: live.source_revision,
+      next: reference(load(config, next)),
+    };
+    const fresh = await authorize(config, token, post, releases);
     check(settings(path).binding === binding);
     check(preview(binding, fresh, current?.id ?? null).preview_id === review.preview_id);
-    check(fingerprint(head(config, fresh.lineage, operation, next)) === fingerprint(current));
-    if (current) load(config, current, fresh.lineage);
-    if (verb === 'rollback') load(config, installed.previous, fresh.lineage);
-    load(config, next, fresh.lineage);
-    audit(state, operation, verb, 'prepared');
+    check(fingerprint(head(config)) === fingerprint({ current, pending: null, committed: false }));
+    prepare(config, current, next, request);
     switching = true;
-    activate(config, current, next, operation, verb);
-    return { current_id: next.id, digest: bundle.digest };
+    const run_id = await report(request, 'dispatch');
+    check(
+      fingerprint(head(config)) === fingerprint({ current, pending: { next, request }, committed: false }),
+    );
+    if (current) load(config, current);
+    if (recovery) load(config, installed.previous);
+    load(config, next);
+    prepare(config, current, next, request, run_id);
+    audit(state, operation, verb, 'prepared');
+    activate(config, current, next);
+    await reconcile(config, report, false);
+    return { current_id: next.id, digest: bundle.digest, run_id };
   } catch {
     try {
       check(fingerprint(privateDirectory(state)) === config.stateId);

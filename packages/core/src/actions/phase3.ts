@@ -13,6 +13,12 @@ const id = z.uuid().toLowerCase(),
   scope = scopeKey.default('global'),
   digest = z.string().regex(/^[a-f0-9]{64}$/);
 const skill = z.strictObject({ skill_id: id, scope });
+const release = z.strictObject({ operation_id: id, id, digest, lineage: digest, source_revision: digest });
+const harness = skill.extend({
+  destination: z.literal('harness'),
+  installed: release.optional(),
+  recovery: release.optional(),
+});
 const relative_path = z.string().max(200);
 const bundle = z.strictObject({
   version: z.string().max(512),
@@ -86,9 +92,23 @@ export const phase3ActionModule = {
     action(
       'authorize_skill_deployment',
       'Reauthorize the reviewed harness and current skill lineage.',
-      skill.extend({ destination: z.literal('harness') }),
+      harness,
       bundle.extend({ lineage: digest, source_revision: digest }),
       'authorize',
+    ),
+    action(
+      'skill_deployment_step',
+      'Verify a harness dispatch or reconcile its observed result.',
+      harness.extend({
+        operation_id: id,
+        binding: digest,
+        verb: z.enum(['apply', 'rollback']),
+        next: release,
+        source_revision: digest,
+        step: z.enum(['dispatch', 'success', 'failure']),
+      }),
+      receipt.extend({ operation_id: id, run_id: id.nullable() }),
+      'execute',
     ),
     action(
       'playbook_define',
