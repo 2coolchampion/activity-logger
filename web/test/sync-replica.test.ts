@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import {
   applyPull,
   emptyReplica,
@@ -8,7 +8,7 @@ import {
   type SyncSnapshotResponse,
 } from '@activity-logger/core/sync';
 import { openReplica, loadReplica, updateReplica, clearTextQueues, partitionEpoch } from '../src/sync/replica-db';
-import { createSyncEngine } from '../src/sync/sync-engine';
+import { createSyncEngine, sessionExpired } from '../src/sync/sync-engine';
 
 const snapshot = (seq = 1, policyFingerprint = 'p'): SyncSnapshotResponse => ({
   mode: 'snapshot',
@@ -438,4 +438,333 @@ test('a forbidden logout still removes cached graph data',async()=>{
   expect(view).toHaveBeenLastCalledWith(undefined,'Sign in');
   expect(await loadReplica(db,'t','p')).toBeUndefined();
   db.close();
+});
+
+async function heldPull(pullNumber = 1) {
+  const db = await openReplica(crypto.randomUUID());
+  const initial = applyPull(emptyReplica('t', 'p'), snapshot());
+  await updateReplica(db, undefined, () => initial);
+  const network = { onLine: false };
+  const sockets: Socket[] = [];
+  class Socket {
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    onclose?: () => void;
+    // Deliver close separately so a closing socket can outlive its replacement.
+    close = vi.fn();
+    constructor() {
+      sockets.push(this);
+    }
+  }
+  vi.stubGlobal('window', new EventTarget());
+  vi.stubGlobal('navigator', network);
+  vi.stubGlobal('location', new URL('https://journal.test/'));
+  vi.stubGlobal('WebSocket', Socket);
+  vi.stubGlobal('BroadcastChannel', undefined);
+  const started = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  const lazyStarted = Promise.withResolvers<void>();
+  const lazyResponse = Promise.withResolvers<Response>();
+  const views: (SyncReplicaState | undefined)[] = [];
+  const pulls: string[] = [];
+  const writes: string[] = [];
+  const labels: string[] = [];
+  let resumed: (() => void) | undefined;
+  const engine = createSyncEngine(db, initial, (state, label) => {
+    views.push(state);
+    labels.push(label);
+    if (label === 'Online' && network.onLine) resumed?.();
+  }, async (url, init) => {
+    if (url === '/v2/session/logout') return Response.json({});
+    if (String(url).startsWith('/v2/sync/lazy?')) {
+      lazyStarted.resolve();
+      return lazyResponse.promise;
+    }
+    if (init?.method === 'POST') {
+      writes.push(JSON.parse(String(init.body)).operation_id);
+      return Response.json({ status: 'set' });
+    }
+    pulls.push(String(url));
+    if (pulls.length < pullNumber) return Response.json(snapshot(2));
+    if (pulls.length === pullNumber) {
+      started.resolve();
+      return response.promise;
+    }
+    return Response.json(snapshot(writes.length ? 8 : 7));
+  });
+  onTestFinished(() => {
+    engine.stop();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    db.close();
+  });
+  // Register listeners offline so we can await the first wake without queuing a second pull.
+  await engine.start();
+  network.onLine = true;
+  for (let i = 1; i < pullNumber; i++) await engine.wake();
+  const running = engine.wake();
+  await started.promise;
+  return {
+    db, engine, sockets, pulls, writes, labels, network, views, lazyStarted, lazyResponse,
+    read: () => loadReplica(db, 't', 'p'),
+    status: () => labels.at(-1),
+    offline() {
+      network.onLine = false;
+      window.dispatchEvent(new Event('offline'));
+    },
+    online() {
+      const ready = Promise.withResolvers<void>();
+      resumed = ready.resolve;
+      network.onLine = true;
+      window.dispatchEvent(new Event('online'));
+      return ready.promise;
+    },
+    fail() {
+      response.reject(new TypeError('Network error'));
+      return running;
+    },
+    finish(page = snapshot(7)) {
+      response.resolve(Response.json(page));
+      return running;
+    },
+  };
+}
+
+test('a second pull never publishes Online while the offline event is pending', async () => {
+  const sync = await heldPull(2);
+  expect(sync.status()).toBe('Online');
+  expect(sync.pulls).toEqual(['/v2/sync?after=1', '/v2/sync?after=2']);
+  sync.labels.length = 0;
+  sync.network.onLine = false;
+  await sync.finish();
+  expect((await sync.read())?.cursor).toBe(7);
+  expect(sync.labels).not.toContain('Online');
+  expect(sync.status()).toBe('Offline');
+});
+
+test('a pull completed offline commits cursor 7 without going Online or subscribing', async () => {
+  const sync = await heldPull();
+  sync.offline();
+  expect(sync.status()).toBe('Offline');
+  await sync.finish();
+  const committed = (await sync.read())?.cursor === 7;
+  expect(committed).toBe(true);
+  expect.soft(sync.status()).toBe('Offline');
+  expect(sync.sockets).toHaveLength(0);
+});
+
+test('a pull completed offline leaves the offline edit untouched without a POST', async () => {
+  const sync = await heldPull();
+  sync.offline();
+  await sync.engine.edit(item);
+  expect((await sync.read())?.outbox).toEqual([item]);
+  await sync.finish();
+  const saved = await sync.read();
+  expect.soft(saved?.cursor).toBe(7);
+  expect.soft(saved?.outbox).toEqual([item]);
+  expect.soft(sync.writes).toEqual([]);
+  expect(sync.status()).toBe('Offline');
+});
+
+test('offline cancels a wake queued behind the initial pull', async () => {
+  const sync = await heldPull();
+  const queued = sync.engine.wake();
+  sync.offline();
+  await sync.finish();
+  await queued;
+  expect(sync.pulls).toEqual(['/v2/sync?after=1']);
+});
+
+test('offline clears the socket reconnect timer before it fires', async () => {
+  const sync = await heldPull();
+  await sync.finish();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  sync.sockets[0].onclose!();
+  expect(vi.getTimerCount()).toBe(1);
+  sync.offline();
+  expect.soft(vi.getTimerCount()).toBe(0);
+  vi.runOnlyPendingTimers();
+  expect.soft(sync.sockets).toHaveLength(1);
+  expect(sync.status()).toBe('Offline');
+});
+
+function lateEvents(socket: Awaited<ReturnType<typeof heldPull>>['sockets'][number]) {
+  socket.onopen?.();
+  socket.onmessage?.({ data: JSON.stringify({ type: 'sync_tick', seq: 9 }) });
+  socket.onclose?.();
+}
+
+test.each(['offline', 'stop'])('late socket events are inert after %s', async (action) => {
+  const sync = await heldPull();
+  await sync.finish();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const old = sync.sockets[0];
+  if (action === 'stop') sync.engine.stop();
+  else sync.offline();
+  expect(old.close).toHaveBeenCalled();
+  sync.labels.length = 0;
+  lateEvents(old);
+  expect.soft(sync.labels).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(sync.sockets).toHaveLength(1);
+  expect(sync.pulls).toHaveLength(1);
+});
+
+test('online replaces a closing socket before its delayed close event', async () => {
+  const sync = await heldPull();
+  await sync.finish();
+  const old = sync.sockets[0];
+  sync.offline();
+  expect(old.close).toHaveBeenCalled();
+  await sync.online();
+  expect.soft(sync.sockets).toHaveLength(2);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  old.onclose?.();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('a stale socket cannot wake sync or detach its replacement', async () => {
+  const sync = await heldPull();
+  await sync.finish();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const old = sync.sockets[0];
+  old.onclose!();
+  vi.runOnlyPendingTimers();
+  expect(sync.sockets).toHaveLength(2);
+  const replacement = sync.sockets[1];
+  lateEvents(old);
+  expect.soft(vi.getTimerCount()).toBe(0);
+  // Join any work from the stale callbacks with one explicit sync.
+  await sync.engine.wake();
+  expect.soft(sync.pulls).toHaveLength(2);
+  expect.soft(sync.sockets).toHaveLength(2);
+  sync.engine.stop();
+  expect(replacement.close).toHaveBeenCalled();
+});
+
+test('online replays one offline edit and subscribes after the interrupted pull', async () => {
+  const sync = await heldPull();
+  sync.offline();
+  await sync.finish();
+  await sync.engine.edit({ ...item, baseRevision: 7 });
+  expect(await sync.read()).toMatchObject({ cursor: 7, outbox: [{ operationId: 'first' }] });
+  expect(sync.writes).toEqual([]);
+  expect.soft(sync.sockets).toHaveLength(0);
+  await sync.online();
+  expect(sync.status()).toBe('Online');
+  expect(sync.writes).toEqual(['first']);
+  expect(sync.pulls).toEqual(['/v2/sync?after=1', '/v2/sync?after=7', '/v2/sync?after=7']);
+  expect(await sync.read()).toMatchObject({ cursor: 8, outbox: [] });
+  expect(sync.sockets).toHaveLength(1);
+});
+
+test.each(['stop', 'logout'] as const)('a pull finishing after %s cannot publish Online or subscribe', async (action) => {
+  const sync = await heldPull();
+  sync.labels.length = 0;
+  await sync.engine[action]();
+  await sync.finish();
+  expect(sync.labels).not.toContain('Online');
+  expect(sync.sockets).toHaveLength(0);
+  if (action === 'logout') {
+    expect(sync.status()).toBe('Sign in');
+    expect(await sync.read()).toBeUndefined();
+  } else expect(sync.labels).toEqual([]);
+});
+
+test('online retries a rejected in-flight pull without waiting for reconnect backoff', async () => {
+  const sync = await heldPull();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  sync.offline();
+  void sync.online();
+  await sync.fail();
+  expect(sync.pulls).toEqual(['/v2/sync?after=1', '/v2/sync?after=1']);
+  expect((await sync.read())?.cursor).toBe(7);
+  expect(sync.sockets).toHaveLength(1);
+  expect(sync.labels).not.toContain('Sync interrupted');
+  expect(sync.status()).toBe('Online');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('reconnecting mid-pull publishes Online only after a fresh pull from the committed cursor', async () => {
+  const sync = await heldPull();
+  sync.offline();
+  const resumed = sync.online();
+  await sync.finish();
+  expect(sync.pulls).toEqual(['/v2/sync?after=1', '/v2/sync?after=7']);
+  expect(sync.labels.filter((label) => label === 'Online')).toEqual(['Online']);
+  expect(sync.status()).toBe('Online');
+  await resumed;
+  expect(sync.sockets).toHaveLength(1);
+});
+
+test('logout during a pending pull transaction never republishes the signed-out graph', async () => {
+  const sync = await heldPull();
+  const writing = Promise.withResolvers<void>();
+  const transaction = sync.db.transaction.bind(sync.db);
+  vi.spyOn(sync.db, 'transaction').mockImplementationOnce((...args) => {
+    const tx = transaction(...args);
+    writing.resolve();
+    return tx;
+  });
+  const pull = sync.finish();
+  await writing.promise;
+  sync.views.length = 0;
+  await Promise.all([sync.engine.logout(), pull]);
+  expect(await sync.read()).toBeUndefined();
+  expect(sync.status()).toBe('Sign in');
+  expect(sync.views).toEqual([undefined]);
+});
+
+test('offline event blocks edits from syncing even while navigator still reports online', async () => {
+  const sync = await heldPull();
+  window.dispatchEvent(new Event('offline'));
+  expect(sync.network.onLine).toBe(true);
+  const edit = sync.engine.edit(item);
+  // Queue a read behind the edit transaction before releasing the held pull.
+  expect((await sync.read())?.outbox).toEqual([item]);
+  await Promise.all([edit, sync.finish()]);
+  expect(sync.pulls).toEqual(['/v2/sync?after=1']);
+  expect(sync.writes).toEqual([]);
+  expect(sync.sockets).toHaveLength(0);
+  expect(sync.labels).not.toContain('Online');
+  expect(sync.status()).toBe('Offline');
+  expect(await sync.read()).toMatchObject({ cursor: 7, outbox: [item] });
+
+  await sync.online();
+  expect(sync.writes).toEqual(['first']);
+  expect(sync.sockets).toHaveLength(1);
+  expect(sync.status()).toBe('Online');
+  expect(await sync.read()).toMatchObject({ cursor: 8, outbox: [] });
+});
+
+test('sign-in wake survives a lazy 401 while an older pull drains', async () => {
+  const sync = await heldPull();
+  const lazy = sync.engine.loadLazy('e', '#run-log');
+  await sync.lazyStarted.promise;
+  sync.lazyResponse.resolve(new Response(null, { status: 401 }));
+  await expect(lazy).rejects.toThrow('Session expired');
+  expect(sync.status()).toBe(sessionExpired);
+  expect(sync.views.at(-1)).toBeUndefined();
+
+  const signedIn = sync.engine.wake();
+  await Promise.all([signedIn, sync.finish(snapshot(5))]);
+  expect(sync.pulls).toEqual(['/v2/sync?after=1', '/v2/sync?after=1']);
+  expect(sync.views.at(-1)?.cursor).toBe(7);
+  expect(sync.status()).toBe('Online');
+  expect(sync.sockets).toHaveLength(1);
+});
+
+test('late lazy response leaves the replacement policy visible and subscribed', async () => {
+  const sync = await heldPull(2);
+  const lazy = sync.engine.loadLazy('e', '#run-log');
+  await sync.lazyStarted.promise;
+  await sync.finish(snapshot(7, 'restricted'));
+  expect(sync.sockets).toHaveLength(2);
+  expect(sync.sockets[0].close).toHaveBeenCalled();
+  sync.lazyResponse.resolve(Response.json({ tenantId: 't', policyFingerprint: 'p', traits: [] }));
+  await lazy;
+  expect(sync.views.at(-1)?.policyFingerprint).toBe('restricted');
+  expect(sync.status()).toBe('Online');
+  expect(sync.sockets[1].close).not.toHaveBeenCalled();
+  expect((await loadReplica(sync.db, 't', 'restricted'))?.cursor).toBe(7);
 });

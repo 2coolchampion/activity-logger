@@ -1,7 +1,11 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { sampleJournal, navigate, initialState } from '../src/canvas/journal';
 import { localSelection, remoteTargets, encodePresence } from '../src/presence/protocol';
 import { parseHeartbeat, presenceContext } from '@activity-logger/core/presence';
+import { createElement } from 'react';
+import { socketBrowser } from './socket-browser';
+import { useCanvasPresence } from '../src/presence/useCanvasPresence';
+import { HybridStore } from '../src/canvas/hybrid-store';
 
 test('a mixed local selection distinguishes the private Span, even across a larger range', () => {
   const field = sampleJournal(0)[0];
@@ -50,4 +54,98 @@ test('off-screen drafts cannot crowd visible local targets out of a heartbeat', 
   const snapshot = parseHeartbeat(frame)?.snapshot;
   expect(snapshot?.visible).toEqual(visible);
   expect(snapshot?.local).toEqual(expect.arrayContaining(local.slice(0, 3)));
+});
+
+async function presence() {
+  const page = socketBrowser();
+  const focus = vi.fn();
+  const store = new HybridStore(sampleJournal(0), { streamer: false, narrow: false });
+  function Canvas() {
+    useCanvasPresence({
+      state: initialState, visible: [], masked: false, focus,
+      store,
+    });
+    return null;
+  }
+  await page.mount(createElement(Canvas));
+  return { ...page, focus };
+}
+
+test('a late presence open cannot publish on a replacement or reset its backoff', async () => {
+  const page = await presence();
+  const old = page.sockets[0];
+  old.finish();
+  page.advance(1000);
+  const replacement = page.sockets[1];
+  old.onopen!();
+  page.advance(400);
+  expect.soft(replacement.send).not.toHaveBeenCalled();
+  replacement.finish();
+  page.advance(1999);
+  expect(page.sockets).toHaveLength(2);
+  page.advance(1);
+  expect(page.sockets).toHaveLength(3);
+});
+
+test('presence latches offline before navigator changes despite focus and input', async () => {
+  const page = await presence();
+  const old = page.sockets[0];
+  old.onopen!();
+  page.event('offline');
+  expect(old.close).toHaveBeenCalledOnce();
+  page.event('focus');
+  page.event('keydown');
+  page.advance(5000);
+  expect(page.sockets).toHaveLength(1);
+  await page.event('online');
+  expect(page.sockets).toHaveLength(2);
+  page.sockets[1].onopen!();
+  page.advance(400);
+  expect(page.sockets[1].send).toHaveBeenCalledOnce();
+});
+
+test('presence ignores offline commands and does not retry after an offline close', async () => {
+  const page = await presence();
+  const socket = page.sockets[0];
+  page.network.onLine = false;
+  socket.onmessage!({ data: JSON.stringify({ type: 'focus', entity_ids: ['local:field'] }) });
+  socket.finish();
+  expect.soft(page.focus).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('presence cancels pending sends on denial and ignores subsequent activity', async () => {
+  const page = await presence();
+  const socket = page.sockets[0];
+  socket.onopen!();
+  socket.finish(1008);
+  page.event('focus');
+  expect(vi.getTimerCount()).toBe(0);
+  expect(page.sockets).toHaveLength(1);
+});
+
+test('keydown respects successive presence retry deadlines after abnormal closes', async () => {
+  const page = await presence();
+  for (const delay of [1000, 2000, 4000]) {
+    const count = page.sockets.length;
+    page.sockets[count - 1].finish(1006);
+    page.advance(delay / 2);
+    page.event('keydown');
+    page.advance(delay / 2 - 1);
+    expect(page.sockets).toHaveLength(count);
+    page.advance(1);
+    expect(page.sockets).toHaveLength(count + 1);
+  }
+});
+
+test('online explicitly cancels presence backoff and reconnects once', async () => {
+  const page = await presence();
+  page.sockets[0].finish(1006);
+  page.advance(500);
+  await page.event('online');
+  expect(page.sockets).toHaveLength(2);
+  page.advance(400); // Flush the normal presence send before the original retry deadline.
+  expect(vi.getTimerCount()).toBe(0);
+  page.advance(500);
+  expect(page.sockets).toHaveLength(2);
 });

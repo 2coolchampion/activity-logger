@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { loroEngine } from '@activity-logger/text-stream';
 import { filterText, selectionPreview, visibleRecords } from '@activity-logger/core/secret-redaction';
 import type { SyncSnapshot, TextProjection } from '@activity-logger/core';
@@ -24,43 +24,81 @@ function Preview({ projection, mask }: { projection: TextProjection; mask: boole
   );
 }
 
-type Access = { session: string; revoke: () => void };
-function Editor({ id, view, session, revoke }: Access & { id: string; view: string }) {
+function hasAccess(session: string, mask: boolean) {
+  return !!session && isStreamerMode(sessionStorage) === mask &&
+    Number(sessionStorage.getItem(expiryKey)) > Date.now();
+}
+
+function denied(error: unknown) {
+  return typeof error === 'object' && error !== null && 'status' in error &&
+    (error.status === 401 || error.status === 403);
+}
+
+const pauseMessages = {
+  4009: 'A protected edit conflicted. Sync paused for this view. Copy pending edits before signing out.',
+  1009: 'Update exceeds 512 KiB. Sync paused for this view. Copy your pending edits before signing out.',
+};
+
+type Access = { session: string; revoke: () => void; isOffline: () => boolean };
+function Editor({ id, view, session, revoke, isOffline }: Access & { id: string; view: string }) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<ReturnType<typeof bindStream> | null>(null);
   const [info, setInfo] = useState<EditorInfo>({ anchor: 0, head: 0, text: '', queued: 0 });
   const [revision, setRevision] = useState<number>();
+  // Use the queue's session/entity/view suffix so clearTextQueues purges both on revocation.
+  const key = [session, id, view].join(':');
+  const pauseKey = 'paused:' + key;
+  const [pause, setPause] = useState(() => {
+    const code = Number(sessionStorage.getItem(pauseKey));
+    return code === 4009 || code === 1009 ? pauseMessages[code] : undefined;
+  });
   const [pending, setPending] = useState(0);
   const [error, setError] = useState('');
   const [projection, setProjection] = useState<TextProjection>();
-  const key = [session, id, view].join(':');
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
-    let socket: WebSocket;
+    let socket: WebSocket | undefined;
+    let paused = sessionStorage.getItem(pauseKey) !== null;
+    const canConnect = () => !disposed && !paused && !isOffline() && hasAccess(session, false);
     // Keep unacknowledged Loro updates in causal order across a tab reload.
     // Their content hash is the same operation ID on every transmission.
     const queue: number[][] = JSON.parse(sessionStorage.getItem(key) ?? '[]');
+    setPending(queue.length);
     function persist() {
       // Late socket or composition events must not recreate purged queues.
-      if (disposed || isStreamerMode(sessionStorage) ||
-          !(Number(sessionStorage.getItem(expiryKey)) > Date.now())) return;
+      if (disposed || !hasAccess(session, false)) return;
       setPending(queue.length);
       if (queue.length) sessionStorage.setItem(key, JSON.stringify(queue));
       else sessionStorage.removeItem(key);
     }
     const outbox = new TextOutbox(queue, (bytes) => {
-      if (navigator.onLine && socket.readyState === WebSocket.OPEN) socket.send(bytes);
-      else socket.close();
+      if (canConnect() && socket?.readyState === WebSocket.OPEN) socket.send(bytes);
+      else socket?.close();
     });
-    function connect() {
+    function closeSocket() {
+      clearTimeout(timer);
+      const ws = socket;
+      socket = undefined;
       outbox.disconnect();
-      socket = new WebSocket('/v2/text/' + id + '/ws');
-      socket.binaryType = 'arraybuffer';
+      ws?.close();
+      if (!disposed) setRevision(undefined);
+    }
+    function connect() {
+      if (socket || !canConnect()) return;
+      clearTimeout(timer);
+      const ws = new WebSocket('/v2/text/' + id + '/ws');
+      socket = ws;
+      ws.binaryType = 'arraybuffer';
       let initial = true;
-      socket.onmessage = ({ data }) => {
-        if (disposed) return;
+      ws.onopen = () => {
+        if (disposed || socket !== ws) return;
+        // Only the first snapshot can release queued edits.
+        if (!canConnect()) closeSocket();
+      };
+      ws.onmessage = ({ data }) => {
+        if (disposed || socket !== ws || !canConnect()) return;
         if (typeof data === 'string') {
           const message = JSON.parse(data);
           if (outbox.acknowledge(message.ack)) {
@@ -91,48 +129,49 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
           void outbox.connected();
         }
       };
-      socket.onclose = (event) => {
-        if (disposed) return;
+      ws.onclose = (event) => {
+        if (disposed || socket !== ws) return;
+        socket = undefined;
         outbox.disconnect();
         setRevision(undefined);
+        if (!hasAccess(session, false)) return;
         if (event.code === 1008) {
           revoke();
-        } else if (event.code === 4009) {
-          setError('A protected edit conflicted. Sync paused for this view. Copy pending edits before signing out.');
-        } else if (event.code === 1009) {
-          setError(
-            'Update exceeds 512 KiB. Sync paused for this view. Copy your pending edits before signing out.',
-          );
-        } else timer = setTimeout(connect, 1000);
+        } else if (event.code === 4009 || event.code === 1009) {
+          paused = true;
+          sessionStorage.setItem(pauseKey, String(event.code));
+          setPause(pauseMessages[event.code]);
+        } else if (canConnect()) timer = setTimeout(connect, 1000);
       };
     }
-    const offline = () => socket.close();
-    window.addEventListener('offline', offline);
+    window.addEventListener('offline', closeSocket);
+    window.addEventListener('online', connect);
     connect();
     return () => {
       disposed = true;
-      outbox.disconnect();
-      window.removeEventListener('offline', offline);
-      clearTimeout(timer);
-      socket.close();
+      window.removeEventListener('offline', closeSocket);
+      window.removeEventListener('online', connect);
+      closeSocket();
       editor.current?.destroy();
       editor.current = null;
     };
-  }, [key, id, revoke]);
-  useEffect(() => {
+  }, [key, pauseKey, id, session, revoke, isOffline]);
+  useLayoutEffect(() => {
     let active = true;
     setProjection(undefined);
-    if (revision)
+    if (revision && hasAccess(session, false))
       void client
         .invoke('text_read', { entity_id: id })
         .then((row) => {
-          if (active && row.revision === revision) setProjection(row);
+          if (active && hasAccess(session, false) && row.revision === revision) setProjection(row);
         })
-        .catch(() => undefined);
+        .catch((error) => {
+          if (active && hasAccess(session, false) && denied(error)) revoke();
+        });
     return () => {
       active = false;
     };
-  }, [id, revision]);
+  }, [id, session, revision, revoke]);
 
   const start = Math.min(info.anchor, info.head),
     end = Math.max(info.anchor, info.head);
@@ -173,58 +212,56 @@ function Editor({ id, view, session, revoke }: Access & { id: string; view: stri
           UTF-16 {start}–{end} · {info.text.slice(start, end)}
         </span>
         <span>
-          {revision === undefined ? 'Connecting…' : 'Revision ' + revision} · {pending} pending
+          {pause ? 'Paused' : revision === undefined ? 'Connecting…' : 'Revision ' + revision} · {pending} pending
         </span>
       </footer>
       {error && <p role="alert">{error}</p>}
+      {pause && <p role="alert">{pause}</p>}
       {projection && <Preview projection={projection} mask={false} />}
     </section>
   );
 }
 
-function Journal({ session, mask, revoke, publicSelection }: Access & {
+function Journal({ session, mask, revoke, publicSelection, isOffline }: Access & {
   mask: boolean;
   publicSelection: { current: string };
 }) {
   const [snapshot, setSnapshot] = useState<SyncSnapshot>();
   const [id, select] = useState(sessionStorage.getItem(selectedKey) ?? publicSelection.current);
   const [error, setError] = useState('');
-  const [generation, refresh] = useState(0);
-  useEffect(() => {
-    let active = true;
+  const projectionGen = useRef(0);
+  useLayoutEffect(() => {
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
+      clearTimeout(timer);
+      if (!hasAccess(session, mask)) return;
+      const request = ++projectionGen.current;
+      const current = () => request === projectionGen.current && hasAccess(session, mask);
       try {
         const response = await fetch('/v2/sync?streamer_mode=' + (mask ? '1' : '0'));
-        if (active && (response.status === 401 || response.status === 403)) return revoke();
+        if (!current()) return;
+        if (response.status === 401 || response.status === 403) return revoke();
         if (!response.ok) throw Error();
         const result = await response.json();
-        if (active) {
-          setSnapshot(result.snapshot);
-          setError('');
-        }
+        if (!current()) return;
+        setSnapshot(result.snapshot);
+        setError('');
+        if (mask || isOffline()) timer = setTimeout(load, 2000);
       } catch {
-        if (active) {
-          setSnapshot(undefined);
-          setError('Projection unavailable.');
-          timer = setTimeout(load, 1000);
-          return;
-        }
+        if (!current()) return;
+        setSnapshot(undefined);
+        setError('Projection unavailable.');
+        timer = setTimeout(load, 1000);
       }
-      if (active && (mask || !navigator.onLine)) timer = setTimeout(load, 2000);
     }
-    const retry = () => {
-      clearTimeout(timer);
-      void load();
-    };
-    window.addEventListener('online', retry);
+    window.addEventListener('online', load);
     void load();
     return () => {
-      window.removeEventListener('online', retry);
-      active = false;
+      projectionGen.current++;
+      window.removeEventListener('online', load);
       clearTimeout(timer);
     };
-  }, [generation, mask, revoke]);
+  }, [id, session, mask, revoke, isOffline]);
 
   const entities = visibleRecords(snapshot?.entities ?? [], mask);
   const current = entities.find((e) => e.entity_id === id);
@@ -241,7 +278,6 @@ function Journal({ session, mask, revoke, publicSelection }: Access & {
               try {
                 const created = await client.invoke('entity_create', { operation_id: crypto.randomUUID() });
                 select(created.entity_id);
-                refresh((n) => n + 1);
               } catch {
                 setError('Could not create entity.');
               }
@@ -275,7 +311,7 @@ function Journal({ session, mask, revoke, publicSelection }: Access & {
                   {stream && <Preview projection={stream} mask />}
                 </section>
               ) : (
-                <Editor key={id + view} id={id} view={view} session={session} revoke={revoke} />
+                <Editor key={id + view} id={id} view={view} session={session} revoke={revoke} isOffline={isOffline} />
               ),
             )}
           </div>
@@ -290,6 +326,19 @@ export default function TextWorkspace() {
   const [session, setSession] = useState<string | null>();
   const [error, setError] = useState('');
   const [mask, setMask] = useState(() => restoreTextMode(sessionStorage));
+  // Keep the latch across entity changes and editors mounted after the event.
+  const offlineLatched = useRef(false);
+  const isOffline = useCallback(() => offlineLatched.current || navigator.onLine === false, []);
+  useLayoutEffect(() => {
+    const offline = () => { offlineLatched.current = true; };
+    const online = () => { offlineLatched.current = false; };
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
+    return () => {
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
+    };
+  }, []);
   const publicSelection = useRef('');
   const generation = useRef(0);
   const forget = useCallback((reason: 'denied' | 'logout' = 'denied') => {
@@ -334,7 +383,7 @@ export default function TextWorkspace() {
         if (result.allow_secret) timer = setTimeout(restore, 15000);
       } catch (error) {
         if (attempt !== generation.current) return;
-        if (error instanceof Error && 'status' in error && (error.status === 401 || error.status === 403)) {
+        if (denied(error)) {
           forget();
           return;
         }
@@ -403,12 +452,7 @@ export default function TextWorkspace() {
               await client.logout();
               forget('logout');
             } catch (error) {
-              if (
-                error instanceof Error &&
-                'status' in error &&
-                (error.status === 401 || error.status === 403)
-              )
-                forget('logout');
+              if (denied(error)) forget('logout');
               else setError('Could not sign out. Check your connection and try again.');
             }
           }}
@@ -417,7 +461,7 @@ export default function TextWorkspace() {
         </button>
       </header>
       {error && <p role="alert">{error}</p>}
-      <Journal key={session + mask} session={session} mask={mask} revoke={forget} publicSelection={publicSelection} />
+      <Journal key={session + mask} session={session} mask={mask} revoke={forget} isOffline={isOffline} publicSelection={publicSelection} />
     </>
   );
 }
