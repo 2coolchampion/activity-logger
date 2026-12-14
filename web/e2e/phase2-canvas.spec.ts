@@ -87,10 +87,13 @@ test('hybrid search keeps keyboard selection, filters offline and withdraws revo
   await search.fill('#indigo');
   await expect(results).toHaveCount(0);
   await context.setOffline(true);
+  await expect(page.locator('footer')).toContainText('Offline');
   await page.reload();
   await expect(page.locator('footer')).toContainText('Offline');
   await search.fill('ferry');
   await expect(results).toHaveCount(0);
+  await search.fill('čamac');
+  await expect(results).toContainText('River recording');
 });
 
 test('upload, authenticated Peek, generated bitmap, manual lock and one-click rollback', async ({ page }) => {
@@ -100,6 +103,12 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
   const book = { entity_id: crypto.randomUUID(), revision: 1, active_model_id: 'first', previous_model_id: null as string | null,
     candidate: null, health: 'ready', spent_micros: 0, audit: [] };
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg/M9QDwADhQGA0ysgVAAAAABJRU5ErkJggg==', 'base64');
+  const webp = Buffer.from('UklGRhwAAABXRUJQVlA4TA8AAAAvAAAAEAfQ/4z+BSKi/wEA', 'base64');
+  const media = new Map([
+    ['webp', { contentType: 'image/webp', body: webp }],
+    ['original', { contentType: 'image/png', body: png }],
+    ['candy', { contentType: 'image/png', body: png }],
+  ]);
   const actions = ['source_list', 'media_stage', 'media_finalize', 'candy_configure', 'candy_generate'];
   await page.routeWebSocket('**/v2/sync/ws', () => {});
   // A local fetch double prevents the signed PUT from leaving Chrome.
@@ -112,7 +121,10 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
     const send = (json: unknown) => route.fulfill({ json });
     if (path === '/v2/session') return send({ authenticated: true, tenant_id: 'owner', expires_at });
     if (path === '/v2/actions') return send({ actions: actions.map(name => ({ name })) });
-    if (path.startsWith('/v2/media/')) return route.fulfill({ contentType: 'image/png', body: png });
+    if (path.startsWith('/v2/media/')) {
+      const asset = media.get(path.split('/').at(-1)!);
+      return route.fulfill(asset ?? { status: 404 });
+    }
     const input = route.request().postDataJSON();
     const receipt = (row: typeof book | Phase2Item) => send({ entity_id: row.entity_id, revision: row.revision, status: 'ready' });
     switch (path.split('/').at(-1)) {
@@ -120,7 +132,7 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
       case 'media_stage': return send({ upload_id: crypto.randomUUID(), expires_at, headers: {},
         put_url: 'https://' + '0'.repeat(32) + '.r2.cloudflarestorage.com/stage' });
       case 'media_finalize': items.push(image); return receipt(image);
-      case 'media_read': return send({ url: '/v2/media/' + image.entity_id + '/' + input.variant, mime: 'image/png' });
+      case 'media_read': return send({ url: '/v2/media/' + image.entity_id + '/' + input.variant, mime: media.get(input.variant)!.contentType });
       case 'candy_generate':
         image.revision++;
         image.candy = { private_asset: true, locked: false, material: 'retro-crt' };
@@ -153,6 +165,7 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
   await page.getByLabel(/Original file/).setInputFiles({ name: 'Photo', mimeType: 'image/png', buffer: png });
   await button('Save source').click();
   await expect(page.locator('.center .source-media img')).toHaveAttribute('src', /^blob:/);
+  await expect(page.locator('.center .source-media img')).toHaveJSProperty('naturalWidth', 1);
   await page.getByLabel('Search canvas').fill('#image');
   await page.locator('[data-slot=cluster] > button').click({ button: 'right' });
   await expect(page.locator('.peek .source-media img')).toHaveAttribute('src', /^blob:/);

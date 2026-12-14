@@ -23,7 +23,7 @@ function restrictedSession(auth: Awaited<ReturnType<Client['session']>>) {
   return { session: JSON.stringify([auth.tenant_id, expires]), expires };
 }
 
-function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void) {
+export function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void) {
   let current: State | undefined;
   let stopped = false;
   let request: AbortController | undefined;
@@ -186,6 +186,11 @@ function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (mes
   }
   window.addEventListener('online', refresh, { signal: lifetime.signal });
   window.addEventListener('offline', refresh, { signal: lifetime.signal });
+  // Navigation can abort a pending offline read. Retire its callbacks before
+  // they can interpret that abort as a session change in the incoming page.
+  window.addEventListener('pagehide', e => {
+    if (!e.persisted) stop();
+  }, { signal: lifetime.signal });
   window.addEventListener('pageshow', e => { if (e.persisted) void refresh(); }, { signal: lifetime.signal });
   void refresh();
   return { stop, refresh, client, logout, pair: (a: string, b: string) => recordPair(db, current!.session, a, b) };
