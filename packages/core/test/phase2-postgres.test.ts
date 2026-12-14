@@ -856,7 +856,7 @@ test('a structurally legal but substituted intent cannot dispatch a quota probe'
 
 test('offline vectors lose reverse derived_from lineage before pagination even for privileged readers', async () => {
   // Exercise the browser encoder under its own TypeScript configuration.
-  const encoderPath = '../../../web/src/library/offline-search.ts';
+  const encoderPath = new URL('../../../web/src/library/offline-search.ts', import.meta.url).href;
   const { buildIndex, validIndex } = await import(encoderPath);
   const parent = await entityId();
   const doc = await call('import_text', { ...source('derived'), text: 'travel by boat' });
@@ -896,7 +896,7 @@ test('definition provisions execution schemas and rejects a transition unrelated
 });
 
 test('compiled harness installs, topology changes and interrupted rollback use verified persisted runs', async (ctx) => {
-  const toolPath = '../../../tools/deploy-skill.mjs';
+  const toolPath = new URL('../../../tools/deploy-skill.mjs', import.meta.url).href;
   const { deploy } = await import(toolPath);
   const fs = await import('node:fs/promises');
   const { join } = await import('node:path');
