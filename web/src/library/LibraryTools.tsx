@@ -3,6 +3,7 @@ import type { Phase2Item } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { ImportSource } from './ImportSource';
 import { CandyEditor, Playbook } from './Candy';
+import { Runner } from './Runner';
 import { Media } from './Media';
 import { failure } from './client';
 import { facets, facetToken, title } from './projection';
@@ -11,6 +12,8 @@ type Props = { library: Library; masked: boolean; open: (id: string) => void; fi
 
 export function LibraryTools({ library, masked, open, filter }: Props) {
   const [panel, show] = useState('');
+  const candy = library.online && library.actions.includes('candy_status');
+  const runner = library.actions.includes('playbook_preview');
   useEffect(() => { if (masked) show(''); }, [masked]);
   return <>
     <button aria-expanded={!!panel} onClick={() => show(panel ? '' : 'Library')}>Library</button>
@@ -19,7 +22,8 @@ export function LibraryTools({ library, masked, open, filter }: Props) {
       <div className="actions">
         <button disabled={masked} onClick={() => show('Library')}>Browse</button>
         <button disabled={masked || !library.online} onClick={() => show('Import')}>Import</button>
-        <button disabled={masked || !library.online} onClick={() => show('Playbook')}>Playbook</button>
+        <button disabled={masked || !candy} onClick={() => show('Playbook')}>Playbook</button>
+        {runner && <button disabled={masked || !library.online} onClick={() => show('Runner')}>Runner</button>}
       </div>
       {!masked && panel === 'Library' && <>
         {(library.offline || (library.online && library.searchPartition)) && <>
@@ -39,7 +43,8 @@ export function LibraryTools({ library, masked, open, filter }: Props) {
         <p>Use ↑ ↓ to select, Enter to focus or Shift + Enter to Peek.</p>
       </>}
       {!masked && panel === 'Import' && <ImportSource library={library} done={id => { open(id); show(''); }} />}
-      {!masked && panel === 'Playbook' && library.online && <Playbook library={library} />}
+      {!masked && panel === 'Playbook' && candy && <Playbook library={library} />}
+      {!masked && panel === 'Runner' && runner && <Runner key={library.actions.join()} library={library} />}
       <div className="actions">
         <button disabled={!library.online} onClick={library.refresh}>Refresh library</button>
         <button onClick={library.logout}>Sign out</button>
@@ -80,7 +85,7 @@ export function SourceContent({ library, item, masked, open, filter }: Props & {
         {source.kind} · {title(source)}</button>)}
     </div>}
     {!masked && library.online && <>
-      {!['turn', 'idea'].includes(item.kind) && <button disabled={busy} onClick={async () => {
+      {!['turn', 'idea'].includes(item.kind) && <button disabled={busy || !library.actions.includes('enrichment_retry')} onClick={async () => {
         setBusy(true);
         try {
           await library.client.invoke('enrichment_retry', {

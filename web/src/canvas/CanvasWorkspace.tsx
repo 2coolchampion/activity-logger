@@ -245,6 +245,8 @@ function Canvas({ hooks, journal, generation, library }: {
 
   useCanvasPresence({
     state, store, masked, peek: peeks.path.at(-1),
+    graph: library && byId,
+    phase3: library?.actions.includes('read_skill'),
     visible: [...(mode === 'focus' ? centers : []), ...visible].map(p => p.entityId),
     focus(ids) {
       if (retiring) return;

@@ -91,9 +91,11 @@ it('requests media, external processing and policy authority independently of se
   const client = createWebActions({ baseUrl: 'https://local.invalid', fetch: request });
   await client.login('example', { media: true, providers: false, candyAdmin: false });
   await client.login('example', { media: false, providers: true, candyAdmin: true });
+  await client.login('example', { playbooks: true });
   expect(request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
     { code: 'example', allow_secret: false, allow_media: true, allow_providers: false, allow_candy_admin: false },
     { code: 'example', allow_secret: false, allow_media: false, allow_providers: true, allow_candy_admin: true },
+    { code: 'example', allow_secret: false, allow_playbooks: true },
   ]);
 });
 

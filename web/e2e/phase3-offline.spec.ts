@@ -23,6 +23,7 @@ async function start(page: Page) {
   };
   const expires_at = new Date(Date.now() + 600000).toISOString();
   await page.routeWebSocket('**/v2/sync/ws', () => {});
+  await page.routeWebSocket(/\/v2\/presence\/ws\?tab=/, () => {});
   await page.route('**/v2/**', async route => {
     const path = new URL(route.request().url()).pathname;
     const send = (json: unknown) => route.fulfill({ json });

@@ -369,6 +369,7 @@ export default function LibraryGate({ children }: { children: (library: Library)
       try {
         await libraryClient().login(String(fields.get('code')), {
           media: fields.has('media'), providers: fields.has('providers'), candyAdmin: fields.has('admin'),
+          playbooks: fields.has('playbooks'),
         });
         retry(n => n + 1);
       } catch { setNotice('Could not sign in. Check your code and connection.'); }
@@ -377,6 +378,8 @@ export default function LibraryGate({ children }: { children: (library: Library)
       <label><input type="checkbox" name="media" /> Allow private media uploads</label>
       <label><input type="checkbox" name="providers" /> Allow Workers AI and Google Gemini to process permitted text, media and queries. Candy may incur charges.</label>
       <label><input type="checkbox" name="admin" /> Manage Candy prompts, spending and models</label>
+      <label><input type="checkbox" name="playbooks" /> Allow Playbook execution, including Sensor refresh,
+        deployment and eligible Candy generation and canaries</label>
       <p>Offline access lasts until this session expires and reflects the last authorized sync.</p>
       <button>Sign in</button>
     </form>}

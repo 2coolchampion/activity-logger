@@ -28,6 +28,26 @@ missing or damaged, reconnect and enable it again. **Refresh library** rebuilds
 an enabled index from current projections. The service worker caches only
 the application shell and static assets.
 
+## Phase 3 presence and Playbooks
+
+When the private library discovers `read_skill`, it automatically connects
+Canvas presence. Active tabs publish permitted graph IDs for focus, Peek
+and visible cards. Streamer Mode and Narrow access withhold these IDs.
+Blur clears focus while the connected tab retains its privacy setting.
+Capture requires a separate authorized request. The local demo still needs
+`presence=1` to connect.
+
+At sign-in, **Allow Playbook execution** starts unchecked. For Phase 3 Candy
+generation and canaries, also grant private media, provider and Candy admin
+access. **Library → Playbook** shows the available Candy policy controls.
+
+Open **Library → Runner** when the session offers runner previews. Enter a
+Playbook ID and scope, or bind an existing Sensor, Policy and View if
+authorized. **Shadow preview** compares the current View with the hypothetical
+quota. Zero simulates exhaustion. **Refresh Sensor** checks the real quota.
+Deployment sends the current View to the bound inbox and requires a fresh fact.
+Preview again after a sync or conflict and check the last run before retrying.
+
 ## Local verification
 
 Run `npm run build:web` from the repository root. With Chrome available, run
