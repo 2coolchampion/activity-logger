@@ -39,3 +39,5 @@
 .source-links { display: grid; gap: 6px; margin-bottom: 1rem; }
 .source-links button { text-align: left; }
 .canvas-tile > button[data-active=true] { outline: 3px solid #298473; outline-offset: 2px; }
+.runner-views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.runner-views :is(span, small) { display: block; white-space: pre-wrap; }

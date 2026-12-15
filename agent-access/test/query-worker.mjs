@@ -93,7 +93,7 @@ export async function registerClient(origin) {
   return { clientId: registration.client_id, redirectUri };
 }
 
-export async function authorize(t, worker, registration, scope, { offline = true, connectionLabel, grantWrite = false, grantSecret = false, grantMedia = false, providers = false, admin = false } = {}) {
+export async function authorize(t, worker, registration, scope, { offline = true, connectionLabel, grantWrite = false, grantSecret = false, grantMedia = false, providers = false, admin = false, playbooks = false } = {}) {
   const { origin, ownerCode } = worker;
   const { clientId, redirectUri } = registration;
   const resource = `${origin}/mcp`;
@@ -117,6 +117,7 @@ export async function authorize(t, worker, registration, scope, { offline = true
   if (grantMedia) fields.grant_media = '1';
   if (providers) fields.grant_providers = '1';
   if (admin) fields.grant_candy_admin = '1';
+  if (playbooks) fields.grant_playbooks = '1';
   const completed = await fetch(url, {
     method: 'POST', redirect: 'manual', headers: { Cookie: cookie, Origin: origin },
     body: new URLSearchParams(fields),
@@ -134,10 +135,10 @@ export async function authorize(t, worker, registration, scope, { offline = true
   return { ...await authorizeTools(t, worker, tokens.access_token), tokens, registration, consentHtml: body };
 }
 
-export async function authorizeTools(t, worker, accessToken) {
+export async function authorizeTools(t, worker, accessToken, headers = {}) {
   const client = new Client({ name: 'query-fixture-test', version: '1' }, { versionNegotiation: { mode: 'legacy' } });
   await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', worker.origin), {
-    requestInit: { headers: { Authorization: `Bearer ${accessToken}` } },
+    requestInit: { headers: { ...headers, Authorization: `Bearer ${accessToken}` } },
   }));
   t.after(() => client.close());
   // Listing tools primes the SDK's validation of call results against their output schemas.

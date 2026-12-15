@@ -30,11 +30,11 @@ export function encodePresence(snapshot: PresenceSnapshot) {
   return parseHeartbeat(frame) ? frame : JSON.stringify({ snapshot: null });
 }
 
-export function remoteTargets(raw: string, permitted: (id: string) => boolean) {
+export function remoteTargets(raw: string, permitted: (id: string) => boolean, graph = false) {
   try {
     const command = focusCommand.safeParse(JSON.parse(raw)).data;
-    if (!command?.entity_ids.every(id => id.startsWith('local:'))) return;
-    const ids = command.entity_ids.map(id => id.slice(6));
+    if (!command?.entity_ids.every(id => id.startsWith('local:') !== graph)) return;
+    const ids = command.entity_ids.map(id => graph ? id.toLowerCase() : id.slice(6));
     if (ids.every(permitted)) return ids;
   } catch {
     // Ignore acknowledgements and malformed frames.

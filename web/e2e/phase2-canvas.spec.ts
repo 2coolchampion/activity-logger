@@ -1,3 +1,4 @@
+import { parseHeartbeat, type PresenceSnapshot } from '@activity-logger/core/presence';
 import { expect, test } from '@playwright/test';
 import type { Phase2Item } from '@activity-logger/core';
 import { preview } from 'vite';
@@ -109,7 +110,8 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
     ['original', { contentType: 'image/png', body: png }],
     ['candy', { contentType: 'image/png', body: png }],
   ]);
-  const actions = ['source_list', 'media_stage', 'media_finalize', 'candy_configure', 'candy_generate'];
+  const actions = ['source_list', 'media_stage', 'media_finalize', 'candy_configure', 'candy_generate',
+    'candy_set', 'candy_status', 'candy_propose', 'candy_rollback'];
   await page.routeWebSocket('**/v2/sync/ws', () => {});
   // A local fetch double prevents the signed PUT from leaving Chrome.
   await page.addInitScript(() => {
@@ -201,8 +203,8 @@ test('restricted login, lost chat receipt, ordered Peek and logout across tabs',
     const path = new URL(route.request().url()).pathname;
     const send = (json: unknown) => route.fulfill({ json });
     if (path === '/v2/session/login') {
-      const { allow_media, allow_providers, allow_secret, allow_candy_admin } = route.request().postDataJSON();
-      expect([allow_media, allow_providers, allow_secret, allow_candy_admin]).toEqual([false, false, false, false]);
+      const { allow_media, allow_providers, allow_secret, allow_candy_admin, allow_playbooks } = route.request().postDataJSON();
+      expect([allow_media, allow_providers, allow_secret, allow_candy_admin, allow_playbooks]).toEqual([false, false, false, false, false]);
       signedIn = true;
       return send(auth);
     }
@@ -380,4 +382,135 @@ test('pending enrichment can be retried manually once per click against the disp
   await expect(page.locator('.center')).toContainText('Revision 8');
   await expect(retry).toBeEnabled();
   expect(retries).toEqual([{ entity_id: item.entity_id, base_revision: 7, operation_id: expect.any(String) }]);
+});
+
+test('Phase 3 library publishes graph presence and clears focus on blur without dropping its mask socket', async ({ page, context }) => {
+  const items = [source('text', 'River'), source('text', 'Hill')];
+  const [first, second] = items.map(item => item.entity_id);
+  const expires_at = new Date(Date.now() + 600000).toISOString();
+  const frames: (PresenceSnapshot | null)[] = [];
+  let sockets = 0, closed = 0;
+  let focus!: (id: string) => void;
+  await page.routeWebSocket('**/v2/sync/ws', () => {});
+  await page.routeWebSocket(/\/v2\/presence\/ws\?tab=/, socket => {
+    sockets++;
+    socket.onClose(() => { closed++; });
+    socket.onMessage(raw => {
+      const heartbeat = parseHeartbeat(String(raw));
+      if (!heartbeat) throw Error('Invalid heartbeat');
+      frames.push(heartbeat.snapshot);
+    });
+    focus = id => socket.send(JSON.stringify({ type: 'focus', entity_ids: [id] }));
+  });
+  await page.route('**/v2/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/v2/session') return route.fulfill({ json: {
+      authenticated: true, tenant_id: 'owner', allow_secret: false, expires_at,
+    } });
+    if (path === '/v2/actions') return route.fulfill({ json: {
+      actions: [{ name: 'source_list' }, { name: 'read_skill' }],
+    } });
+    return route.fulfill({ json: { items, next: null } });
+  });
+  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await expect.poll(() => frames.at(-1)).toMatchObject({
+    local_only: false, local: [], selection: null, visible: expect.arrayContaining([first]),
+    focus: [first], streamer_mode: false,
+  });
+  focus(second);
+  await expect(page.locator('[data-slot=center]')).toHaveAttribute('data-entity', second);
+  await expect.poll(() => frames.at(-1)?.focus).toEqual([second]);
+  const toggle = page.getByRole('button', { name: 'Streamer Mode' });
+  await toggle.click();
+  await expect.poll(() => frames.at(-1)).toMatchObject({ streamer_mode: true, focus: [], visible: [] });
+  // Playwright normally keeps all tabs focused. Restore Chrome's native focus
+  // behavior and switch away without unloading the protected Canvas.
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  const other = await context.newPage();
+  await other.bringToFront();
+  await expect.poll(() => page.evaluate(() => document.hasFocus())).toBe(false);
+  await expect.poll(() => frames.at(-1)).toBeNull();
+  expect(frames.filter(frame => frame !== null).at(-1)?.streamer_mode).toBe(true);
+  expect([sockets, closed]).toEqual([1, 0]);
+  await page.bringToFront();
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  await expect.poll(() => frames.at(-1)?.streamer_mode).toBe(true);
+  await toggle.click();
+  await expect.poll(() => frames.at(-1)?.streamer_mode).toBe(false);
+  expect([sockets, closed]).toEqual([1, 0]);
+});
+
+test('Playbook consent is independent and discovery gates Candy and runner actions', async ({ page }) => {
+  const expires_at = new Date(Date.now() + 600000).toISOString();
+  const item = source('text', 'Trip');
+  const book = crypto.randomUUID(), sensor = crypto.randomUUID(), view_id = crypto.randomUUID();
+  const source_revision = 'a'.repeat(64);
+  const actions = ['source_list', 'read_skill', 'candy_status', 'candy_configure', 'candy_set',
+    'playbook_preview', 'sensor_refresh'];
+  const view = (name: string) => ({ view_id, slots: [{
+    slot_key: 'runner', status: 'resolved', runner_id: crypto.randomUUID(), name, instructions: null, detail: null,
+  }] });
+  let signedIn = false;
+  let refreshes = 0;
+  await page.routeWebSocket('**/v2/sync/ws', () => {});
+  await page.routeWebSocket(/\/v2\/presence\/ws\?tab=/, () => {});
+  await page.route('**/v2/**', route => {
+    const send = (json: unknown) => route.fulfill({ json });
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === '/v2/session/login') {
+      const { allow_playbooks, allow_candy_admin, allow_providers, allow_media } = request.postDataJSON();
+      expect([allow_playbooks, allow_candy_admin, allow_providers, allow_media]).toEqual([true, true, false, false]);
+      signedIn = true;
+      return send({ authenticated: true });
+    }
+    if (path === '/v2/session') return send({ authenticated: signedIn, tenant_id: 'owner', allow_secret: false, expires_at });
+    if (path === '/v2/actions') return send({ actions: actions.map(name => ({ name })) });
+    if (path.endsWith('/source_list')) return send({ items: [item], next: null });
+    if (path.endsWith('/candy_status')) return send({ entity_id: crypto.randomUUID(), revision: 1,
+      active_model_id: 'current', previous_model_id: 'old', candidate: null, health: 'ready', spent_micros: 0, audit: [] });
+    if (path.endsWith('/playbook_preview')) {
+      expect(request.postDataJSON()).toEqual({ playbook_id: book, scope: 'global', quota: 0 });
+      return send({ revision: 3, source_revision, before: view('First runner'), after: view('Backup runner'),
+        health: 'ready', last_run: null, fact: { source_sensor_id: sensor, verified_at: new Date().toISOString(),
+          stale_after: expires_at, stale: false, quota: 5 + refreshes } });
+    }
+    if (path.endsWith('/sensor_refresh')) {
+      expect(request.postDataJSON()).toEqual({ playbook_id: book, scope: 'global', operation_id: expect.any(String),
+        base_revision: 3, source_revision });
+      refreshes++;
+      return send({ run_id: crypto.randomUUID(), status: 'ready' });
+    }
+    return route.abort();
+  });
+  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await page.getByLabel('Owner code').fill('test');
+  await page.getByLabel(/Manage Candy/).check();
+  const grant = page.getByLabel(/Allow Playbook execution/);
+  await expect(grant).not.toBeChecked();
+  await grant.check();
+  await button('Sign in').click();
+  await page.getByText(/Customize Candy/).click();
+  await expect(button('Generate Candy')).toBeDisabled();
+  await expect(button('project')).toBeEnabled();
+  await button('Library').click();
+  await button('Playbook').click();
+  await expect(page.getByText('Set Candy policy')).toBeVisible();
+  await expect(button('Roll back to old')).toHaveCount(0);
+  await expect(button('Run canary')).toHaveCount(0);
+  await button('Runner').click();
+  await page.getByLabel('Playbook ID').fill(book);
+  await button('Shadow preview').click();
+  await expect(page.locator('.runner-views')).toContainText('First runner');
+  await expect(page.locator('.runner-views')).toContainText('Backup runner');
+  await expect(page.getByText(/Quota 5/)).toBeVisible();
+  expect(refreshes).toBe(0);
+  await expect(button('Deploy current View to inbox')).toHaveCount(0);
+  await button('Refresh Sensor').click();
+  await expect(page.getByText(/Quota 6/)).toBeVisible();
+  expect(refreshes).toBe(1);
+  await page.getByLabel('Hypothetical quota').fill('2');
+  await expect(button('Refresh Sensor')).toHaveCount(0);
 });

@@ -115,7 +115,7 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
   }
   if (pathname !== '/v2/session/login') return new Response(null, { status: 404 });
   const body = z.strictObject({ code: z.string(), allow_secret: z.boolean().optional(),
-    allow_media: z.boolean().optional(), allow_providers: z.boolean().optional(), allow_candy_admin: z.boolean().optional() }).safeParse(await request.json().catch(() => null));
+    allow_playbooks: z.boolean().optional(), allow_media: z.boolean().optional(), allow_providers: z.boolean().optional(), allow_candy_admin: z.boolean().optional() }).safeParse(await request.json().catch(() => null));
   if (!body.success) throw new ActionValidationError();
   if (!matchesOwnerCode(body.data.code, env.OWNER_ACCESS_CODE)) throw new ActionAuthError();
   const auth = await grantConnection(
@@ -132,7 +132,8 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
     },
     Date.now() + lifetime * 1000,
   );
-  await recordConsent(env, auth, body.data.allow_providers === true, body.data.allow_candy_admin === true);
+  await recordConsent(env, auth, body.data.allow_providers === true, body.data.allow_candy_admin === true,
+    body.data.allow_playbooks === true);
   const id = crypto.randomUUID() + crypto.randomUUID();
   await env.OAUTH_KV.put(await sessionKey(id), JSON.stringify(auth), { expirationTtl: lifetime });
   return status(auth, { 'Set-Cookie': cookie(id, lifetime) });

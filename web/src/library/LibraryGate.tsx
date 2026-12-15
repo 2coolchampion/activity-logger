@@ -1,17 +1,23 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { PartitionChanged, clearAllReplicas, clearTextQueues, openReplica, partitionChannel } from '../sync/replica-db';
 import { enforceExpiry } from '../text-access';
-import { clearLibrary, libraryEpoch, libraryTransaction, recordPair, replaceLibrary, type LibrarySnapshot } from './cache';
+import { readPrivacy } from '../canvas/privacy';
+import { buildIndex, validIndex } from './offline-search';
+import {
+  attachIndex, clearLibrary, discardIndex, libraryEpoch, libraryTransaction, recordPair, replaceLibrary,
+  type LibrarySnapshot,
+} from './cache';
 import { libraryClient, listSources, type Client } from './client';
 import { projectLibrary } from './projection';
 import './library.css';
 
 const key = 'canvas-library-session';
 const pendingLogout = 'canvas-library-logout';
-type State = LibrarySnapshot & { actions: string[]; online: boolean; refreshing: boolean };
+type State = LibrarySnapshot & { searchPartition?: string; actions: string[]; online: boolean; refreshing: boolean };
 export type Library = State & ReturnType<typeof projectLibrary> & {
   client: Client;
   refresh: () => void;
+  setOfflineSearch: (enabled: boolean) => void;
   logout: () => void;
   pair: (a: string, b: string) => ReturnType<typeof recordPair>;
 };
@@ -20,12 +26,36 @@ function restrictedSession(auth: Awaited<ReturnType<Client['session']>>) {
   if (auth?.authenticated !== true || typeof auth.tenant_id !== 'string' || !auth.tenant_id || auth.allow_secret) return;
   const expires = Date.parse(auth.expires_at);
   if (!(expires > Date.now())) return;
-  return { session: JSON.stringify([auth.tenant_id, expires]), expires };
+  // Owner sessions bind the actor to the tenant. Also honor explicit account
+  // and policy identifiers if supplied by the session endpoint.
+  const account = auth.account_id ?? auth.actor_id ?? auth.tenant_id;
+  return { session: JSON.stringify([auth.tenant_id, expires, account, auth.policy_fingerprint]), expires,
+    restricted: auth.allow_secret === false };
+}
+
+function unmasked() {
+  const privacy = readPrivacy();
+  return !privacy.streamer && !privacy.narrow;
+}
+
+function partition(session: string, actions: string[]) {
+  if (actions.includes('source_list') && actions.includes('read_skill'))
+    return JSON.stringify([session, 'restricted-owner', [...actions].sort()]);
+}
+
+function matchesSession(sessionKey: string, policy: string) {
+  try {
+    const [session, , actions] = JSON.parse(policy);
+    return session === sessionKey && Array.isArray(actions) &&
+      partition(session, actions) === policy;
+  } catch { return false; }
 }
 
 export function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void) {
   let current: State | undefined;
   let stopped = false;
+  let requested: string | undefined;
+  let indexing: AbortController | undefined;
   let leavingOffline = false;
   let reconnectPending = false;
   let request: AbortController | undefined;
@@ -36,6 +66,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   const channel = new BroadcastChannel('canvas-library');
   const partitions = partitionChannel(db);
   function disconnect() {
+    indexing?.abort();
     request?.abort();
     clearTimeout(reconnect);
     if (socket) {
@@ -61,9 +92,27 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     notice(message);
     if (purge) void clearLibrary().catch(() => notice('Unable to clear offline storage.'));
   }
-  channel.onmessage = () => forget(undefined, false);
+  function clearMatches() {
+    requested = undefined;
+    indexing?.abort();
+    if (current?.offline) {
+      current = { ...current, offline: undefined };
+      publish(current);
+    }
+  }
+  function setOfflineSearch(enabled: boolean) {
+    if (stopped) return;
+    if (!enabled) {
+      clearMatches();
+      void discardIndex(db).catch(() => forget('Unable to clear offline storage.'));
+    } else if (current?.online && current.searchPartition && unmasked()) {
+      requested = current.searchPartition;
+      void refresh();
+    }
+  }
+  channel.onmessage = ({ data }) => data === 'discard-index' ? clearMatches() : forget(undefined, false);
   if (partitions) partitions.onmessage = ({ data }) => {
-    if (data.all || (current && JSON.parse(current.session)[0] === data.tenantId)) forget(undefined, !data.all);
+    if (data.all || (current && JSON.parse(current.session)[0] === data.tenantId)) forget(undefined, false);
   };
   const client = libraryClient(lifetime.signal, status => {
     if (status === 401) forget('Access changed. Sign in again.');
@@ -98,12 +147,31 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     publish(next);
     deadline = enforceExpiry(next.expires, () => forget('Session expired. Sign in again.'));
   }
+  async function populate(state: State) {
+    const consent = state.offline;
+    if (!consent || !unmasked() || state.expires <= Date.now()) return;
+    const controller = indexing = new AbortController();
+    const active = () => !controller.signal.aborted && current === state && state.expires > Date.now() && unmasked();
+    try {
+      const index = await buildIndex(state.items, consent.partition, consent.generation, controller.signal);
+      if (!active()) return;
+      const saved = await attachIndex(db, index);
+      if (active()) show({ ...state, offline: saved?.offline?.index === index ? saved.offline : undefined });
+    } catch {
+      // Encoder and quota failures leave the lexical replica intact.
+      if (active()) setOfflineSearch(false);
+    }
+  }
   function withdraw() {
+    indexing?.abort();
     sessionStorage.removeItem(key);
     hideContent();
   }
   function hideContent() {
-    if (current) publish({ ...current, items: [], history: [], online: false, refreshing: true });
+    if (current) {
+      current = { ...current, offline: undefined, items: [], history: [], online: false, refreshing: true };
+      publish(current);
+    }
   }
   function refresh() {
     if (stopped) return;
@@ -133,10 +201,23 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
         const cached = await libraryTransaction(db);
         readingOffline = false;
         if (signal.aborted || navigator.onLine) return;
-        if (cached && cached.expires <= Date.now()) return forget('Session expired. Connect to sign in.');
+        if (cached && (!Number.isFinite(cached.expires) || cached.expires <= Date.now() ||
+          JSON.parse(cached.session)[1] !== cached.expires))
+          return forget('Session expired. Connect to sign in.');
         if (!cached || cached.refreshing || cached.session !== sessionStorage.getItem(key))
           return forget('Connect to sign in.', false);
-        show({ ...cached, online: false, actions: [], refreshing: false });
+        const offline = cached.offline;
+        const state = { ...cached, offline: undefined, online: false, actions: [], refreshing: false };
+        // Lexical search need not wait for integrity checks.
+        show(state);
+        if (offline) {
+          const controller = indexing = new AbortController();
+          const valid = offline.index && unmasked() && matchesSession(cached.session, offline.partition) &&
+            await validIndex(offline.index, cached.items, offline.partition, offline.generation);
+          if (signal.aborted || controller.signal.aborted || navigator.onLine || current !== state) return;
+          if (valid && unmasked() && cached.expires > Date.now()) show({ ...state, offline });
+          else await discardIndex(db, offline.generation).catch(() => notice('Unable to clear offline search.'));
+        }
         return;
       }
       // Explicit invalidations and reconnects withdraw content immediately.
@@ -144,7 +225,10 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       if (!background) withdraw();
       const epoch = await libraryEpoch(db);
       if (signal.aborted) return;
-      const fence = () => libraryTransaction(db, old => old && ({ ...old, items: [], refreshing: true }), epoch);
+      const fence = () => libraryTransaction(db, old => {
+        if (old?.offline) delete old.offline.index;
+        return old && { ...old, items: [], refreshing: true };
+      }, epoch);
       if (!background) await fence();
       const identity = restrictedSession(await api.session());
       if (signal.aborted) return;
@@ -154,12 +238,20 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       const actions = (await api.discover()).actions.map(action => action.name);
       if (signal.aborted) return;
       if (!actions.includes('source_list')) return forget('Private library is disabled.');
+      const searchPartition = identity.restricted ? partition(session, actions) : undefined;
+      const changedPolicy = background && current?.searchPartition !== searchPartition;
+      if (changedPolicy) {
+        preserveCache = false;
+        withdraw();
+        await fence();
+        if (signal.aborted) return;
+      }
       listen();
       const items = await listSources(api);
       if (signal.aborted) return;
       // Protection and derived metadata can change without a source revision.
-      const unchanged = background && JSON.stringify(current?.items) === JSON.stringify(items);
-      if (background && !unchanged) {
+      const unchanged = background && !changedPolicy && JSON.stringify(current?.items) === JSON.stringify(items);
+      if (background && !changedPolicy && !unchanged) {
         preserveCache = false;
         withdraw();
         await fence();
@@ -168,12 +260,22 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       // Cookies may have changed between pages. Never cache a mixed-account pull.
       const confirmed = restrictedSession(await api.session());
       if (signal.aborted) return;
-      if (confirmed?.session !== session) return forget('Session changed. Sign in again.');
+      if (confirmed?.session !== session || confirmed.restricted !== identity.restricted || expires <= Date.now())
+        return forget('Session changed. Sign in again.');
       if (unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions)) return;
-      const snapshot = await libraryTransaction(db, old => replaceLibrary(old, session, expires, items), epoch);
+      const snapshot = await libraryTransaction(db, old => {
+        const next = replaceLibrary(old, session, expires, items);
+        if (!signal.aborted && searchPartition && unmasked() &&
+          (requested === searchPartition || old?.offline?.partition === searchPartition))
+          return { ...next, offline: { partition: searchPartition, generation: crypto.randomUUID() } };
+        return next;
+      }, epoch);
       if (signal.aborted || !snapshot) return;
       sessionStorage.setItem(key, session);
-      show({ ...snapshot, actions, online: true, refreshing: false });
+      requested = undefined;
+      const state = { ...snapshot, searchPartition, actions, online: true, refreshing: false };
+      show(state);
+      if (state.offline) void populate(state);
     } catch (error) {
       if (!signal.aborted) {
         // A read-only transaction has no epoch check. Its abort during
@@ -227,13 +329,16 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   window.addEventListener('offline', connectivityChanged, { signal: lifetime.signal });
   window.addEventListener('pagehide', e => {
     if (!e.persisted) stop();
-    else disconnect();
+    else { disconnect(); hideContent(); }
   }, { signal: lifetime.signal });
   window.addEventListener('pageshow', e => {
     if (e.persisted) void refresh();
   }, { signal: lifetime.signal });
   void refresh();
-  return { stop, refresh, client, logout, pair: (a: string, b: string) => recordPair(db, current!.session, a, b) };
+  return {
+    stop, refresh, client, logout, setOfflineSearch,
+    pair: (a: string, b: string) => recordPair(db, current!.session, a, b),
+  };
 }
 
 export default function LibraryGate({ children }: { children: (library: Library) => ReactNode }) {
@@ -264,6 +369,7 @@ export default function LibraryGate({ children }: { children: (library: Library)
       try {
         await libraryClient().login(String(fields.get('code')), {
           media: fields.has('media'), providers: fields.has('providers'), candyAdmin: fields.has('admin'),
+          playbooks: fields.has('playbooks'),
         });
         retry(n => n + 1);
       } catch { setNotice('Could not sign in. Check your code and connection.'); }
@@ -272,6 +378,8 @@ export default function LibraryGate({ children }: { children: (library: Library)
       <label><input type="checkbox" name="media" /> Allow private media uploads</label>
       <label><input type="checkbox" name="providers" /> Allow Workers AI and Google Gemini to process permitted text, media and queries. Candy may incur charges.</label>
       <label><input type="checkbox" name="admin" /> Manage Candy prompts, spending and models</label>
+      <label><input type="checkbox" name="playbooks" /> Allow Playbook execution, including Sensor refresh,
+        deployment and eligible Candy generation and canaries</label>
       <p>Offline access lasts until this session expires and reflects the last authorized sync.</p>
       <button>Sign in</button>
     </form>}

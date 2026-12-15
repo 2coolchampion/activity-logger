@@ -16,9 +16,11 @@ import {
 } from '../index.ts';
 import type { PostgresActionStore } from './index.ts';
 import { lockSequence, type SyncWriter } from './sync-write.ts';
-import { PhaseGraph, permitted, requireMatch } from './phase2-graph.ts';
+import { PhaseGraph, permitted, requireMatch, visibility } from './phase2-graph.ts';
 import { changeCandy, control, requireAdmin } from './phase2-candy.ts';
 import { asset, stage, ingest, refresh, backfill, upload } from './phase2-ingest.ts';
+import { candyGate } from './phase3-candy.ts';
+import { trace } from './phase3-trace.ts';
 import { processJob } from './phase2-jobs.ts';
 import { search, space, vector } from './phase2-search.ts';
 
@@ -75,7 +77,7 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
     if (name === 'source_list') {
       const limit = Number(i.limit);
       const { rows } = await db.query(
-        permitted +
+        visibility(false, true) +
           ` SELECT ${status} FROM permitted d WHERE ($3::uuid IS NULL OR entity_id>$3)
         ORDER BY entity_id LIMIT $4`,
         [...g.permissions, i.after, limit + 1],
@@ -196,6 +198,19 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
       meta?: ReplayMeta | null,
     ) {
       const g = await graph(auth, '');
+      if ((name === 'candy_propose' || name === 'candy_generate') && typeof receipt.job_id === 'string') {
+        const job = (
+          await db.query('SELECT runtime_plan FROM source_jobs WHERE tenant_id=$1 AND job_id=$2', [
+            g.tenant,
+            receipt.job_id,
+          ])
+        ).rows[0];
+        if (job?.runtime_plan) {
+          await candyGate(g, p);
+          const prior = await trace(g, receipt.job_id);
+          if (!prior.valid || !prior.owned) return false;
+        } else if (await p.phase3Enabled?.(g.auth)) return false;
+      }
       if (adminActions.includes(name)) {
         await requireAdmin(p, g);
         await g.allowed(String(receipt.entity_id));

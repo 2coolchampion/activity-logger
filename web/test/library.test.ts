@@ -91,8 +91,27 @@ it('requests media, external processing and policy authority independently of se
   const client = createWebActions({ baseUrl: 'https://local.invalid', fetch: request });
   await client.login('example', { media: true, providers: false, candyAdmin: false });
   await client.login('example', { media: false, providers: true, candyAdmin: true });
+  await client.login('example', { playbooks: true });
   expect(request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
     { code: 'example', allow_secret: false, allow_media: true, allow_providers: false, allow_candy_admin: false },
     { code: 'example', allow_secret: false, allow_media: false, allow_providers: true, allow_candy_admin: true },
+    { code: 'example', allow_secret: false, allow_playbooks: true },
   ]);
+});
+
+it('cannot attach a late index after a privacy purge or snapshot replacement', async () => {
+  const { attachIndex, discardIndex } = await import('../src/library/cache');
+  const { buildIndex } = await import('../src/library/offline-search');
+  const db = await openReplica(crypto.randomUUID());
+  try {
+    const snapshot = { ...replaceLibrary(undefined, 'owner', Date.now() + 60000, [voice]),
+      offline: { partition: 'restricted', generation: 'one' } };
+    const index = await buildIndex([voice], 'restricted', 'one');
+    await libraryTransaction(db, () => snapshot);
+    expect((await attachIndex(db, index))?.offline?.index).toEqual(index);
+    await discardIndex(db);
+    expect((await attachIndex(db, index))?.offline).toBeUndefined();
+    await libraryTransaction(db, () => ({ ...snapshot, offline: { ...snapshot.offline, generation: 'two' } }));
+    expect((await attachIndex(db, index))?.offline?.index).toBeUndefined();
+  } finally { db.close(); }
 });

@@ -3,6 +3,7 @@ import type { Phase2Item } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { ImportSource } from './ImportSource';
 import { CandyEditor, Playbook } from './Candy';
+import { Runner } from './Runner';
 import { Media } from './Media';
 import { failure } from './client';
 import { facets, facetToken, title } from './projection';
@@ -11,6 +12,8 @@ type Props = { library: Library; masked: boolean; open: (id: string) => void; fi
 
 export function LibraryTools({ library, masked, open, filter }: Props) {
   const [panel, show] = useState('');
+  const candy = library.online && library.actions.includes('candy_status');
+  const runner = library.actions.includes('playbook_preview');
   useEffect(() => { if (masked) show(''); }, [masked]);
   return <>
     <button aria-expanded={!!panel} onClick={() => show(panel ? '' : 'Library')}>Library</button>
@@ -19,9 +22,18 @@ export function LibraryTools({ library, masked, open, filter }: Props) {
       <div className="actions">
         <button disabled={masked} onClick={() => show('Library')}>Browse</button>
         <button disabled={masked || !library.online} onClick={() => show('Import')}>Import</button>
-        <button disabled={masked || !library.online} onClick={() => show('Playbook')}>Playbook</button>
+        <button disabled={masked || !candy} onClick={() => show('Playbook')}>Playbook</button>
+        {runner && <button disabled={masked || !library.online} onClick={() => show('Runner')}>Runner</button>}
       </div>
       {!masked && panel === 'Library' && <>
+        {(library.offline || (library.online && library.searchPartition)) && <>
+          <label><input type="checkbox" checked={!!library.offline}
+            onChange={event => library.setOfflineSearch(event.target.checked)} /> Offline related matches</label>
+          <p>Save a local index for this session. Matches use word fragments and a small English and Croatian
+            synonym list. Streamer Mode and Narrow access clear the index.</p>
+          {library.offline && <p role="status">{library.offline.index
+            ? 'Offline search ready' : 'Preparing offline search…'}</p>}
+        </>}
         <h3>Sources</h3>
         <div className="actions">{['text', 'voice', 'image', 'conversation', 'idea', 'turn'].map(kind =>
           <button key={kind} onClick={() => { filter('#' + kind); show(''); }}>{kind}</button>)}</div>
@@ -31,7 +43,8 @@ export function LibraryTools({ library, masked, open, filter }: Props) {
         <p>Use ↑ ↓ to select, Enter to focus or Shift + Enter to Peek.</p>
       </>}
       {!masked && panel === 'Import' && <ImportSource library={library} done={id => { open(id); show(''); }} />}
-      {!masked && panel === 'Playbook' && library.online && <Playbook library={library} />}
+      {!masked && panel === 'Playbook' && candy && <Playbook library={library} />}
+      {!masked && panel === 'Runner' && runner && <Runner key={library.actions.join()} library={library} />}
       <div className="actions">
         <button disabled={!library.online} onClick={library.refresh}>Refresh library</button>
         <button onClick={library.logout}>Sign out</button>
@@ -72,7 +85,7 @@ export function SourceContent({ library, item, masked, open, filter }: Props & {
         {source.kind} · {title(source)}</button>)}
     </div>}
     {!masked && library.online && <>
-      {!['turn', 'idea'].includes(item.kind) && <button disabled={busy} onClick={async () => {
+      {!['turn', 'idea'].includes(item.kind) && <button disabled={busy || !library.actions.includes('enrichment_retry')} onClick={async () => {
         setBusy(true);
         try {
           await library.client.invoke('enrichment_retry', {

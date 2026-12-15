@@ -40,7 +40,7 @@ export function CandyEditor({ library, item }: Props) {
   const [svg, setSvg] = useState('');
   return <details className="library-form">
     <summary>Customize Candy · {item.candy?.locked ? 'Locked' : 'Unlocked'}</summary>
-    <fieldset disabled={busy || !library.online}>
+    <fieldset disabled={busy || !library.online || !library.actions.includes('candy_set')}>
       <label>Material<select value={item.candy?.material ?? ''} onChange={e => edit({ material: e.target.value })}>
         <option value="" disabled>Catalog finish</option>
         {Object.entries(materials).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
@@ -56,11 +56,11 @@ export function CandyEditor({ library, item }: Props) {
         onChange={e => setSvg(e.target.value)} /></label>
       <div className="actions">
         <button disabled={!svg} onClick={() => edit({ svg })}>Apply and lock</button>
-        {item.candy?.locked ? <button onClick={() => edit({ unlock: true })}>Unlock Candy</button>
-          : <button disabled={!library.actions.includes('candy_generate')}
-            onClick={() => run(() => library.client.invoke('candy_generate', target()))}>Generate Candy</button>}
+        {item.candy?.locked && <button onClick={() => edit({ unlock: true })}>Unlock Candy</button>}
       </div>
     </fieldset>
+    {!item.candy?.locked && <button disabled={busy || !library.online || !library.actions.includes('candy_generate')}
+      onClick={() => run(() => library.client.invoke('candy_generate', target()))}>Generate Candy</button>}
     {alert}
   </details>;
 }
@@ -92,20 +92,18 @@ export function Playbook({ library }: { library: Library }) {
       <h3>{book.active_model_id}</h3>
       <p>{book.health} · {book.spent_micros} micros spent or reserved</p>
       {book.candidate && <p>Candidate · {book.candidate}</p>}
-      {admin && <>
-        {book.previous_model_id && <button disabled={busy}
-          onClick={() => run(() => library.client.invoke('candy_rollback', target()))}>
-          Roll back to {book.previous_model_id}</button>}
-        <form onSubmit={e => {
-          e.preventDefault();
-          const candidate = String(new FormData(e.currentTarget).get('candidate'));
-          void run(() => library.client.invoke('candy_propose', { ...target(), candidate, adapter: 'genai-v1beta' }));
-        }}>
-          <label>Candidate model<input name="candidate" required maxLength={100} /></label>
-          <p>One synthetic image. A passing canary automatically switches the active model.</p>
-          <button disabled={busy || !!book.candidate}>Run canary</button>
-        </form>
-      </>}
+      {library.actions.includes('candy_rollback') && book.previous_model_id && <button disabled={busy}
+        onClick={() => run(() => library.client.invoke('candy_rollback', target()))}>
+        Roll back to {book.previous_model_id}</button>}
+      {library.actions.includes('candy_propose') && <form onSubmit={e => {
+        e.preventDefault();
+        const candidate = String(new FormData(e.currentTarget).get('candidate'));
+        void run(() => library.client.invoke('candy_propose', { ...target(), candidate, adapter: 'genai-v1beta' }));
+      }}>
+        <label>Candidate model<input name="candidate" required maxLength={100} /></label>
+        <p>One synthetic image. A passing canary automatically switches the active model.</p>
+        <button disabled={busy || !!book.candidate}>Run canary</button>
+      </form>}
       <details><summary>Run history</summary>{book.audit.map((entry, i) =>
         <p key={i}>{new Date(entry.at).toLocaleString()} · {entry.event} · {entry.model}</p>)}</details>
     </> : <p>No Playbook configured.</p>}

@@ -1,3 +1,5 @@
+import { searchCanvas, type AuthorizedCanvasItem } from '@activity-logger/core/layout';
+import { related } from './offline-search';
 import { useEffect, useState } from 'react';
 import type { Phase2Hit, Phase2Item } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
@@ -40,4 +42,30 @@ export function useMatches(library: Library | undefined, masked: boolean, query:
     return () => { clearTimeout(timer); controller.abort(); };
   }, [library, key, terms, filters, focus, query, masked]);
   return !masked && result?.key === key && result.snapshot === library ? result.hits : none;
+}
+
+const empty: string[] = [];
+
+export function useOfflineMatches(library: Library | undefined, masked: boolean, query: string,
+  candidates: readonly AuthorizedCanvasItem[]) {
+  const { terms, filters } = splitQuery(query);
+  const [result, setResult] = useState<{
+    snapshot: Library; query: string; candidates: readonly AuthorizedCanvasItem[]; ids: string[];
+  }>();
+  const index = !masked && library && !library.online && !library.refreshing && library.offline?.index;
+  useEffect(() => {
+    setResult(undefined);
+    if (!index || !library || !terms || terms.length > 512) return;
+    const timer = setTimeout(() => {
+      if (navigator.onLine || library.expires <= Date.now()) return;
+      try {
+        const eligible = new Set(searchCanvas(candidates, filters).hits.map(item => item.entityId));
+        const ids = related(index, terms, eligible);
+        setResult({ snapshot: library, query, candidates, ids });
+      } catch { /* Keep the immediate lexical matches. */ }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [index, library, query, terms, filters, candidates]);
+  return index && !navigator.onLine && library.expires > Date.now() &&
+    result?.snapshot === library && result.query === query && result.candidates === candidates ? result.ids : empty;
 }

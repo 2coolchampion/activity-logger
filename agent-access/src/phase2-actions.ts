@@ -1,31 +1,70 @@
 import {
-  ActionNotFoundError, actionRegistry, executeAction, phase2ActionModule, syncActionRegistry,
+  ActionNotFoundError, actionRegistry, executeAction, phase2ActionModule, phase3ActionModule, syncActionRegistry,
   type ActionAuthContext,
 } from '@activity-logger/core';
 import { PostgresActionStore, withPgClient } from '@activity-logger/core/postgres';
 import { z } from 'zod';
+import { captureProjection } from './canvas-projection';
+import { canvasCapture } from './canvas-capture';
 import { serveAsset, sweep } from './phase2-media';
-import { phase2Provider, type Phase2Env } from './phase2-provider';
+import { phase2Provider, phase3Configured, type Phase2Env } from './phase2-provider';
 import { notifyTenantSync } from './v2-sync-http';
 
 type Bindings = Phase2Env & Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS' | 'UI_PRESENCE'>> &
   Pick<DeployEnv, 'PUBLIC_ORIGIN'>;
 
 const policyActions = new Set(['candy_configure', 'candy_propose', 'candy_rollback']);
+const phase3 = new Set<string>(phase3ActionModule.actions.map(action => action.name));
 const phase2 = new Set<string>(phase2ActionModule.actions.map(action => action.name));
 
 export async function graphActions(env: Bindings, db: Hyperdrive, auth: ActionAuthContext,
-  ctx: ExecutionContext, sync = false) {
+  ctx: ExecutionContext, sync = false, streamer = false) {
   const provider = phase2Provider(env, auth, true);
   const active = async () => provider.enabled() && !(await env.MEDIA?.head('control/disabled'));
   const enabled = await active().catch(() => false);
   const admin = enabled && auth.scopes.includes('graph:write') && await provider.admin?.(auth).catch(() => false);
   const registry = new Map(sync ? syncActionRegistry : actionRegistry);
+  // Shared client registries may contain Phase 3 schemas. Admit actions only
+  // through the live execution gate below, including future deployment steps.
+  for (const name of phase3) registry.delete(name);
   for (const name of phase2) {
     if (!enabled || (policyActions.has(name) && !admin)) registry.delete(name);
   }
+  const available = async (caller: ActionAuthContext) => !!await provider.phase3Enabled?.(caller);
+  const live = enabled && await available(auth);
+  const execute = live && !streamer && await provider.phase3Execute?.(auth);
+  if (phase3Configured(env) && !(execute && admin && auth.scopes.includes('media:write') &&
+      await provider.consent?.(auth).catch(() => false))) {
+    registry.delete('candy_generate');
+    registry.delete('candy_propose');
+  }
+  if (live) {
+    for (const action of phase3ActionModule.actions) {
+      if (action.name === 'candy_history' && !admin) continue;
+      if (action.name === 'read_skill' || execute) registry.set(action.name, action);
+    }
+    const binding = env.UI_PRESENCE;
+    if (binding && !streamer) {
+      const capture = canvasCapture({
+        active: () => binding.get(binding.idFromName(auth.tenantId)).captureSession(),
+        enabled: available,
+      });
+      registry.set(capture.name, capture);
+    }
+  }
+  // A false feature check selects the legacy Candy path in core. A live
+  // shutdown or failed R2 check on an enabled Worker must abort that path.
+  const runtime = phase3Configured(env) ? {
+    ...provider,
+    async phase3Enabled(current: ActionAuthContext) {
+      if (!await available(current)) throw new ActionNotFoundError();
+      return true;
+    },
+  } : provider;
   const withStore = <T>(run: (store: PostgresActionStore) => Promise<T>) =>
-    withPgClient(db.connectionString, client => run(new PostgresActionStore(client, enabled ? provider : undefined)));
+    withPgClient(db.connectionString, client => run(Object.assign(
+      new PostgresActionStore(client, enabled ? runtime : undefined), { captureProjection: captureProjection(client) },
+    )));
 
   async function process(job: string) {
     if (!await active()) return;
@@ -36,11 +75,14 @@ export async function graphActions(env: Bindings, db: Hyperdrive, auth: ActionAu
   }
 
   async function invoke(name: string, input: unknown) {
+    const authorized = () => name === 'read_skill' ? available(auth) : provider.phase3Execute?.(auth);
+    if (phase3.has(name) && !await authorized()) throw new ActionNotFoundError();
     const { result, seq } = await withStore(async store => {
       const result = await executeAction(registry, name, input, auth, store);
       return { result, seq: store.syncSeq };
     });
     await notifyTenantSync(env, auth.tenantId, seq, ctx);
+    if (phase3.has(name) && !await authorized()) throw new ActionNotFoundError();
     if (phase2.has(name)) {
       if (!await active()) throw new ActionNotFoundError();
       if (name === 'media_stage' && env.MEDIA) ctx.waitUntil(sweep(env.MEDIA).catch(() => undefined));

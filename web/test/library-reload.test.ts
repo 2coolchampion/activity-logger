@@ -95,3 +95,62 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it('requires discovery and consent, restores only the authorized generation, then clears it on disablement', async () => {
+  const db = await openReplica(crypto.randomUUID());
+  const tab = new Map<string, string>();
+  const browser = new EventTarget();
+  const network = { onLine: true };
+  const session = { authenticated: true, tenant_id: 'owner', allow_secret: false,
+    expires_at: new Date(Date.now() + 60000).toISOString() };
+  const item = { entity_id: crypto.randomUUID(), revision: 1, kind: 'text', text: 'River', source_ids: [], status: 'ready' };
+  let enabled = false;
+  const request = vi.fn(async (url: string) => {
+    if (url.endsWith('/session')) return Response.json(session);
+    if (url.endsWith('/actions')) return Response.json({
+      actions: enabled ? [{ name: 'read_skill' }, { name: 'source_list' }] : [{ name: 'source_list' }],
+    });
+    return Response.json({ items: [item], next: null });
+  });
+  vi.stubGlobal('window', browser);
+  vi.stubGlobal('document', new EventTarget());
+  vi.stubGlobal('navigator', network);
+  vi.stubGlobal('WebSocket', class { close() {} });
+  vi.stubGlobal('localStorage', { getItem: () => null });
+  vi.stubGlobal('sessionStorage', { getItem: tab.get.bind(tab), setItem: tab.set.bind(tab), removeItem: tab.delete.bind(tab) });
+  vi.stubGlobal('location', new URL('https://local.invalid'));
+  vi.stubGlobal('fetch', request);
+  const shown = vi.fn<Parameters<typeof connect>[1]>();
+  const last = () => shown.mock.calls.at(-1)?.[0];
+  const handle = connect(db, shown, vi.fn());
+  try {
+    await vi.waitFor(() => expect(last()?.online).toBe(true));
+    expect(last()?.searchPartition).toBeUndefined();
+    handle.setOfflineSearch(true);
+    expect((await libraryTransaction(db))?.offline).toBeUndefined();
+    enabled = true;
+    await handle.refresh();
+    expect(last()?.searchPartition).toBeTruthy();
+    expect(last()?.offline).toBeUndefined();
+    handle.setOfflineSearch(true);
+    await vi.waitFor(() => expect(last()?.offline?.index).toBeDefined());
+    const generation = last()?.offline?.generation;
+    request.mockClear();
+    network.onLine = false;
+    await handle.refresh();
+    expect(last()?.online).toBe(false);
+    expect(last()?.offline?.index?.generation).toBe(generation);
+    expect(request).not.toHaveBeenCalled();
+    network.onLine = true;
+    enabled = false;
+    const reconnect = handle.refresh();
+    expect(last()?.items).toEqual([]);
+    expect(last()?.offline).toBeUndefined();
+    await reconnect;
+    expect(last()?.online).toBe(true);
+    expect((await libraryTransaction(db))?.offline).toBeUndefined();
+  } finally {
+    handle.stop();
+    vi.unstubAllGlobals();
+  }
+});

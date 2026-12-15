@@ -5,7 +5,7 @@
   "compatibility_date": "2026-11-30",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "local-private-media" }],
-  "vars": { "PHASE2_ENABLED": "false", "PHASE2_AI_ENABLED": "false", "PUBLIC_ORIGIN": "http://127.0.0.1:8787" },
+  "vars": { "PHASE2_ENABLED": "false", "PHASE3_ENABLED": "false", "PHASE2_AI_ENABLED": "false", "PUBLIC_ORIGIN": "http://127.0.0.1:8787" },
   "durable_objects": {
     "bindings": [{ "name": "TENANT_SYNC", "class_name": "TenantSyncDurableObject" },
       { "name": "UI_PRESENCE", "class_name": "UiPresenceDurableObject" },

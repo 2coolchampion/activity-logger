@@ -59,6 +59,12 @@ export function partitionChannel(db?: IDBDatabase) {
 }
 
 // Share the epoch with updateReplica so a late bootstrap cannot undo logout.
+function invalidateLibrary(session: IDBObjectStore) {
+  const epoch = session.get('libraryEpoch');
+  epoch.onsuccess = () => session.put((epoch.result ?? 0) + 1, 'libraryEpoch');
+  session.delete('library');
+}
+
 export async function clearAllReplicas(database?: IDBDatabase) {
   const db = database ?? (await openReplica());
   try {
@@ -67,9 +73,7 @@ export async function clearAllReplicas(database?: IDBDatabase) {
       const session = tx.objectStore('session');
       const epoch = session.get('epoch');
       epoch.onsuccess = () => session.put((epoch.result ?? 0) + 1, 'epoch');
-      const libraryEpoch = session.get('libraryEpoch');
-      libraryEpoch.onsuccess = () => session.put((libraryEpoch.result ?? 0) + 1, 'libraryEpoch');
-      session.delete('library');
+      invalidateLibrary(session);
       tx.objectStore('replicas').clear();
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
@@ -132,6 +136,18 @@ export function updateReplica(
       result = current ? change(current) : initial;
       if (!result || !current || !samePartition(current, result)) {
         invalidated = current;
+        if (current) {
+          // A suspended Canvas can miss the partition broadcast. Fence the
+          // library in this transaction before any offline reload can use it.
+          const library = session.get('library');
+          library.onsuccess = () => {
+            if (!library.result) return;
+            try {
+              if (JSON.parse(library.result.session)[0] !== tenant) return;
+            } catch { /* Discard a malformed partition. */ }
+            invalidateLibrary(session);
+          };
+        }
         session.put(generation + 1, 'epoch');
         store.delete(range);
       }

@@ -15,7 +15,7 @@ import type { SyncWriter } from './sync-write.ts';
 // Deny the complete dependency closure before selecting, aggregating or ranking.
 // A stream supersedes an imported snapshot. Never fall back to its old plaintext.
 // UNION terminates even on cyclic references. No secret scope lifts this mask.
-function visibility(backfill = false) {
+export function visibility(backfill = false, nativeStreams = false) {
   return `WITH RECURSIVE dependencies(parent,child) AS (
  SELECT source_id,target_id FROM edges WHERE tenant_id=$1 AND relation_type IN
  ('owns','includes','contains_span','transcludes','reading_order','pulls')
@@ -26,6 +26,12 @@ function visibility(backfill = false) {
  UNION SELECT scope_entity_id,container_id FROM resolver_slots WHERE tenant_id=$1 AND scope_entity_id IS NOT NULL
  UNION SELECT container_id,target_entity_id FROM resolver_slots WHERE tenant_id=$1
  UNION SELECT target_entity_id,container_id FROM resolver_slots WHERE tenant_id=$1
+ ${
+   nativeStreams
+     ? `UNION SELECT span_entity_id,entity_id FROM entity_text_spans WHERE tenant_id=$1
+ UNION SELECT target_id,source_id FROM edges WHERE tenant_id=$1 AND relation_type IN ('derived_from','includes','contains_span')`
+     : ''
+ }
  UNION SELECT parent_id,entity_id FROM source_documents WHERE tenant_id=$1
  UNION SELECT unnest(source_ids),entity_id FROM source_documents WHERE tenant_id=$1
  UNION SELECT (candy_asset->>'source')::uuid,entity_id FROM source_documents WHERE tenant_id=$1
@@ -40,9 +46,9 @@ function visibility(backfill = false) {
  UNION SELECT unnest(ARRAY[container_id,target_entity_id]) FROM resolver_slots WHERE tenant_id=$1 AND is_secret
  UNION SELECT s.entity_id FROM text_projection_state s LEFT JOIN source_documents d USING(tenant_id,entity_id)
  WHERE s.tenant_id=$1 ${backfill ? 'AND s.entity_id<>$3' : ''} AND (s.intact IS NOT TRUE OR s.projection_status<>'ready'
-   OR s.accepted_revision<>s.projected_revision OR s.projected_revision IS DISTINCT FROM d.stream_revision)
+   OR s.accepted_revision<>s.projected_revision OR (${nativeStreams ? 'd.entity_id IS NOT NULL AND' : ''} s.projected_revision IS DISTINCT FROM d.stream_revision))
  UNION SELECT m.entity_id FROM entity_text_spans m WHERE m.tenant_id=$1 AND
- (m.span_entity_id=ANY($2::uuid[]) OR EXISTS (SELECT 1 FROM traits t WHERE t.tenant_id=m.tenant_id
+ (${nativeStreams ? "m.is_secret OR m.label='#secret' OR" : ''} m.span_entity_id=ANY($2::uuid[]) OR EXISTS (SELECT 1 FROM traits t WHERE t.tenant_id=m.tenant_id
     AND t.entity_id=m.span_entity_id AND (t.trait_name='#secret' OR t.is_secret)))
  UNION SELECT d.entity_id FROM source_documents d WHERE d.tenant_id=$1 AND stream_revision IS NOT NULL
  AND NOT EXISTS (SELECT 1 FROM text_projection_state s WHERE s.tenant_id=d.tenant_id AND s.entity_id=d.entity_id)
@@ -148,8 +154,9 @@ export class PhaseGraph {
     relation_type: string,
     sort_order = 0,
     props: Record<string, string | number> = {},
+    scope = 'global',
   ) {
-    const key = { source_id, target_id, relation_type, scope: 'global' };
+    const key = { source_id, target_id, relation_type, scope };
     await this.store.edges.save(
       this.tenant,
       { ...key, sort_order, props, operation_id: this.operation },
@@ -157,10 +164,7 @@ export class PhaseGraph {
     );
     await this.log(key);
   }
-  async trait(entity_id: string, trait_name: string, data: Record<string, unknown>, sensor?: string) {
-    const scope = trait_name === '#candy' ? 'client:web-canvas' : 'global';
-    const definition = managedSchema(trait_name);
-    const validated = definition.parse(data);
+  async provision(trait_name: string, definition: z.ZodType = managedSchema(trait_name)) {
     const params = [this.tenant, trait_name];
     if (
       !(
@@ -170,17 +174,59 @@ export class PhaseGraph {
         )
       ).rowCount
     ) {
+      if (
+        ['#run-step', '#runtime-fact', '#delivery', '#inbox', '#health', '#run-log'].includes(trait_name) &&
+        !this.auth.scopes.includes('schema:write')
+      )
+        throw new ActionForbiddenError();
       if (await this.store.traits.active(this.tenant, trait_name)) throw new ActionForbiddenError();
       await this.store.schemas.change(this.auth, {
         operation_id: this.operation,
         trait_name,
         base_version: 0,
         schema: z.record(z.string(), z.json()).parse(z.toJSONSchema(definition)),
-        sync_policy: trait_name === '#run-log' || trait_name === '#policy' ? 'lazy' : 'eager',
+        sync_policy:
+          trait_name === '#run-step' || trait_name === '#run-log' || trait_name === '#policy'
+            ? 'lazy'
+            : 'eager',
         description: 'Managed by Phase 2',
       });
       await this.db.query('INSERT INTO managed_trait_schemas VALUES($1,$2)', params);
       await this.log({ trait_name }, 'schema_apply');
+    }
+  }
+  async trait(
+    entity_id: string,
+    trait_name: string,
+    data: Record<string, unknown>,
+    sensor?: string,
+    layer = 'global',
+  ) {
+    const scope = trait_name === '#candy' ? 'client:web-canvas' : layer;
+    const marker = ['#playbook', '#sensor', '#policy'].includes(trait_name) && Object.keys(data).length === 0;
+    const definition = marker
+      ? z.union([managedSchema(trait_name), z.strictObject({})])
+      : managedSchema(trait_name);
+    const validated = definition.parse(data);
+    await this.provision(trait_name, definition);
+    let version = 1;
+    if (marker) {
+      const current = await this.store.traits.active(this.tenant, trait_name);
+      if (!current) throw new ActionForbiddenError();
+      version = current.active_version;
+      if (!(current.schema as { anyOf?: unknown }).anyOf) {
+        if (!this.auth.scopes.includes('schema:write')) throw new ActionForbiddenError();
+        const result = await this.store.schemas.change(this.auth, {
+          operation_id: this.operation,
+          trait_name,
+          base_version: version,
+          schema: z.record(z.string(), z.json()).parse(z.toJSONSchema(definition)),
+          sync_policy: trait_name === '#policy' ? 'lazy' : 'eager',
+          description: 'Category marker and legacy Candy data',
+        });
+        version = result.active_version;
+        await this.log({ trait_name }, 'schema_apply');
+      }
     }
     const key = { entity_id, trait_name, scope };
     await this.store.traits.save(
@@ -191,13 +237,13 @@ export class PhaseGraph {
         data: validated,
         ...(sensor
           ? {
-              verified_at: new Date().toISOString(),
-              stale_after: new Date(Date.now() + 86400000).toISOString(),
+              verified_at: String(data.verified_at ?? new Date().toISOString()),
+              stale_after: String(data.stale_after ?? new Date(Date.now() + 86400000).toISOString()),
               source_sensor_id: sensor,
             }
           : {}),
       } as Parameters<typeof this.store.traits.save>[1],
-      1,
+      version,
       false,
     );
     await this.log(key);

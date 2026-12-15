@@ -25,6 +25,8 @@ test('Phase 2 shares OAuth, strict HTTP/MCP receipts, DO notifications and priva
     assert.ok(agent.consentHtml.includes(grant));
   const { tools } = await agent.client.listTools();
   assert.ok(tools.some(tool => tool.name === 'candy_configure'));
+  assert.ok(!tools.some(tool => tool.name === 'read_skill'));
+  assert.ok(!agent.consentHtml.includes('grant_playbooks'));
   assert.equal(tools.find(tool => tool.name === 'media_stage').outputSchema.additionalProperties, false);
   const headers = { Authorization: 'Bearer ' + agent.tokens.access_token, 'Content-Type': 'application/json' };
   const post = (name, args) => fetch(origin + '/v2/actions/' + name,

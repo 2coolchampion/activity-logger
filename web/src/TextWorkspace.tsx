@@ -1,3 +1,4 @@
+import { discardIndex } from './library/cache';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { loroEngine } from '@activity-logger/text-stream';
 import { filterText, selectionPreview, visibleRecords } from '@activity-logger/core/secret-redaction';
@@ -441,6 +442,7 @@ export default function TextWorkspace() {
             }
             setError('');
             sessionStorage.setItem(modeKey, mask ? '0' : '1');
+            void discardIndex().catch(() => setError('Unable to clear offline search.'));
             setMask(!mask);
           }}
         >

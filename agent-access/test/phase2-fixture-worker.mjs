@@ -38,6 +38,26 @@ export default {
       });
       return new Response(null, { status: result ? 200 : 412 });
     }
-    return worker.fetch(request, { ...env, IMAGES, AI }, ctx);
+    // Simulate the owner enabling Streamer Mode after the first projection.
+    // The real hibernating tab remains the source of both snapshots.
+    let UI_PRESENCE = env.UI_PRESENCE;
+    if (pathname === '/mcp' && request.headers.get('X-Fixture-Privacy') === 'toggle') {
+      let reads = 0;
+      UI_PRESENCE = {
+        idFromName: name => env.UI_PRESENCE.idFromName(name),
+        get(id) {
+          const stub = env.UI_PRESENCE.get(id);
+          return {
+            streamerActive: () => stub.streamerActive(),
+            async captureSession() {
+              const session = await stub.captureSession();
+              if (++reads > 1 && session?.snapshot) session.snapshot.streamer_mode = true;
+              return session;
+            },
+          };
+        },
+      };
+    }
+    return worker.fetch(request, { ...env, UI_PRESENCE, IMAGES, AI }, ctx);
   },
 };

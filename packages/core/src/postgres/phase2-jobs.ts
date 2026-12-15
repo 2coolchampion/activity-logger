@@ -1,3 +1,4 @@
+import { checkCandy, finishCandy, candyGate } from './phase3-candy.ts';
 import { z } from 'zod';
 import {
   ActionForbiddenError,
@@ -17,6 +18,7 @@ import { indexVector, space, vector } from './phase2-search.ts';
 
 type Transaction = <T>(fn: (g: PhaseGraph) => Promise<T>) => Promise<T>;
 interface Job {
+  runtime_plan?: unknown;
   entity_id: string;
   job_id: string;
   kind: 'generate' | 'canary' | 'enrich';
@@ -43,7 +45,7 @@ type Facts = {
   visual?: Phase2Item['visual'];
   ideas?: z.output<typeof ideas>;
 };
-async function snapshot(g: PhaseGraph, p: Phase2Provider, job: Job) {
+async function snapshot(g: PhaseGraph, p: Phase2Provider, job: Job, claiming = false) {
   if (!p.enabled() || !(await p.consent?.(g.auth))) throw new ActionForbiddenError();
   const doc = job.kind !== 'canary' ? await g.document(job.entity_id) : undefined;
   if (doc) requireMatch(doc.generation, job.generation);
@@ -73,7 +75,8 @@ async function snapshot(g: PhaseGraph, p: Phase2Provider, job: Job) {
     ).rowCount
   )
     throw new ActionForbiddenError();
-  return { doc, config };
+  const plan = config ? await checkCandy(g, p, job, claiming) : undefined;
+  return { doc, config, plan };
 }
 async function claim(g: PhaseGraph, p: Phase2Provider, id: string) {
   const { actorId, connection, credentialEpoch } = g.auth;
@@ -83,14 +86,14 @@ async function claim(g: PhaseGraph, p: Phase2Provider, id: string) {
     await g.db.query<Job>(
       `UPDATE source_jobs SET state='running',started_at=clock_timestamp()
     WHERE tenant_id=$1 AND job_id=$2 AND actor_id=$3 AND connection_id=$4 AND epoch=$5
-    AND (state='pending' OR (kind='enrich' AND state='running'
+    AND kind IN ('canary','generate','enrich') AND (state='pending' OR (kind='enrich' AND state='running'
       AND coalesce(started_at,created_at) < clock_timestamp()-interval '5 minutes'))
     RETURNING *,started_at::text AS attempt`,
       [g.tenant, id, actorId, connection.id, credentialEpoch],
     )
   ).rows[0];
   if (!job) return;
-  const { doc, config } = await snapshot(g, p, job);
+  const { doc, config } = await snapshot(g, p, job, true);
   const turns =
     doc?.item.kind === 'conversation'
       ? (await g.children(doc.entity_id)).filter((d) => d.item.kind === 'turn')
@@ -224,10 +227,11 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
     failed = true;
   }
   await tx(async (g) => {
-    const { doc: current, config: live } = await snapshot(g, p, job);
+    const { doc: current, config: live, plan } = await snapshot(g, p, job);
     if (live) {
       const { state, policy } = live;
       if (Date.now() - job.created_at.getTime() > 300000 || !passesCanary(result, policy)) failed = true;
+      if (plan) await finishCandy(g, plan, failed, result);
       if (!failed) state.spent_micros -= Number(job.reserved) - generatedImage.parse(result).costMicros;
       if (job.kind === 'canary') {
         const next = stepCandy(state, {
@@ -328,6 +332,7 @@ export async function processJob(tx: Transaction, p: Phase2Provider, id: string)
       [g.tenant, id, failed ? 'failed' : 'ready', job.attempt],
     );
     requireMatch(done.rowCount, 1);
+    if (plan) await candyGate(g, p);
     if (!p.enabled() || !(await p.consent?.(g.auth))) throw new ActionForbiddenError();
   });
 }

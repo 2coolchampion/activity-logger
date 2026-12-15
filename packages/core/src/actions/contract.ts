@@ -79,6 +79,7 @@ export interface ActionStore
   text?: TextStore;
   presence?: PresencePort;
   phase2?: import('./phase2.ts').Phase2Store;
+  phase3?: import("./phase3.ts").Phase3Store;
   containers?: ContainerActionStore;
   prepareMutation?(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean): Promise<void>;
   deleteRecord?(

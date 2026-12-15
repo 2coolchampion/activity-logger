@@ -6,6 +6,8 @@ import { bounded, bucket, locate, original, publish, signUpload, storeAsset, var
 
 export type Phase2Env = GeminiBindings & {
   PHASE2_ENABLED?: string;
+  PHASE3_ENABLED?: string;
+  UI_PRESENCE?: DeployEnv['UI_PRESENCE'];
   PHASE2_AI_ENABLED?: string;
   PHASE2_RECALL?: string;
   AI?: Ai;
@@ -15,17 +17,44 @@ export function phase2Enabled(env: Phase2Env) {
   return env.PHASE2_ENABLED === 'true';
 }
 
-function permissionKey(auth: ActionAuthContext, kind: 'providers' | 'admin') {
+export function phase3Configured(env: Phase2Env) {
+  return phase2Enabled(env) && env.PHASE3_ENABLED === 'true' && !!env.MEDIA;
+}
+
+function permissionKey(auth: ActionAuthContext, kind: 'providers' | 'admin' | 'playbooks') {
   return `consent/${auth.tenantId}/${auth.connection.id}/${kind}`;
 }
 
 // Connection IDs are never reused. Strongly consistent objects allow revocation
 // while a provider request is in flight, independently of graph permissions.
-export async function recordConsent(env: Phase2Env, auth: ActionAuthContext, providers: boolean, admin: boolean) {
+export async function recordConsent(env: Phase2Env, auth: ActionAuthContext, providers: boolean, admin: boolean,
+  playbooks = false) {
   if (!phase2Enabled(env)) return;
   if (providers && env.PHASE2_AI_ENABLED === 'true')
     await bucket(env).put(permissionKey(auth, 'providers'), '1');
+  if (playbooks && auth.scopes.includes('graph:write') && await phase3Active(env, auth))
+    await bucket(env).put(permissionKey(auth, 'playbooks'), '1');
   if (admin) await bucket(env).put(permissionKey(auth, 'admin'), '1');
+}
+
+async function phase3Active(env: Phase2Env, auth: ActionAuthContext, execution = false) {
+  if (!phase3Configured(env) || !env.MEDIA || auth.actorId !== auth.tenantId || auth.revokedAtMs !== null ||
+      !auth.scopes.includes('graph:read') || (execution && !auth.scopes.includes('graph:write'))) return false;
+  try {
+    const [off, paused, granted] = await Promise.all([
+      env.MEDIA.head('control/disabled'), env.MEDIA.head('control/phase3-disabled'),
+      execution ? env.MEDIA.head(permissionKey(auth, 'playbooks')) : true,
+    ]);
+    if (off || paused || !granted) return false;
+    // Check the socket masks after R2 so a blur during consent lookup cannot authorize execution.
+    if (execution && env.UI_PRESENCE) {
+      const binding = env.UI_PRESENCE;
+      if (await binding.get(binding.idFromName(auth.tenantId)).streamerActive()) return false;
+    }
+    return auth.expiresAtMs === null || auth.expiresAtMs > Date.now();
+  } catch {
+    return false;
+  }
 }
 
 async function allowed(env: Phase2Env, auth: ActionAuthContext, kind: 'providers' | 'admin') {
@@ -103,6 +132,8 @@ export function phase2Provider(env: Phase2Env, auth: ActionAuthContext, requireG
   }
   return {
     enabled: () => phase2Enabled(env),
+    phase3Enabled: current => phase3Active(env, current),
+    phase3Execute: current => phase3Active(env, current, true),
     consent: current => allowed(env, current, 'providers'),
     admin: current => allowed(env, current, 'admin'),
     sign: intent => signUpload(env, intent),

@@ -1,3 +1,4 @@
+import {phase3Store} from './phase3.ts';
 export { cleanExpiredPublications } from './phase2-cleanup.ts';
 import type { Phase2Provider, MediaVariant } from '../index.ts';
 import { phase2Store } from './phase2.ts';
@@ -100,6 +101,7 @@ export class PostgresActionStore implements ActionStore {
     return this.writer.remove(...args);
   }
   readonly phase2;
+  readonly phase3;
   async processPhase2Job(auth: ActionAuthContext, id: string) {
     if (!this.phase2) throw new ActionForbiddenError();
     return this.phase2.process(auth, id);
@@ -113,6 +115,7 @@ export class PostgresActionStore implements ActionStore {
     this.text = new PostgresTextStreams(db, this.writer, this);
     this.db = db;
     this.phase2 = provider ? phase2Store(db, this, this.writer, provider) : undefined;
+    this.phase3 = provider ? phase3Store(db,this,this.writer,provider) : undefined;
     this.graphRead = {
       entities: async (auth: ActionAuthContext, ids: string[]) => {
         const { rows } = await db.query<Row>(
