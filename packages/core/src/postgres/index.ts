@@ -1,3 +1,6 @@
+export { cleanExpiredPublications } from './phase2-cleanup.ts';
+import type { Phase2Provider, MediaVariant } from '../index.ts';
+import { phase2Store } from './phase2.ts';
 import { containerStore } from './containers.ts';
 import { publishGraphEdit } from './android-graph.ts';
 import { PostgresTextStreams } from './text-streams.ts';
@@ -73,6 +76,11 @@ export class PostgresActionStore implements ActionStore {
   async prepareMutation(...args: Parameters<SyncWriter['prepare']>) {
     await this.writer.prepare(...args);
     const [auth, input] = args;
+    if (
+      typeof input.trait_name === 'string' &&
+      (await this.db.query('SELECT 1 FROM managed_trait_schemas WHERE tenant_id=$1 AND trait_name=$2',
+        [auth.tenantId, input.trait_name])).rowCount
+    ) throw new ActionForbiddenError();
     if (typeof input.entity_id !== 'string') return;
     const metadata = input.trait_name === '#android-note-meta' || input.trait_name === '#text-note';
     if (!metadata && input.is_secret === undefined && !args[2]) return;
@@ -91,10 +99,20 @@ export class PostgresActionStore implements ActionStore {
   deleteRecord(...args: Parameters<SyncWriter['remove']>) {
     return this.writer.remove(...args);
   }
-  constructor(db: Client) {
+  readonly phase2;
+  async processPhase2Job(auth: ActionAuthContext, id: string) {
+    if (!this.phase2) throw new ActionForbiddenError();
+    return this.phase2.process(auth, id);
+  }
+  async resolveMedia(auth: ActionAuthContext, id: string, variant: MediaVariant) {
+    if (!this.phase2) throw new ActionForbiddenError();
+    return this.phase2.resolve(auth, id, variant);
+  }
+  constructor(db: Client, provider?: Phase2Provider) {
     this.writer = new SyncWriter(db);
     this.text = new PostgresTextStreams(db, this.writer, this);
     this.db = db;
+    this.phase2 = provider ? phase2Store(db, this, this.writer, provider) : undefined;
     this.graphRead = {
       entities: async (auth: ActionAuthContext, ids: string[]) => {
         const { rows } = await db.query<Row>(

@@ -4,6 +4,7 @@ export const graphScopes = [
   'graph:read',
   'graph:read-secret',
   'graph:write',
+  'media:write',
   'schema:write',
   'ui:context',
   'ui:control',

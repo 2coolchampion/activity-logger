@@ -8,7 +8,7 @@ import { createRehearsal } from './release-rehearsal-worker.mjs';
 
 // Hyperdrive reconstructs the connection URL. A disposable login keeps search_path
 // scoped to this test even when URL options are stripped.
-export async function startGraph(t, { tenantSync = false, textStreams = false } = {}) {
+export async function startGraph(t, { tenantSync = false, textStreams = false, phase2 = false, vars = {} } = {}) {
   const url = new URL(process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres');
   const db = new Client({ connectionString: url.href });
   await db.connect();
@@ -35,13 +35,22 @@ export async function startGraph(t, { tenantSync = false, textStreams = false } 
   await db.query(`GRANT SELECT, INSERT, UPDATE ON ALL TABLES IN SCHEMA ${schema} TO ${schema}`);
   await db.query(`SET search_path TO ${schema}`);
   const config = JSON.parse(await readFile('wrangler.release-rehearsal.jsonc', 'utf8'));
-  if (tenantSync || textStreams) {
+  if (tenantSync || textStreams || phase2) {
     const local = JSON.parse(await readFile('wrangler.jsonc', 'utf8'));
     config.durable_objects = local.durable_objects;
     config.migrations = local.migrations;
     await db.query(`GRANT DELETE ON traits, edges, entity_text_streams TO ${schema}`);
   }
   config.main = resolve(textStreams ? 'test/text-crash-worker.mjs' : config.main);
+  if (phase2) {
+    config.main = resolve('test/phase2-fixture-worker.mjs');
+    config.r2_buckets = [{ binding: 'MEDIA', bucket_name: 'private-fixture' }];
+    Object.assign(config.vars, {
+      PHASE2_ENABLED: 'true', PHASE2_AI_ENABLED: 'true', R2_ACCOUNT_ID: '1'.repeat(32),
+      R2_BUCKET_NAME: 'private-fixture', R2_ACCESS_KEY_ID: 'fixture', R2_SECRET_ACCESS_KEY: 'fixture',
+    });
+    await db.query(`GRANT DELETE ON source_vectors, visual_cache TO ${schema}`);
+  }
   config.d1_databases[0].migrations_dir = resolve('fixture-migrations');
   config.vars.GRAPH_ACTIONS_ENABLED = 'true';
   config.hyperdrive = [
@@ -52,6 +61,6 @@ export async function startGraph(t, { tenantSync = false, textStreams = false } 
   worker = await createRehearsal(t, path);
   worker.wrangle('d1', 'migrations', 'apply', 'RELEASE_SYNC');
   worker.wrangle('d1', 'execute', 'RELEASE_SYNC', '--file', resolve('fixtures/release-rehearsal.sql'));
-  await worker.start();
+  await worker.start(vars);
   return { worker, db };
 }

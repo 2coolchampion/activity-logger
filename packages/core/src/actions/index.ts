@@ -1,3 +1,6 @@
+import { phase2ActionModule } from './phase2.ts';
+export * from './phase2.ts';
+export * from './phase2-provider.ts';
 import { presenceActionModule } from './presence.ts';
 export * from './presence.ts';
 import { viewActionModule } from './views.ts';
@@ -37,6 +40,7 @@ export const actionModules = [
   containerActionModule,
   viewActionModule,
   presenceActionModule,
+  phase2ActionModule,
 ] as const;
 export const actionRegistry = createActionRegistry(actionModules);
 export const syncActionRegistry: typeof actionRegistry = new Map([

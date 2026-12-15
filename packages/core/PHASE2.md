@@ -1,0 +1,19 @@
+# Phase 2 core integration
+
+Use disposable PostgreSQL 16 with the same `pgvector/pgvector:pg16` image as CI. Run `runCoreMigrations` on a direct client before enabling the Worker. Migration 0007 expects the vector extension in `public`, creates it if absent and fails when unavailable. Keep existing migration history on upgrades. Tests create isolated schemas, so the extension must outlive individual schemas. Run the focused tests from this package with `vitest run test/phase2.test.ts test/phase2-postgres.test.ts` and a disposable `DATABASE_URL`.
+
+## Authorization and transactions
+
+Use the exported `phase2ActionModule` for discovery filtering. Remove its actions when disabled and restrict Candy policy, proposal and rollback to authorized operators. Grant `media:write` independently. A missing provider disables execution. Supply a live `enabled()` flag, independent provider consent and operator checks on `Phase2Provider`. Unsupported providers and live embeddings stay disabled until separately verified.
+
+Use one `PostgresActionStore(client, provider)` per request. Call `executeAction` without wrapping it in a transaction. Upload verification and query embedding have an authorized preparation step outside the final transaction. Finalization must verify actual bytes, pin the verified version and support repeated promotion to immutable tenant-local storage. Staging expires after five minutes. Clean up abandoned staging objects separately from shared originals. Never log provider input, output, errors, URLs or credentials. Return only authenticated media routes. Each GET must call `store.resolveMedia(auth, entityId, variant)` before streaming or transforming an object. Serve SVG with sandbox CSP and draw it only as a bitmap.
+
+Publish `store.syncSeq` after commit. For a receipt with `job_id`, schedule `store.processPhase2Job(auth, job_id)` after commit with a fresh connected store and publish its final sequence. The job checks connection, consent and source state across provider calls. A stale job can reject without writing. Use `enrichment_retry` with the latest revision to refresh or resume. For an existing non-journal text stream supply `text_revision` as well to backfill the masked projection. An edited stream becomes ineligible until reindexed. Failed refresh retains previously permitted facts. Missed or abandoned generation calls retain the maximum budget charge because actual spend is unknown.
+
+## Replica and retrieval
+
+Generic graph sync contains managed Trait invalidations with empty data. Use `source_list` pages to replace the authorized offline projection on sync and reconnect. Purge missing rows, previews, transcripts, facets, vectors and co-open history before displaying refreshed recommendations. Offline access reflects the last authorized sync. Clear on logout, account change or feature shutdown. Keep behavioral history on the device. Disabling flags retains originals.
+
+Use `source_get` for ordered children and `candy_status` for bounded audit. Search masks protected inputs even for secret readers. A changed Span, missing projection, hidden parent or excluded contributing turn suppresses affected derivatives. Manual Candy choices lock the silhouette. Only the fixed genai-v1beta adapter is eligible for a synthetic single-image canary. Reconfiguration invalidates outstanding trials. Rollback blocks immediate reproposal of the reverted model.
+
+Run `recallGate` on labeled Croatian, English, code and visual trials. Require recall@5 of at least 0.8 in every group with no loss against lexical recall@5. The deterministic fixtures demonstrate plumbing only. Only configure a measured model, version and dimension tuple. EmbeddingGemma uses 512 dimensions and the BGE-M3 text fallback uses a separate 1024-dimensional index. Reindex after changing spaces. A missing query vector degrades to lexical search.

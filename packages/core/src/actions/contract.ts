@@ -62,6 +62,7 @@ export class ActionForbiddenError extends ActionError {
 }
 
 export interface ReplayMeta {
+  sourceGeneration?: string;
   entityIds?: string[];
   slotKey?: string;
   sawSecret?: boolean;
@@ -77,6 +78,7 @@ export interface ActionStore
   extends EntityActionStore, SchemaActionStore, TraitActionStore, EdgeActionStore, GraphReadActionStore {
   text?: TextStore;
   presence?: PresencePort;
+  phase2?: import('./phase2.ts').Phase2Store;
   containers?: ContainerActionStore;
   prepareMutation?(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean): Promise<void>;
   deleteRecord?(
@@ -92,6 +94,7 @@ export interface ActionStore
 }
 
 export interface ActionContext {
+  prepared?: unknown;
   replayMeta?: ReplayMeta;
   auth: ActionAuthContext;
   store: ActionStore;
@@ -102,6 +105,9 @@ interface Definition<
   Input extends z.ZodObject,
   Output extends z.ZodType<Record<string, unknown>>,
 > {
+  // Optional external work between authorization and the final transaction.
+  // No prepared value is taken from the wire or persisted in a receipt.
+  prepare?(input: z.output<Input>, auth: ActionAuthContext, store: ActionStore): Promise<unknown>;
   streamReceipt?: boolean;
   authorizeCaller?(auth: ActionAuthContext): void;
   compoundMutation?: boolean;

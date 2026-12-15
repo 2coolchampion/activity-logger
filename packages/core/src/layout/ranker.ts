@@ -2,7 +2,7 @@ import type { Candidate, RankedCandidate } from './types.ts';
 
 export interface Edge { from: string; to: string }
 export interface CoOpenAffinity extends Edge { count: number }
-const defaults = { proximity: 10, recency: 4, halfLifeMs: 86400000, affinity: 2, pin: 0.6, freshness: 0.3 };
+const defaults = { proximity: 10, recency: 4, halfLifeMs: 86400000, affinity: 2, pin: 0.6, freshness: 0.3, similarity: 3 };
 export interface RankInput {
   items: readonly Candidate[];
   focusIds: readonly string[];
@@ -38,6 +38,7 @@ export function rankCandidates(input: RankInput): RankedCandidate[] {
     // Saturate repeated opens so even a long history cannot outweigh a direct link.
     const score = (neighbors.has(item.entityId) ? w.proximity : 0)
       + w.recency * 2 ** (-age / w.halfLifeMs)
+      + w.similarity * (Number.isFinite(item.similarity) ? Math.max(-1, Math.min(1, item.similarity!)) : 0)
       + w.affinity * count / (1 + count)
       + (item.pinned ? w.pin : 0) + (item.fresh ? w.freshness : 0);
     return { ...item, score };

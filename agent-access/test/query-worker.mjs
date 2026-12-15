@@ -60,7 +60,7 @@ export async function startQueryWorker(t, { previousSeed, clock = false } = {}) 
   });
   const origin = `http://127.0.0.1:${port}`;
   worker = spawn(process.execPath, [wrangler, 'dev', ...(clock ? ['test/query-clock-worker.ts'] : []),
-    ...config, '--ip', '127.0.0.1', '--port', String(port),
+    ...config, '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0',
     '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
   // Wrangler output can contain browser and credential details. Keep it out of the test report.
@@ -93,7 +93,7 @@ export async function registerClient(origin) {
   return { clientId: registration.client_id, redirectUri };
 }
 
-export async function authorize(t, worker, registration, scope, { offline = true, connectionLabel, grantWrite = false, grantSecret = false } = {}) {
+export async function authorize(t, worker, registration, scope, { offline = true, connectionLabel, grantWrite = false, grantSecret = false, grantMedia = false, providers = false, admin = false } = {}) {
   const { origin, ownerCode } = worker;
   const { clientId, redirectUri } = registration;
   const resource = `${origin}/mcp`;
@@ -114,6 +114,9 @@ export async function authorize(t, worker, registration, scope, { offline = true
   if (connectionLabel !== undefined) fields.connection_label = connectionLabel;
   if (grantWrite) fields.grant_write = '1';
   if (grantSecret) fields.grant_secret = '1';
+  if (grantMedia) fields.grant_media = '1';
+  if (providers) fields.grant_providers = '1';
+  if (admin) fields.grant_candy_admin = '1';
   const completed = await fetch(url, {
     method: 'POST', redirect: 'manual', headers: { Cookie: cookie, Origin: origin },
     body: new URLSearchParams(fields),
