@@ -47,7 +47,7 @@ export async function createRehearsal(t, config, entry) {
   }
   async function start(vars = {}, workerEntry = entry) {
     await stop();
-    child = spawn(process.execPath, [wrangler, 'dev', ...(workerEntry ? [workerEntry] : []), ...args, '--ip', '127.0.0.1', '--port', String(port),
+    child = spawn(process.execPath, [wrangler, 'dev', ...(workerEntry ? [workerEntry] : []), ...args, '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0',
       '--env-file', credentials, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true',
       ...Object.entries(vars).flatMap(([name, value]) => ['--var', `${name}:${value}`]),
     ], { stdio: ['ignore', 'pipe', 'pipe'] });

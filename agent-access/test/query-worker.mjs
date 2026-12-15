@@ -60,7 +60,7 @@ export async function startQueryWorker(t, { previousSeed, clock = false } = {}) 
   });
   const origin = `http://127.0.0.1:${port}`;
   worker = spawn(process.execPath, [wrangler, 'dev', ...(clock ? ['test/query-clock-worker.ts'] : []),
-    ...config, '--ip', '127.0.0.1', '--port', String(port),
+    ...config, '--ip', '127.0.0.1', '--port', String(port), '--inspector-port', '0',
     '--env-file', envFile, '--var', `PUBLIC_ORIGIN:${origin}`, '--var', 'ENABLE_DCR:true'],
   { stdio: ['ignore', 'pipe', 'pipe'] });
   // Wrangler output can contain browser and credential details. Keep it out of the test report.
