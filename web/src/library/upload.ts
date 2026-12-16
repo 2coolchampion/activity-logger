@@ -1,4 +1,4 @@
-import { ActionConflictError, ActionError, ActionValidationError } from '@activity-logger/core';
+import { ActionConflictError, ActionError, ActionValidationError, validUploadSize } from '@activity-logger/core';
 import type { Client } from './client';
 
 export type Source = { source_id: string; source_version: string; captured_at: string; base_revision: number };
@@ -8,7 +8,7 @@ export function upload(file: File, source: Source) {
   const mime = formats.find(value => file.type === value) ??
     (/\.jxl$/i.test(file.name) && (!file.type || file.type === 'application/octet-stream') ? 'image/jxl' :
       /\.m4a$/i.test(file.name) ? 'audio/mp4' : undefined);
-  if (!mime || !file.size || file.size > 33554432) throw new ActionValidationError();
+  if (!mime || !validUploadSize(mime, file.size)) throw new ActionValidationError();
   let stageId = crypto.randomUUID();
   let intent: { upload_id: string; expires_at: string } | undefined;
   let operation_id = crypto.randomUUID();

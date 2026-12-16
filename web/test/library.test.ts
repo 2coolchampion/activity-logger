@@ -15,6 +15,25 @@ const image: Phase2Item = { ...voice, entity_id: crypto.randomUUID(), kind: 'ima
   visual: { style: 'Modern', composition: 'Rule of thirds', palette: ['indigo'] } };
 const note: Phase2Item = { ...voice, entity_id: crypto.randomUUID(), kind: 'text', text: 'Code' };
 
+it.each([
+  ['image/png', 20_000_000, true],
+  ['image/jpeg', 20_000_001, false],
+  ['image/png', 33_554_432, false],
+  ['audio/mp4', 20_000_001, true],
+  ['audio/x-m4a', 33_554_432, true],
+  ['audio/mp4', 33_554_433, false],
+])('checks %s at %i bytes before reading or staging', (type, size, accepted) => {
+  const file = new File([], 'sample', { type });
+  Object.defineProperty(file, 'size', { value: size });
+  const read = vi.spyOn(file, 'arrayBuffer');
+  const prepare = () => upload(file, {
+    source_id: 'sample', source_version: 'one', captured_at: new Date().toISOString(), base_revision: 0,
+  });
+  if (accepted) expect(prepare()).toBeTypeOf('function');
+  else expect(prepare).toThrow();
+  expect(read).not.toHaveBeenCalled();
+});
+
 describe('Canvas library', () => {
   it('filters offline, rejects stale revisions and feeds only current similarity to Ranker', () => {
     const { cards, byId } = projectLibrary([voice, image, note]);
