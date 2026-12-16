@@ -16,8 +16,8 @@ export default defineConfig(({ command }) => ({
     {
       name: 'graph-offline-shell',
       generateBundle(_, bundle) {
+        const shell = '/';
         const assets = [
-          '/index.html',
           '/journal.svg',
           '/manifest.webmanifest',
           ...Object.keys(bundle)
@@ -25,10 +25,11 @@ export default defineConfig(({ command }) => ({
             .map((name) => '/' + name),
         ];
         const source =
-          'self.GRAPH_ASSETS=' +
+          'self.GRAPH_SHELL=' + JSON.stringify(shell) +
+          ';self.GRAPH_ASSETS=' +
           JSON.stringify(assets) +
           ';self.GRAPH_VERSION="graph-shell-' +
-          createHash('sha256').update(JSON.stringify(assets)).digest('hex').slice(0, 16) +
+          createHash('sha256').update(JSON.stringify({ shell, assets })).digest('hex').slice(0, 16) +
           '";\n' +
           readFileSync(new URL('./graph-shell.js', import.meta.url), 'utf8');
         this.emitFile({ type: 'asset', fileName: 'graph-shell.js', source });

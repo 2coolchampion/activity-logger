@@ -20,6 +20,14 @@ const label = z
 const networkUrl = z.url().regex(/^https:\/\/|^http:\/\/(?:localhost|127\.0\.0\.1)(?::[0-9]+)?\//);
 const readUrl = z.union([networkUrl, z.string().regex(/^\/[^/\\]/)]);
 const model = z.string().regex(/^[a-zA-Z0-9_.-]{1,100}$/);
+export const MAX_IMAGE_UPLOAD_BYTES = 20_000_000;
+export const MAX_AUDIO_UPLOAD_BYTES = 33_554_432;
+
+export function validUploadSize(mime: string, size: number) {
+  const limit = mime.startsWith('audio/') ? MAX_AUDIO_UPLOAD_BYTES : MAX_IMAGE_UPLOAD_BYTES;
+  return Number.isSafeInteger(size) && size > 0 && size <= limit;
+}
+
 const mime = z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/avif', 'image/jxl', 'audio/mp4', 'audio/x-m4a']);
 const source = {
   source_id: label,
@@ -168,7 +176,8 @@ export const phase2ActionModule = {
     action(
       'media_stage',
       'Request a private direct upload.',
-      z.strictObject({ operation_id, sha256: digest, size: revision.max(33554432), mime }),
+      z.strictObject({ operation_id, sha256: digest, size: revision.max(MAX_AUDIO_UPLOAD_BYTES), mime })
+        .refine(input => validUploadSize(input.mime, input.size), { path: ['size'] }),
       z.strictObject({
         upload_id: id,
         put_url: networkUrl,

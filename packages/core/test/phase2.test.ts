@@ -18,6 +18,19 @@ import {
 import { rankCandidates } from '../src/layout/ranker.ts';
 import { runCli } from '../src/cli/index.ts';
 
+test.each([
+  ['image/png', 20_000_000, true],
+  ['image/jpeg', 20_000_001, false],
+  ['image/png', 33_554_432, false],
+  ['audio/mp4', 20_000_001, true],
+  ['audio/x-m4a', 33_554_432, true],
+  ['audio/mp4', 33_554_433, false],
+])('media_stage validates %s at %i bytes', (mime, size, accepted) => {
+  const schema = actionRegistry.get('media_stage')!.inputSchema;
+  const input = { operation_id: crypto.randomUUID(), sha256: 'a'.repeat(64), mime, size };
+  expect(schema.safeParse(input).success).toBe(accepted);
+});
+
 test('strict discoverable actions and isolated media consent', async () => {
   for (const a of phase2ActionModule.actions) {
     expect(actionRegistry.get(a.name)).toBe(a);

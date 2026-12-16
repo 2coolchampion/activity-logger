@@ -55,6 +55,46 @@ function setup() {
   };
 }
 
+for (const [mime, size, accepted] of [
+  ['image/png', 20_000_000, true],
+  ['image/jpeg', 20_000_001, false],
+  ['image/png', 33_554_432, false],
+  ['audio/mp4', 20_000_001, true],
+  ['audio/x-m4a', 33_554_432, true],
+  ['audio/mp4', 33_554_433, false],
+]) {
+  test(`upload limits for ${mime} at ${size} bytes apply before signing and publication`, async () => {
+    const env = setup();
+    const intent = { tenantId, mime, size, sha256: hash('fixture'), uploadId: crypto.randomUUID(),
+      expiresAt: new Date(Date.now() + 300000).toISOString() };
+    if (accepted) {
+      assert.ok((await signUpload(env, intent)).put_url);
+      // A valid size reaches staged-object verification.
+      await assert.rejects(publish({ get: () => { throw Error('reading staging'); } }, intent), /reading staging/);
+    } else {
+      await assert.rejects(signUpload(env, intent), /Media unavailable/);
+      const media = { get: () => assert.fail('oversized upload read from storage') };
+      await assert.rejects(publish(media, intent, Date.now, env.IMAGES), /Media unavailable/);
+      assert.equal(env.calls.length, 0);
+    }
+  });
+}
+
+test('variant rejects oversized legacy originals before calling Images', async t => {
+  const env = setup();
+  const input = t.mock.method(env.IMAGES, 'input');
+  const bytes = png();
+  const digest = hash(bytes);
+  const file = await env.MEDIA.put(original(tenantId, digest), bytes, { httpMetadata: { contentType: 'image/png' } });
+  // Simulate the size reported by R2 without allocating a large fixture.
+  file.size = 20_000_001;
+  await assert.rejects(variant(env, tenantId, digest, 'webp', 512), /Media unavailable/);
+  assert.equal(input.mock.callCount(), 0);
+  file.size = 20_000_000;
+  await variant(env, tenantId, digest, 'webp', 512);
+  assert.equal(input.mock.callCount(), 1);
+});
+
 test('private direct PUT binds bytes, expiry and tenant. Pinned publication is immutable and retryable', async () => {
   const env = setup();
   const media = env.MEDIA;

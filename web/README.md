@@ -26,7 +26,10 @@ changes take effect on reconnect. Narrow access, Streamer Mode and signing out
 clear the index. To remove it manually, uncheck the option. If the index is
 missing or damaged, reconnect and enable it again. **Refresh library** rebuilds
 an enabled index from current projections. The service worker caches only
-the application shell and static assets.
+the canonical HTML shell at `/` and the build’s static assets. It skips the
+`/index.html` redirect, API responses and private media. Offline navigation
+requires `sync=1`, `text=1`, `canvas=1` or `views=1` on the root path.
+Bare `/` and unrelated queries stay network-only.
 
 ## Phase 3 presence and Playbooks
 

@@ -1,4 +1,4 @@
-import type { UploadIntent, PrivateAsset, MediaVariant } from '@activity-logger/core';
+import { MAX_IMAGE_UPLOAD_BYTES, validUploadSize, type UploadIntent, type PrivateAsset, type MediaVariant } from '@activity-logger/core';
 import { createHash } from 'node:crypto';
 import { AwsV4Signer } from 'aws4fetch';
 import { stillJxl } from './still-jxl.ts';
@@ -44,6 +44,7 @@ export function original(tenant: string, digest: string) {
 }
 
 export async function signUpload(env: MediaBindings, intent: UploadIntent, now = Date.now()) {
+  requireMedia(validUploadSize(intent.mime, intent.size));
   const { R2_ACCOUNT_ID: account, R2_BUCKET_NAME: name, R2_ACCESS_KEY_ID: accessKeyId,
     R2_SECRET_ACCESS_KEY: secretAccessKey } = env;
   requireMedia(account && /^[a-f0-9]{32}$/.test(account) && name && /^[a-z0-9-]+$/.test(name)
@@ -153,6 +154,7 @@ function audioTrack(size: number) {
 // Hash even on a dedup hit. Pin the second read and require R2 to validate the
 // checksum during publication too. Keep staging until expiry for crash recovery.
 export async function publish(media: R2Bucket, intent: UploadIntent, now = Date.now, images?: ImagesBinding) {
+  requireMedia(validUploadSize(intent.mime, intent.size));
   requireMedia(now() < Date.parse(intent.expiresAt));
   const key = staging(intent);
   const file = await media.get(key);
@@ -241,7 +243,7 @@ export async function variant(env: MediaBindings, tenant: string, digest: string
   if (cached) return cached;
   requireMedia(env.IMAGES);
   const file = await media.get(source);
-  requireMedia(file);
+  requireMedia(file && file.size <= MAX_IMAGE_UPLOAD_BYTES);
   requireMedia(file.httpMetadata?.contentType?.startsWith('image/'));
   const mime = `image/${format}` as const;
   const bytes = await render(env.IMAGES, file.body, mime, width);

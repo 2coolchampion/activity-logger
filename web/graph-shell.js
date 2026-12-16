@@ -1,12 +1,18 @@
 // The build supplies a closed list of static assets. Never cache API data.
+const shell = self.GRAPH_SHELL;
 const assets = self.GRAPH_ASSETS;
 const version = self.GRAPH_VERSION;
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(version)
-      .then((cache) => cache.addAll(assets))
-      .then(() => self.skipWaiting()),
+    (async () => {
+      const cache = await caches.open(version);
+      await Promise.all([shell, ...assets].map(async (url) => {
+        const response = await fetch(url, { redirect: 'error' });
+        if (!response.ok || response.redirected) throw new Error('Invalid shell response for ' + url);
+        await cache.put(url, response);
+      }));
+      await self.skipWaiting();
+    })(),
   );
 });
 self.addEventListener('activate', (event) => {
@@ -27,7 +33,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(event.request).catch(async () => {
       const cache = await caches.open(version);
-      return (await cache.match(navigation ? '/index.html' : url.pathname)) || Response.error();
+      const cached = await cache.match(navigation ? shell : url.pathname);
+      return cached && !cached.redirected ? cached : Response.error();
     }),
   );
 });
