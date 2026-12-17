@@ -1,74 +1,36 @@
 import { expect, test, vi } from 'vitest';
-import { sampleJournal, navigate, initialState } from '../src/canvas/journal';
-import { localSelection, remoteTargets, encodePresence } from '../src/presence/protocol';
-import { parseHeartbeat, presenceContext } from '@activity-logger/core/presence';
+import { navigate, initialState } from '../src/canvas/navigation';
+import { remoteTargets } from '../src/presence/protocol';
+import { parseHeartbeat } from '@activity-logger/core/presence';
 import { createElement } from 'react';
 import { socketBrowser } from './socket-browser';
 import { useCanvasPresence } from '../src/presence/useCanvasPresence';
-import { HybridStore } from '../src/canvas/hybrid-store';
 
-test('a mixed local selection distinguishes the private Span, even across a larger range', () => {
-  const field = sampleJournal(0)[0];
-  const selection = localSelection(field, { startUtf16: 0, endUtf16: field.body.length });
-  const frame = encodePresence({
-    mode: 'focus', focus: ['local:field'], visible: [], peek: null, streamer_mode: false,
-    scope: 'global', filtered: false, local: [{ id: 'local:field', is_secret: false }], selection,
-  });
-  const snapshot = parseHeartbeat(frame)?.snapshot;
-  expect(snapshot).toBeTruthy();
-  const context = (secrets: boolean) => presenceContext({ at: 1, snapshot: snapshot! }, 2, secrets, []).context;
-  expect(context(true)?.selection?.excerpt).toContain('JuniperQuay');
-  expect(context(false)?.selection?.excerpt).toContain('first ferry');
-  expect(context(false)?.selection?.excerpt).not.toContain('JuniperQuay');
-});
-test('remote focus is atomic and ignores inaccessible, malformed, foreign and excessive requests', () => {
+test('remote focus rejects local, unauthorized, duplicate and excessive targets atomically', () => {
+  const a = crypto.randomUUID(), b = crypto.randomUUID(), c = crypto.randomUUID();
   const focus = (...entity_ids: string[]) =>
-    remoteTargets(JSON.stringify({ type: 'focus', entity_ids }), id => ['field','route','light'].includes(id));
-  expect(focus('local:field','local:private')).toBeUndefined();
-  expect(focus('local:field','local:field')).toBeUndefined();
-  expect(focus('local:field','local:route','local:light')).toBeUndefined();
-  expect(focus(crypto.randomUUID())).toBeUndefined();
+    remoteTargets(JSON.stringify({ type: 'focus', entity_ids }), id => id === a || id === b || id === c);
+  expect(focus(a, crypto.randomUUID())).toBeUndefined();
+  expect(focus(a, a)).toBeUndefined();
+  expect(focus(a, b, c)).toBeUndefined();
+  expect(focus('local:field')).toBeUndefined();
   expect(remoteTargets('ack', () => true)).toBeUndefined();
-  const ids = focus('local:route','local:light');
-  expect(navigate(initialState, { type: 'remote', ids: ids! }).focusIds).toEqual(['route','light']);
-});
-
-test('over-budget UTF-8 snapshots keep the permitted center and omit the excerpt', () => {
-  const local = Array.from({ length: 50 }, (_, i) => ({ id: 'local:entity' + i, is_secret: false }));
-  const frame = encodePresence({
-    mode: 'focus', focus: [local[0].id], visible: local.map(item => item.id), peek: null,
-    streamer_mode: false, local_only: true, scope: 'global', filtered: false, local,
-    selection: { id: local[0].id, parts: [{ text: '森'.repeat(512), is_secret: false }] },
-  });
-  expect(new TextEncoder().encode(frame).length).toBeLessThanOrEqual(4096);
-  expect(parseHeartbeat(frame)?.snapshot).toMatchObject({ selection: null, focus: [local[0].id] });
-});
-
-test('off-screen drafts cannot crowd visible local targets out of a heartbeat', () => {
-  const local = Array.from({ length: 50 }, (_, i) => ({ id: 'local:' + String(i).padStart(60, '0'), is_secret: false }));
-  const visible = [local[1].id, local[2].id];
-  const frame = encodePresence({
-    mode: 'focus', focus: [local[0].id], visible, peek: null, selection: null,
-    streamer_mode: false, local_only: true, scope: 'global', filtered: false, local,
-  });
-  const snapshot = parseHeartbeat(frame)?.snapshot;
-  expect(snapshot?.visible).toEqual(visible);
-  expect(snapshot?.local).toEqual(expect.arrayContaining(local.slice(0, 3)));
+  expect(navigate(initialState, { type: 'remote', ids: focus(a, b)! }).focusIds).toEqual([a, b]);
 });
 
 async function presence() {
   const page = socketBrowser();
   const focus = vi.fn();
-  const store = new HybridStore(sampleJournal(0), { streamer: false, narrow: false });
+  const id = crypto.randomUUID();
   function Canvas() {
     useCanvasPresence({
       state: initialState, visible: [], masked: false, focus,
-      store,
+      graph: new Map([[id, true]]), enabled: true,
     });
     return null;
   }
   await page.mount(createElement(Canvas));
-  return { ...page, focus };
+  return { ...page, focus, id };
 }
 
 test('a late presence open cannot publish on a replacement or reset its backoff', async () => {
@@ -108,7 +70,7 @@ test('presence ignores offline commands and does not retry after an offline clos
   const page = await presence();
   const socket = page.sockets[0];
   page.network.onLine = false;
-  socket.onmessage!({ data: JSON.stringify({ type: 'focus', entity_ids: ['local:field'] }) });
+  socket.onmessage!({ data: JSON.stringify({ type: 'focus', entity_ids: [page.id] }) });
   socket.finish();
   expect.soft(page.focus).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
@@ -152,14 +114,12 @@ test('online explicitly cancels presence backoff and reconnects once', async () 
 
 test('Phase 3 publishes authorized graph targets and restores a blurred mask on reconnect', async () => {
   const page = socketBrowser();
-  vi.stubGlobal('location', new URL('https://journal.test/?canvas=1&phase2=1'));
   const id = crypto.randomUUID(), other = crypto.randomUUID(), withdrawn = crypto.randomUUID();
   const graph = new Map([[id, true], [other, true]]);
   const focus = vi.fn();
-  const store = new HybridStore([], { streamer: false, narrow: false });
   function Canvas({ phase3, masked }: { phase3: boolean; masked: boolean }) {
     useCanvasPresence({
-      state: { ...initialState, focusIds: [id, withdrawn] }, store, graph, phase3, masked, focus,
+      state: { ...initialState, focusIds: [id, withdrawn] }, graph, enabled: phase3, masked, focus,
       visible: [id, other, withdrawn, id], peek: other,
     });
     return null;

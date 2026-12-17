@@ -35,20 +35,19 @@ it.each([{ ok: true, redirected: true }, { ok: false, redirected: false }])(
   },
 );
 
-it('precaches the root separately and limits offline fallback to graph routes and static files', async () => {
+it('precaches the root separately and limits offline fallback to the root and static files', async () => {
   const { fetch, cache, install, request } = worker();
   fetch.mockImplementation(async (url: string) => new Response(url));
   await install();
   expect(fetch.mock.calls).toEqual([['/', { redirect: 'error' }], ['/journal.svg', { redirect: 'error' }]]);
   expect(cache.put.mock.calls.map(([path]) => path).sort()).toEqual(['/', '/journal.svg']);
-  for (const path of ['/', '/?other=1', '/index.html', '/v2/session', '/v2/media/private', 'https://other.test/journal.svg'])
+  for (const path of ['/?other=1', '/index.html', '/v2/session', '/v2/media/private', 'https://other.test/journal.svg'])
     expect(request(path)).toBeUndefined();
-  expect(request('/?sync=1', 'POST')).toBeUndefined();
+  expect(request('/', 'POST')).toBeUndefined();
   fetch.mockRejectedValue(Error('offline'));
   cache.match.mockImplementation(async (path: string) => new Response(path));
-  for (const key of ['sync', 'text', 'canvas', 'views'])
-    expect(await (await request('/?' + key + '=1'))?.text()).toBe('/');
+  expect(await (await request('/'))?.text()).toBe('/');
   expect(await (await request('/journal.svg?v=1'))?.text()).toBe('/journal.svg');
   cache.match.mockResolvedValue({ redirected: true });
-  expect((await request('/?canvas=1'))?.type).toBe('error');
+  expect((await request('/'))?.type).toBe('error');
 });

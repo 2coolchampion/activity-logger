@@ -1,18 +1,11 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import react from '@vitejs/plugin-react';
-import wasm from 'vite-plugin-wasm';
 import { defineConfig } from 'vitest/config';
 
-export default defineConfig(({ command }) => ({
-  // The production browser entry uses synchronous XHR. Let vite-plugin-wasm
-  // fetch the precached binary asynchronously, as in development.
-  resolve: {
-    alias: command === 'build' ? [{ find: /^loro-crdt$/, replacement: 'loro-crdt/bundler' }] : [],
-  },
+export default defineConfig({
   plugins: [
     react(),
-    wasm(),
     {
       name: 'graph-offline-shell',
       generateBundle(_, bundle) {
@@ -21,7 +14,7 @@ export default defineConfig(({ command }) => ({
           '/journal.svg',
           '/manifest.webmanifest',
           ...Object.keys(bundle)
-            .filter((name) => /\.(js|css|wasm)$/.test(name))
+            .filter((name) => /\.(js|css)$/.test(name))
             .map((name) => '/' + name),
         ];
         const source =
@@ -63,8 +56,7 @@ export default defineConfig(({ command }) => ({
         }
       : undefined,
   },
-  optimizeDeps: { exclude: ['loro-crdt'] },
   build: { target: 'esnext' },
   server: { host: '127.0.0.1', port: 5173 },
   test: { include: ['test/**/*.test.ts'] },
-}));
+});

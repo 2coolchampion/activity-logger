@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { enforceExpiry } from '../text-access';
+import { enforceExpiry } from './expiry';
 import type { Library } from './LibraryGate';
 import type { Client } from './client';
 

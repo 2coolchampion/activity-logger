@@ -17,7 +17,7 @@ export function LibraryTools({ library, masked, open, filter }: Props) {
   useEffect(() => { if (masked) show(''); }, [masked]);
   return <>
     <button aria-expanded={!!panel} onClick={() => show(panel ? '' : 'Library')}>Library</button>
-    {panel && <section className="library-panel" aria-label="Private library">
+    {panel && <section className="library-panel" aria-label="Workspace tools">
       <header><h2>{panel}</h2><button aria-label="Close library" onClick={() => show('')}>×</button></header>
       <div className="actions">
         <button disabled={masked} onClick={() => show('Library')}>Browse</button>

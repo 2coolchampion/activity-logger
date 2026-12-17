@@ -1,7 +1,7 @@
 import type { OfflineIndex } from './offline-search';
 import type { Phase2Item } from '@activity-logger/core';
 import type { CoOpenAffinity } from '@activity-logger/core/layout';
-import { openReplica, PartitionChanged } from '../sync/replica-db';
+import { openReplica, PartitionChanged } from './replica-db';
 
 export interface LibrarySnapshot {
   session: string;

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Phase2Item } from '@activity-logger/core';
 import { rankCandidates, searchCanvas } from '@activity-logger/core/layout';
 import { createWebActions } from '../src/v2-actions';
-import { clearAllReplicas, openReplica } from '../src/sync/replica-db';
+import { clearAllReplicas, openReplica } from '../src/library/replica-db';
 import { libraryEpoch, libraryTransaction, recordPair, replaceLibrary } from '../src/library/cache';
 import { projectLibrary } from '../src/library/projection';
 import { currentHits } from '../src/library/useMatches';

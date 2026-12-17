@@ -12,14 +12,6 @@
   },
   "dependencies": {
     "@activity-logger/core": "*",
-    "@activity-logger/text-stream": "*",
-    "loro-crdt": "1.20.0",
-    "prosemirror-commands": "1.7.2",
-    "prosemirror-keymap": "1.2.3",
-    "prosemirror-model": "1.25.13",
-    "prosemirror-schema-basic": "1.2.5",
-    "prosemirror-state": "1.4.4",
-    "prosemirror-view": "1.44.3",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
@@ -33,7 +25,6 @@
     "pg": "8.23.1",
     "typescript": "5.9.3",
     "vite": "8.4.2",
-    "vite-plugin-wasm": "3.6.0",
     "vitest": "5.1.2"
   }
 }

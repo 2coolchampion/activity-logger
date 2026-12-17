@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { expect, it, vi } from 'vitest';
 import { connect } from '../src/library/LibraryGate';
 import { libraryTransaction, replaceLibrary } from '../src/library/cache';
-import { openReplica } from '../src/sync/replica-db';
+import { openReplica } from '../src/library/replica-db';
 
 it.each([
   'abort before pagehide', 'abort after pagehide', 'online during unload', 'normal reconnect',

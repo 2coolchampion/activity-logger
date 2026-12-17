@@ -1,5 +1,4 @@
-import { expect, test, vi } from 'vitest';
-import { saveCandy } from '../src/candy/CandyControls';
+import { expect, test } from 'vitest';
 import { validateSvg } from '../src/candy/svg';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -64,24 +63,4 @@ test('a manual material survives a category or material Trait change', () => {
   expect(preview(traits)!.material).toBe('retro-crt');
   expect(preview(traits, { material: 'matte-vinyl' })!.material).toBe('matte-vinyl');
   expect(preview(traits)!.src).toBe(preview(['project'])!.src);
-});
-
-test('Candy edits and resets merge only the changed field with the latest stored Trait', () => {
-  const key = 'client:web-canvas:candy:field';
-  const data = new Map<string, string>();
-  vi.stubGlobal('localStorage', { getItem: data.get.bind(data), setItem: data.set.bind(data) });
-  try {
-    data.set(key, JSON.stringify({ svg }));
-    saveCandy('field', { material: 'retro-crt' });
-    expect(JSON.parse(data.get(key)!)).toEqual({ svg, material: 'retro-crt' });
-    data.set(key, JSON.stringify({ material: 'chrome-holo', isSecret: true }));
-    saveCandy('field', { svg });
-    expect(JSON.parse(data.get(key)!)).toEqual({ svg, material: 'chrome-holo', isSecret: true });
-    saveCandy('field', { svg: undefined });
-    expect(JSON.parse(data.get(key)!)).toEqual({ material: 'chrome-holo', isSecret: true });
-    saveCandy('field', { material: undefined });
-    expect(JSON.parse(data.get(key)!)).toEqual({ isSecret: true });
-  } finally {
-    vi.unstubAllGlobals();
-  }
 });

@@ -3,7 +3,7 @@ import { startGraphServers } from './t4-harness';
 
 test.describe.configure({ retries: 0 });
 let servers: Awaited<ReturnType<typeof startGraphServers>>;
-test.beforeAll(async () => { servers = await startGraphServers({ phase2: true }); });
+test.beforeAll(async () => { servers = await startGraphServers(); });
 test.afterAll(async () => { await servers?.stop(); });
 
 test('Canvas imports ordered chat turns, persists Candy and retrieves the matching turn', async ({ page }) => {
@@ -12,7 +12,9 @@ test('Canvas imports ordered chat turns, persists Candy and retrieves the matchi
     { id: 'question', role: 'user', text: 'Where do we meet?' },
     { id: 'answer', role: 'assistant', text: 'Meet at the boathouse.' },
   ];
-  await page.goto(servers.web + '/?canvas=1&phase2=1');
+  await page.goto(servers.web + '/');
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
+  await expect(page.getByRole('status')).toHaveText('Sign in to open your workspace.');
   await page.getByLabel('Owner code').fill(servers.code);
   await button('Sign in').click();
   await button('Library').click();
@@ -42,7 +44,7 @@ test('Canvas imports ordered chat turns, persists Candy and retrieves the matchi
   }));
 
   // Canvas can also find the turn locally. Require the Worker to return its parent link.
-  await expect(page.locator('footer')).toContainText('Online');
+  await expect(page.locator('footer')).toContainText('Synced · Online');
   const searched = page.waitForResponse('**/v2/actions/hybrid_search');
   const search = page.getByLabel('Search canvas');
   await search.fill('#turn boathouse');

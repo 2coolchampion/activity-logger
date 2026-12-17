@@ -15,6 +15,6 @@
     "build:web": "npm --workspace @activity-logger/web run build",
     "check:web": "npm --workspace @activity-logger/web run check",
     "test:web": "npm --workspace @activity-logger/web run test",
-    "test:e2e": "npm --workspace @activity-logger/web run test:e2e"
+    "test:e2e": "npm --workspace @activity-logger/web run test:e2e --"
   }
 }

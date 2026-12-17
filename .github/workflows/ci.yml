@@ -221,7 +221,7 @@ jobs:
       - run: npm ci
         working-directory: agent-access
       - run: npm run check:web && npm run test:web && npm run build:web
-      - name: Run all Phase 1 Playwright specs against the built PWA and local fixtures
+      - name: Run signed-in Canvas Playwright specs against the built PWA and local fixtures
         run: npm run test:e2e
         env:
           PLAYWRIGHT_CHROME_PATH: /usr/bin/google-chrome

@@ -17,13 +17,13 @@ export function currentHits(hits: Phase2Hit[], items: Map<string, Phase2Item>) {
   });
 }
 
-export function useMatches(library: Library | undefined, masked: boolean, query: string, focus?: string) {
+export function useMatches(library: Library, masked: boolean, query: string, focus?: string) {
   const { terms, filters } = splitQuery(query);
   const [result, setResult] = useState<{ key: string; snapshot: Library; hits: Phase2Hit[] }>();
   const key = JSON.stringify([query, focus]);
   useEffect(() => {
     setResult(undefined);
-    if (!library?.online || masked || (query ? !terms || terms.length > 512 : !focus || !library.byId.has(focus))) return;
+    if (!library.online || masked || (query ? !terms || terms.length > 512 : !focus || !library.byId.has(focus))) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       const api = libraryClient(controller.signal, library.refresh);
@@ -46,16 +46,16 @@ export function useMatches(library: Library | undefined, masked: boolean, query:
 
 const empty: string[] = [];
 
-export function useOfflineMatches(library: Library | undefined, masked: boolean, query: string,
+export function useOfflineMatches(library: Library, masked: boolean, query: string,
   candidates: readonly AuthorizedCanvasItem[]) {
   const { terms, filters } = splitQuery(query);
   const [result, setResult] = useState<{
     snapshot: Library; query: string; candidates: readonly AuthorizedCanvasItem[]; ids: string[];
   }>();
-  const index = !masked && library && !library.online && !library.refreshing && library.offline?.index;
+  const index = !masked && !library.online && !library.refreshing && library.offline?.index;
   useEffect(() => {
     setResult(undefined);
-    if (!index || !library || !terms || terms.length > 512) return;
+    if (!index || !terms || terms.length > 512) return;
     const timer = setTimeout(() => {
       if (navigator.onLine || library.expires <= Date.now()) return;
       try {

@@ -6,7 +6,6 @@
   max-height: 90vh;
   overflow: auto;
 }
-.library-login a { display: inline-block; margin-top: 1rem; color: #124c43; }
 .library-panel {
   position: fixed;
   top: 72px;
