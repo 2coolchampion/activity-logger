@@ -1,50 +1,10 @@
-import 'fake-indexeddb/auto';
 import { expect, test } from 'vitest';
-import { loroEngine } from '@activity-logger/text-stream';
-import {
-  centerOriginLayoutEngine, prepareAuthorizedCanvasItems, rankCandidates, searchCanvas,
-} from '@activity-logger/core/layout';
-import { modeKey, restoreTextMode, selectedKey } from '../src/text-access';
+import { prepareAuthorizedCanvasItems } from '@activity-logger/core/layout';
 import { readPrivacy, togglePrivacy } from '../src/canvas/privacy';
-import { coOpenHistory } from '../src/canvas/co-open-store';
-import { edges, initialState, navigate, sampleJournal } from '../src/canvas/journal';
+import { initialState as empty, navigate } from '../src/canvas/navigation';
+import { peekPath } from '../src/canvas/PeekStack';
 
-const nowMs = 1781000000000;
-const scopes = ['graph:read', 'graph:read-secret'];
-
-test('co-open pairs persist across connections and concurrent reversed opens count once each', async () => {
-  const name = 'canvas-test';
-  await Promise.all([coOpenHistory(['field', 'map'], name), coOpenHistory(['map', 'field'], name)]);
-  const coOpenAffinities = await coOpenHistory(undefined, name);
-  expect(coOpenAffinities).toEqual([{ from: 'field', to: 'map', count: 2 }]);
-  const ranked = rankCandidates({ items: sampleJournal(nowMs), nowMs, edges: [], focusIds: ['field'], coOpenAffinities });
-  expect(ranked.find(item => item.entityId === 'map')!.score).toBeGreaterThan(ranked.find(item => item.entityId === 'tide')!.score);
-});
-
-test('resize reflows Candy rows while retaining periphery order across the co-open update', () => {
-  const focusIds = ['field', 'route'];
-  const source = { items: sampleJournal(nowMs), focusIds, edges, nowMs };
-  const input = {
-    mode: 'focus' as const, focusIds, viewport: { width: 2000, height: 851 },
-    rankedCandidates: rankCandidates({ ...source, coOpenAffinities: [] }),
-  };
-  const previousLayout = centerOriginLayoutEngine(input);
-  const settled = {
-    ...input, previousLayout,
-    rankedCandidates: rankCandidates({ ...source, coOpenAffinities: [{ from: 'field', to: 'route', count: 1 }] }),
-  };
-  expect(centerOriginLayoutEngine(settled)).toEqual(previousLayout);
-  const resized = centerOriginLayoutEngine({ ...settled, viewport: { width: 2100, height: 791 } });
-  expect(resized.placements.map(p => p.entityId)).toEqual(previousLayout.placements.map(p => p.entityId));
-  const heightOnly = centerOriginLayoutEngine({ ...input, previousLayout, viewport: { width: 2000, height: 791 } });
-  for (const id of ['sky', 'wind']) {
-    const [before, shorter, after] = [previousLayout, heightOnly, resized].map(layout =>
-      layout.placements.find(p => p.entityId === id)!);
-    expect(after.y).not.toBe(before.y);
-    expect(after.y).toBe(shorter.y);
-    expect(after.x - before.x).toBe(50);
-  }
-});
+const initialState = { ...empty, focusIds: ['field'] };
 
 test('Cmd+K and compact mode retain the focus pair until explicit promotion', () => {
   const pair = navigate(initialState, { type: 'promote', id: 'route' });
@@ -67,33 +27,14 @@ test('restricting access removes focused private and excluded entities even duri
   expect(navigate(restricted, { type: 'escape' })).toEqual(initialState);
 });
 
-test('prose edits preserve placements and move the secret anchor before protected search and Candy', () => {
-  const items = sampleJournal(nowMs);
-  const field = items[0];
-  const stream = loroEngine.create();
-  function render(streamerMode: boolean, access: string[]) {
-    const projection = prepareAuthorizedCanvasItems(items, { scopes: access, streamerMode });
-    const rankedCandidates = rankCandidates({ items: projection, nowMs, edges, coOpenAffinities: [], focusIds: ['field'] });
-    const layout = centerOriginLayoutEngine({ ...initialState, viewport: { width: 1600, height: 600 }, rankedCandidates });
-    const candy = layout.placements.filter(p => p.lod === 'candy').map(p => projection.find(item => item.entityId === p.entityId)?.title);
-    return { projection, layout, candy };
-  }
-  try {
-    stream.replace(0, 0, field.body);
-    stream.promote(field.spans![0]);
-    const before = render(false, scopes);
-    stream.replace(0, 0, '🚀 New line\n');
-    const { plainText, spans } = stream.project();
-    items[0] = { ...field, body: plainText, spans };
-    expect(render(false, scopes).layout).toEqual(before.layout);
-    for (const { projection, candy } of [render(true, scopes), render(false, ['graph:read'])]) {
-      expect(candy.length).toBeGreaterThan(0);
-      expect(projection[0].body).toContain('Meet at [REDACTED] before');
-      expect(JSON.stringify({ projection, candy })).not.toMatch(/JuniperQuay|AmberVault|CobaltOrchid/);
-      for (const query of ['JuniperQuay', 'AmberVault', 'CobaltOrchid', '#secret'])
-        expect(searchCanvas(projection, query).clusters).toHaveLength(0);
-    }
-  } finally { stream.dispose(); }
+test('recursive Peek path, breadcrumbs, eviction and promotion', () => {
+  const path = ['field', 'route', 'private', 'counter'].reduce<string[]>((p, open) => peekPath(p, { open }), []);
+  expect(peekPath(path, 'escape')).toEqual(path.slice(0, 3));
+  expect(peekPath(path, { depth: 1 })).toEqual(['field']);
+  expect(peekPath(path, { allowed: id => id !== 'private' })).toEqual(['field', 'route']);
+  const pair = navigate(initialState, { type: 'promote', id: 'light' });
+  expect(navigate(pair, { type: 'promote', id: path.at(-1)! }).focusIds).toEqual(['light', 'counter']);
+  expect(peekPath(path, 'promote')).toEqual([]);
 });
 
 function tabStorage() {
@@ -104,20 +45,18 @@ function tabStorage() {
   };
 }
 
-test.each([false, true])('canvas masks live text in the same tab without losing pending edits (pending=%s)', pending => {
+test.each([false, true])('canvas persists privacy without losing legacy pending edits (pending=%s)', pending => {
   const tab = tabStorage();
   const queue = 'tenant:expiry:entity:primary';
   if (pending) tab.setItem(queue, '[[123]]');
-  tab.setItem(selectedKey, 'private');
+  tab.setItem('text-selection', 'private');
   const storage = () => tab;
   expect(togglePrivacy(readPrivacy(storage), 'streamer', () => {}, storage)).toBe(true);
-  if (!pending) expect(tab.getItem(modeKey)).toBe('1');
   expect(readPrivacy(storage).streamer).toBe(true);
-  expect(restoreTextMode(tab)).toBe(true);
-  expect(tab.getItem(selectedKey)).toBeNull();
+  expect(tab.getItem('text-selection')).toBeNull();
   expect(tab.getItem(queue)).toBe(pending ? '[[123]]' : null);
   expect(togglePrivacy(readPrivacy(storage), 'streamer', () => {}, storage)).toBe(true);
-  expect(restoreTextMode(tab)).toBe(false);
+  expect(readPrivacy(storage).streamer).toBe(false);
 });
 
 test.each(['streamer', 'narrow'] as const)('%s redacts before a failing tab write', key => {
@@ -129,10 +68,13 @@ test.each(['streamer', 'narrow'] as const)('%s redacts before a failing tab writ
   };
   const storage = () => tab;
   const saved = togglePrivacy(readPrivacy(storage), key, ({ streamer, narrow }) => {
-    const safe = prepareAuthorizedCanvasItems(sampleJournal(nowMs), {
-      streamerMode: streamer, scopes: narrow ? ['graph:read'] : scopes,
+    const safe = prepareAuthorizedCanvasItems([{
+      kind: 'note', entityId: 'note', title: 'Note', traits: [], body: 'JuniperQuay', updatedAtMs: null,
+      spans: [{ startUtf16: 0, endUtf16: 11, startUnicode: 0, endUnicode: 11, spanId: 's', label: '#secret', isSecret: true }],
+    }], {
+      streamerMode: streamer, scopes: narrow ? ['graph:read'] : ['graph:read', 'graph:read-secret'],
     });
-    expect(JSON.stringify(safe)).not.toMatch(/JuniperQuay|AmberVault|CobaltOrchid/);
+    expect(JSON.stringify(safe)).not.toMatch(/JuniperQuay/);
     expect(safe[0].body).toContain('[REDACTED]');
     events.push('redacted');
   }, storage);

@@ -1,7 +1,7 @@
 import type { OfflineIndex } from './offline-search';
 import type { Phase2Item } from '@activity-logger/core';
 import type { CoOpenAffinity } from '@activity-logger/core/layout';
-import { openReplica, PartitionChanged } from '../sync/replica-db';
+import { clearAllReplicas, openReplica, PartitionChanged } from './replica-db';
 
 export interface LibrarySnapshot {
   session: string;
@@ -49,13 +49,10 @@ export function libraryEpoch(db: IDBDatabase) {
 }
 
 export async function clearLibrary() {
-  const db = await openReplica();
-  try {
-    await libraryTransaction(db, () => undefined);
-    const channel = new BroadcastChannel('canvas-library');
-    channel.postMessage('clear');
-    channel.close();
-  } finally { db.close(); }
+  await clearAllReplicas();
+  const channel = new BroadcastChannel('canvas-library');
+  channel.postMessage('clear');
+  channel.close();
 }
 
 export function replaceLibrary(previous: LibrarySnapshot | undefined, session: string, expires: number, items: Phase2Item[]) {

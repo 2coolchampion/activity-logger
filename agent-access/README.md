@@ -35,9 +35,9 @@ From `agent-access/`, install dependencies with `npm ci` and sign in to the owne
 
 4. Verify `/health`, OAuth sign-in, and a scoped MCP query against the activated journal. Use a disposable D1 database and KV namespace for local test data.
 
-## Phase 1 in the existing Worker
+## Graph services in the existing Worker
 
-The deployment still uses `activity-logger-agent-access`, [src/index.ts](src/index.ts) and one `/mcp` resource. OAuth 2.1, PKCE, client metadata, connection identity and owner sessions share `OAUTH_KV`. The installed phone still uses `/v1/journal-staging/*` with `RELEASE_SYNC_STAGING=true` and `RELEASE_SYNC_READS=true`. Keep `primary-journal` on D1 until a separately approved cutover. Android sends whole-note snapshots with revision checks. Character-level collaboration runs in the web text service.
+The deployment still uses `activity-logger-agent-access`, [src/index.ts](src/index.ts) and one `/mcp` resource. OAuth 2.1, PKCE, client metadata, connection identity and owner sessions share `OAUTH_KV`. The installed phone still uses `/v1/journal-staging/*` with `RELEASE_SYNC_STAGING=true` and `RELEASE_SYNC_READS=true`. Keep `primary-journal` on D1 until a separately approved cutover. Android sends whole-note snapshots with revision checks. The Worker exposes character-level collaboration through its text service.
 
 The typed web client, HTTP endpoint, CLI and MCP use the [same action registry](../packages/core/src/actions/index.ts). The Worker rechecks the tenant, connection, exclusions, expiry, revocation and current permissions on retries. Successful tool calls use strict Zod output schemas and equivalent JSON text and structured results. Discovery is private and scope-filtered. With all graph bindings, `graph:read ui:context` exposes 15 tools. Additional write and legacy scopes add their own tools.
 
@@ -71,45 +71,36 @@ Bind `GRAPH_DB` to Hyperdrive for that database and set the flag to `"true"`. Th
 
 OAuth clients request the existing `/mcp` resource for both MCP and HTTP actions. Discover permitted actions with `GET /v2/actions`. Send JSON to `POST /v2/actions/:name` and reuse the same operation ID and payload when retrying a write. Reading secrets requires explicit consent for both `graph:read` and `graph:read-secret`. Owner web sessions use a same-origin login and a 12-hour secure cookie.
 
-### Graph sync preview
+### Graph sync and Canvas
 
 Run the core migrations before enabling graph actions. Bind `TENANT_SYNC` and apply its Durable Object migration from the deployment example. The runtime role needs read access to `graph_sync_records`, select/insert/update access to the new sync tables, and delete access to `traits` and `edges`. Reserve log pruning for the maintenance role. Call `compactSyncLog(tenantId, seq)` on a dedicated Postgres client to prune through a committed sequence.
 
 Serve the built web workspace and Worker routes on one origin. With Static Assets `html_handling: "auto-trailing-slash"`, `/index.html` redirects to `/` with HTTP 307. Keep `/` directly available with HTTP 200. The service worker rejects redirects during precaching because Chrome cannot use a redirected response for an offline navigation.
 
-Open `/?sync=1` and sign in with the owner code. The preview uses the owner's default scope without secret access. The first online visit installs the static shell for offline reloads. IndexedDB stores the replica, pending edits and unresolved conflicts. Session expiry pauses sync and preserves drafts for sign-in under the same policy. Rejected edits remain available to copy or discard while other edits continue syncing. Signing out or changing the read policy invalidates that tenant's previous partition, including pending edits.
+Open `/` and sign in with the owner code. The [web app](../web/README.md) opens Canvas with restricted access when the Worker offers `source_list`. The service worker caches only the static shell and build assets. A same-tab offline reload reads the last authorized projections from IndexedDB until session expiry. Signing out clears the replica and offline search index.
 
-Discover the extended HTTP actions with `GET /v2/actions?sync=1` and invoke them with `POST /v2/actions/<name>?sync=1`. Default HTTP and MCP return structured conflict and missing-record receipts for `entity_update`. For `schema_apply`, pass `base_version: 0` to require creation or the observed active version for replacement. Omitting it preserves unconditional publication. For `trait_put`, omit `base_revision` or use zero for creation. Supply the observed revision for edits. Retry transport failures with the identical operation ID and body. A successful write includes `X-Sync-Seq`. On HTTP 409, compare `details.serverSnapshot` with the local draft before retrying with a fresh operation ID and the current revision.
+Default HTTP and MCP return structured conflict and missing-record receipts for `entity_update`. For `schema_apply`, pass `base_version: 0` to require creation or the observed active version for replacement. Omitting it preserves unconditional publication. For `trait_put`, omit `base_revision` or use zero for creation. Supply the observed revision for edits. Retry transport failures with the identical operation ID and body. A successful write includes `X-Sync-Seq`. On HTTP 409, compare `details.serverSnapshot` with the local draft before retrying with a fresh operation ID and the current revision.
 
 Pull `GET /v2/sync?after=0` for bootstrap. Persist each page with its cursor, using `snapshotSeq` or `nextSeq` until caught up to `latestSeq`. Restart from zero on a policy change or `refreshSnapshot`. Use a separate cursor per entity filter. A filtered pull can return a replacement snapshot when an entity outside the filter becomes hidden, deleted or visible again. Replace the whole filtered snapshot to drop stale references. Fetch lazy traits with `GET /v2/sync/lazy?entity_id=<uuid>`. A tick on `/v2/sync/ws` only prompts a pull. Always pull on reconnect.
-
-Run `npm run build:web` at the repository root, then `npm run test:e2e -- t4-graph-sync.spec.ts` in `web/` with the disposable Postgres service described below and Chrome installed.
 
 ### Live text and Span promotion
 
 Apply migration 0004 before enabling the graph routes. Bind both `TEXT_STREAMS` and `TENANT_SYNC` using the deployment template. Grant the runtime role SELECT on the replacement `graph_sync_records` view, `text_projection_integrity` and `text_projection_state`, plus SELECT, INSERT and UPDATE on `entity_text_streams`, `entity_text_spans` and `text_stream_commits`.
 
-Open `/?text=1` on the same origin, sign in with explicit secret access and create or select an Entity. The two editors share a stream and keep separate undo histories. Select a character to promote a Span. Streamer Mode replaces the live editors with read-only filtered projections. The tab keeps unacknowledged changes in session storage for reconnect and reload. Sign out after the changes finish syncing.
-
 Use `text_read`, `text_search`, `text_patch` and `text_promote` through the existing action clients or MCP. A first patch starts at revision 0. Write offsets are half-open UTF-16 ranges in the caller's projection. Restricted callers cannot change a redaction marker. Retry a write with the same operation ID and payload. A 409 requires reading the new revision and reviewing the range. A 503 `projection_pending` means no verified projection is available. This includes an Entity that has never received a patch. The coordinator retries interrupted commits by alarm. A persistent integrity failure requires investigation before returning text.
 
 ### Live Canvas presence
 
-Bind `UI_PRESENCE` with the `t12-v1` migration from the deployment example. With graph actions enabled, sign in at `/?sync=1` and open `/?canvas=1&presence=1` on the same origin. The Canvas demo uses browser-local IDs such as `local:field`. Opening `/?canvas=1` alone keeps the demo offline.
+Bind `UI_PRESENCE` with the `t12-v1` migration from the deployment example. Canvas connects automatically when the session discovers `read_skill`. The tab sends only authorized graph IDs. Streamer Mode and Narrow access withhold those IDs.
 
 The active tab sends bounded snapshots over `/v2/presence/ws?tab=<uuid>` after 400 ms of inactivity. The same owner session can update that socket through `POST /v2/presence/heartbeat?tab=<uuid>`. Blurring the tab clears its snapshot. Streamer Mode stays attached to each open socket across blur and focus changes. A mask on any tab blocks Phase 3 execution and capture until that tab sends an unmasked snapshot or disconnects. Disconnecting removes the session. A snapshot expires after five minutes without activity. The Worker uses socket attachments for presence and reads graph permissions and projections when serving actions.
 
 - `get_ui_context` and the MCP resource `activity://ui/focus` require `ui:context` and `graph:read`. Both report the snapshot age. Stale or absent context contains no excerpt.
-- `focus_ui_entities` requires `ui:control`. Pass one or two IDs, for example `{"entity_ids":["local:route"]}`. A result of `dispatched` means the command was sent. The tab checks local visibility again before navigating. Other results are `target_unavailable` and `no_active_tab`.
-- Private details and targets require secret access on both connections and Streamer Mode off. To enable secret access for the owner session, sign in through `/?text=1` with explicit secret access.
-
-### Offline Canvas and runner preview
-
-Open `/?canvas=1` for the browser-local sample journal, recursive Peeks, spatial paste, nested Mini-Apps, Candy materials and Deletion Impact Check. Use `/?views=1` for the local two-View runner fixture. Both can reload offline after the production shell installs. They use separate fixtures. The Worker compatibility test copies approved synthetic text into graph storage and attaches both transclusions and runner slots to the same two consumers. The Android bridge suite separately exercises migrated notes.
+- `focus_ui_entities` requires `ui:control`. Pass one or two authorized graph UUIDs. A result of `dispatched` means the command was sent. The tab checks local visibility again before navigating. Other results are `target_unavailable` and `no_active_tab`.
 
 ## Run local checks and tests
 
-Use Node.js 22.18 or later and Chrome. From the root, point both variables at a disposable Postgres 16 instance with schema and login role creation privileges. The example uses the CI service credentials. The SQL rebuild test needs `STEP0_POSTGRES_URL` explicitly.
+Use Node.js 22.18 or later and Chrome. From the root, point both variables at a disposable Postgres 16 instance with pgvector 0.7 or later, schema and login role creation privileges. The example uses the CI service credentials. The SQL rebuild test needs `STEP0_POSTGRES_URL` explicitly.
 
 ```sh
 export DATABASE_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres
@@ -119,7 +110,7 @@ npm ci
 npm run check:text-stream && npm run test:text-stream
 npm run check:core && npm run test:core
 npm run check:web && npm run test:web && npm run build:web
-npm run test:e2e
+npm run test:e2e -- --retries=0
 ```
 
 The browser suite starts local servers. Set `PLAYWRIGHT_CHROME_PATH` if Chrome is outside `/usr/bin/google-chrome`. For Worker verification from `agent-access/`, use the same environment.
@@ -135,27 +126,6 @@ npm test
 - The fast D1 contract suite uses in-memory SQLite to replay migrations and verify journal SQL.
 - After binding changes run `npm run types:generate` in `agent-access/` and review the local, deploy and query-fixture declarations together.
 - `npm test` runs the full suite, including disposable local Wrangler tests for OAuth, MCP, and the journal lifecycle.
-
-## Disposable Step 0 text streams
-
-Run `node scripts/step0-benchmark.mjs` from `agent-access/` with the disposable Postgres instance configured in `wrangler.step0.jsonc`. This starts a temporary local Worker on port 8794 and creates a random benchmark stream in the disposable database. The checked-in token is public and intended only for local testing. Keep the disposable config off public networks.
-
-Use `node scripts/step0-benchmark.mjs --in-process` for a standalone workerd run with in-memory DO storage, including two WebSocket editors. This mode omits Postgres and HTTP startup. Both modes measure WASM initialization separately in Node V8 using the emitted module. Linux process RSS and VmHWM include the runtime and all isolates, so they cannot establish compliance with the 128 MiB per-isolate limit.
-
-For manual testing, start `node_modules/.bin/wrangler dev --local --config wrangler.step0.jsonc`. Routes live under `/v1/step0/streams/{streamId}/`.
-
-- `GET projection` returns redacted text and markers. Only `?scope=graph:read-secret` with a valid `X-Step0-Owner-Token` returns intact text. Use its revision when promoting.
-- Owner requests to `POST promote` take `{baseRevision, spanId, startUtf16, endUtf16, isSecret?, label?}`. Offsets are half-open. A stale selection returns 409. Resolve the selection again against the latest text.
-- Owner requests to `POST bench` replace a range with `{startUtf16, endUtf16, text}`. `GET bench` reports revision and snapshot size. `POST reload` restores the accepted snapshot from DO storage. A pending SQL projection retries via a DO alarm.
-- `GET ws` upgrades with the owner header or browser protocols `['step0', 'step0-owner.' + token]`. Set `binaryType = 'arraybuffer'`. Import the first binary snapshot and subsequent binary updates. Send only locally generated updates. The server echoes accepted updates to every editor, including the sender.
-
-From the repository root, run `npm run check:text-stream` and `npm run test:text-stream`. Set `STEP0_POSTGRES_URL` to the disposable database URL to include the SQL rebuild test.
-
-For the browser spike, run the local Worker above and `npm --workspace web run dev` from the repository root in another terminal. Open `http://127.0.0.1:5173/?step0=1`. Use `&stream=another-id` for a fresh stream. The shell also accepts `VITE_STEP0_ENABLED=true` and `VITE_STEP0_ORIGIN` (default `http://127.0.0.1:8787`). Each mounted view owns a separate connection and undo history. Reloading discards local history.
-
-Run `npm run test:e2e` with disposable Postgres running. The tests start their own local servers and create random streams. Both the browser harness and HTTP benchmark honor `STEP0_POSTGRES_URL` as a local Hyperdrive override. With a database, projection reads come from Postgres and reload rebuilds the derived rows from the SQL snapshot after restoring DO storage.
-
-The HTTP benchmark subtracts a hello-world workerd peak and samples Linux CPU ticks around the 100 cycles. The difference includes drivers and DO overhead. Both modes repeat the Node workload to check whether WASM pages stabilize after disposal. A stable buffer size alone cannot rule out leaks.
 
 ## Android journal bridge
 
@@ -177,25 +147,22 @@ The phone's **Return to local** action is separate. It closes the active journal
 
 Ordinary pull skips remote deletions, migration payloads and changes missing text or provenance. A remote archive leaves the phone copy in place. A pulled edit that changes the text clears local `format_json`. Verified MCP attribution and a stable Web identity accompany remote plain-text edits. The phone still owns its offline journal and Drive v1/v2 restore.
 
-## Phase 1 release evidence
+## Verification coverage
 
-Use the [PR workflow](../.github/workflows/ci.yml) on the final head. Shared contract changes run Vitest, the complete Worker suite including the Android bridge, and the browser suite. The Phase 1 branch also checks the `app/` diff. Keep phone signing and package checks in [phone preview](../.github/workflows/phone-preview.yml).
-
-The following checks follow the acceptance criteria in [#109](https://github.com/2coolchampion/activity-logger/issues/109) in order. A test link identifies coverage. Record the result for the tested SHA separately.
+Use the [PR workflow](../.github/workflows/ci.yml) on the final head. Shared contract changes run Vitest, the complete Worker suite including the Android bridge, and the browser suite. Keep phone signing and package checks in [phone preview](../.github/workflows/phone-preview.yml).
 
 | # | Gate | Verification |
 | --- | --- | --- |
 | 1 | Discovery, caching, schemas, scoped resources and retired paths | [Mixed MCP connection](test/phase1-compatibility.test.mjs), [release routing](test/release-rehearsal.test.mjs), [scoped graph](test/v2-graph-actions.test.mjs) |
 | 2 | Transport parity, durable retries, identity, grants and conflicts | [UI, CLI, HTTP and MCP](test/v2-entity-actions.test.mjs), [schema rollback](test/v2-graph-actions.test.mjs), [grant deadlines](test/synced-query.test.mjs), [create](test/agent-note-creation.test.mjs), [edit](test/agent-note-editing.test.mjs) |
-| 3 | Restricted bytes, permission downgrade and projection failures | [Read actions and resources](test/phase1-compatibility.test.mjs), [binary access and repair](test/v2-text-streams.test.mjs), [presence](test/v2-presence.test.mjs), [frozen executions](test/android-journal-adapter.test.mjs), [reconnect](../web/e2e/t5-text-secret.spec.ts) |
-| 4 | Hydration, ordered commits, restart, current Views and ephemeral focus | [Postgres ordering](../packages/core/test/sync-postgres.test.ts), [sync](test/v2-sync.test.mjs), [Views](test/v2-views.test.mjs), [expiry](../packages/core/test/presence.test.ts), [focus](../web/e2e/t12-presence.spec.ts) |
-| 5 | Offline interaction, preview isolation, layout and Peek restoration | [Layout](../packages/core/test/layout.test.ts), [Canvas](../web/e2e/t8-spatial-canvas.spec.ts), [Containers](../web/e2e/t9-t10-hybrid-containers.spec.ts), [preview](../web/e2e/t11-view-preview.spec.ts), [Mini-Apps and Candy](../web/e2e/t13-t14-miniapps-candy.spec.ts), [journey](../web/e2e/t15-phase1-journey.spec.ts) |
+| 3 | Restricted bytes, permission downgrade and projection failures | [Read actions and resources](test/phase1-compatibility.test.mjs), [binary access and repair](test/v2-text-streams.test.mjs), [presence](test/v2-presence.test.mjs), [frozen executions](test/android-journal-adapter.test.mjs), [reconnect](../web/e2e/phase3-offline.spec.ts) |
+| 4 | Hydration, ordered commits, restart, current Views and ephemeral focus | [Postgres ordering](../packages/core/test/sync-postgres.test.ts), [sync](test/v2-sync.test.mjs), [Views](test/v2-views.test.mjs), [expiry](../packages/core/test/presence.test.ts), [focus](../web/e2e/phase2-canvas.spec.ts) |
+| 5 | Offline interaction, layout and Peek restoration | [Layout](../packages/core/test/layout.test.ts), [Canvas](../web/e2e/phase2-canvas.spec.ts), [offline reload and logout](../web/e2e/phase3-offline.spec.ts), [journey](../web/e2e/phase2-journey.spec.ts) |
 | 6 | Stateful generation and bounded reachability | All three protocol suites below |
-| 7 | Safety, recovery and progress | Protocol suites below, [outbox](../web/test/sync-replica.test.ts), [racing sessions](../web/e2e/t4-graph-sync.spec.ts), [text reconciliation](../packages/core/test/text-streams-postgres.test.ts), [retirement](../packages/core/test/t9-t10-containers-postgres.test.ts) |
+| 7 | Safety, recovery and progress | Protocol suites below, [session changes](../web/test/library-reload.test.ts), [text reconciliation](../packages/core/test/text-streams-postgres.test.ts), [retirement](../packages/core/test/t9-t10-containers-postgres.test.ts) |
 | 8 | Worker checks and explicit Vitest and browser jobs | [CI](../.github/workflows/ci.yml), [type generation](scripts/worker-types.mjs), [D1 baseline](test/d1-sql-contract.test.mjs), [adapter SQL rebuild](../packages/text-stream/test/text-stream.test.ts) |
 | 9 | Consumer checks, frozen Android tree and migration continuity | [CI](../.github/workflows/ci.yml), [staging](test/release-staging.test.mjs), [lifecycle](test/release-sync-lifecycle.test.mjs), [bridge](test/android-journal-adapter.test.mjs), [review workflow](../docs/development/agent-workflow.md) |
 | 10 | Model failures replayed at the Worker boundary | Public Worker traces below |
-| 11 | Milestone attachments and deployment prerequisites | [Evidence guard](test/step0-evidence.test.mjs), release checklist below and [Blocked Live Checks](#blocked-live-checks) |
 
 | Protocol | Seed, runs, command limit, search depth | Representative Worker replay |
 | --- | --- | --- |
@@ -204,12 +171,6 @@ The following checks follow the acceptance criteria in [#109](https://github.com
 | [Deletion](../packages/core/test/deletion-impact.model.test.ts) | 103104, 100, 30, DFS 5 | [Inspect, add a backlink, reject stale confirmation, inspect again and retry retirement](test/v2-containers.test.mjs) |
 
 For a failure, retain the fast-check seed, replay path and shrunk commands or the bounded search trace. Replay the minimal sequence through the corresponding public Worker test. Include only synthetic values.
-
-Before closing [Phase 1](https://github.com/2coolchampion/activity-logger/issues/93), attach the following to the milestone and PR.
-
-- Link the tested SHA and CI runs, including Android, and record focused Spec/Risk review for authorization, sync and storage. Respect `needs-owner-review` and `rollout-gate`. Keep Wayfinder #83 open.
-- Link the [adapter decision and previous local measurements](../docs/adr/0017-text-stream-engine.md), [Step 0 browser matrix](../web/e2e/step0.spec.ts) and [journey](../web/e2e/t15-phase1-journey.spec.ts). Record owner typing feedback separately as pending until observed. Include warm keyboard-to-render, ranking, layout and search timings from [Canvas output](../web/e2e/t8-spatial-canvas.spec.ts) with browser and environment.
-- Report sanitized checkpoint, replay and parity results from [copy import](../packages/core/test/android-import.test.ts), [post-write rollback](test/android-journal-adapter.test.mjs) and [compatibility](test/phase1-compatibility.test.mjs). Compare cursors, receipts, approved reads, attribution and recovery outcomes. Omit journal contents, private identifiers and credentials.
 
 ## Blocked Live Checks
 
@@ -220,7 +181,7 @@ These follow-ups can remain open during local verification. Local results do not
 - Measure the deployed Worker and Durable Objects under edits and reloads, including cold start, WASM initialization, CPU and peak memory against the live Cloudflare 128 MiB isolate ceiling. Local process RSS cannot prove this limit.
 - Keep production D1 → Postgres cutover blocked until the owner signs off on a separate `rollout-gate` after reviewing copy rehearsal, rollback comparisons and recovery evidence.
 
-## Phase 2 private library
+## Phase 2 workspace
 
 Leave `PHASE2_ENABLED` and `PHASE2_AI_ENABLED` at `false` for Phase 1. The graph binding and `GRAPH_ACTIONS_ENABLED=true` remain prerequisites. The deployment example names optional service bindings. Omit them from a Phase 1 deployment if unavailable. Keep the existing OAuth KV, Durable Object classes, release D1 bindings, journal and Android authority unchanged.
 

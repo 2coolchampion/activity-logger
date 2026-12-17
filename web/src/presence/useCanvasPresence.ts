@@ -1,54 +1,26 @@
 import { useLayoutEffect, useRef } from 'react';
 import type { PresenceSnapshot } from '@activity-logger/core/presence';
-import type { HybridStore } from '../canvas/hybrid-store';
-import type { CanvasState } from '../canvas/journal';
-import { editorSelection } from '../canvas/LocalEditor';
-import { encodePresence, localId, localSelection, remoteTargets } from './protocol';
+import type { CanvasState } from '../canvas/navigation';
+import { encodePresence, remoteTargets } from './protocol';
 
 interface Canvas {
   state: CanvasState;
   peek?: string;
   visible: string[];
-  store: HybridStore;
   masked: boolean;
-  graph?: ReadonlyMap<string, unknown>;
-  phase3?: boolean;
+  graph: ReadonlyMap<string, unknown>;
+  enabled: boolean;
   focus(ids: string[]): void;
 }
 
-function snapshot({ state, store, peek, visible, masked, graph }: Canvas): PresenceSnapshot {
+function snapshot({ state, peek, visible, masked, graph }: Canvas): PresenceSnapshot {
   const summary = { scope: 'global', filtered: !!state.query, mode: state.mode, streamer_mode: masked };
-  if (graph) {
-    const allowed = (id: string) => !masked && graph.has(id);
-    return {
-      ...summary, local: [], local_only: false, selection: null,
-      focus: state.focusIds.filter(allowed),
-      peek: peek && allowed(peek) ? peek : null,
-      visible: [...new Set(visible.filter(allowed))].slice(0, 50),
-    };
-  }
-  const local: PresenceSnapshot['local'] = [];
-  const ids = new Set([...state.focusIds, ...(peek ? [peek] : []), ...visible, ...store.drafts.keys()]);
-  for (const id of ids) {
-    if (!store.visible(id)) continue;
-    local.push({ id: localId(id), is_secret: !!store.drafts.get(id)?.source.isSecret });
-    if (local.length === 50) break;
-  }
-  const allowed = (id: string) => local.some(item => item.id === localId(id));
-  let selection: PresenceSnapshot['selection'] = null;
-  const element = document.activeElement;
-  if (!masked && element instanceof HTMLElement && state.mode === 'focus') {
-    const range = editorSelection(element);
-    const tile = element.closest<HTMLElement>('[data-peek-entity],[data-slot=center]');
-    const id = tile?.dataset.peekEntity ?? tile?.dataset.entity;
-    const source = id && allowed(id) && store.drafts.get(id)?.source;
-    if (range && source) selection = localSelection(source, range);
-  }
+  const allowed = (id: string) => !masked && graph.has(id);
   return {
-    ...summary, local, local_only: true, selection,
-    focus: state.focusIds.filter(allowed).map(localId),
-    peek: peek && allowed(peek) ? localId(peek) : null,
-    visible: visible.filter(allowed).slice(0, 50).map(localId),
+    ...summary, local: [], local_only: false, selection: null,
+    focus: state.focusIds.filter(allowed),
+    peek: peek && allowed(peek) ? peek : null,
+    visible: [...new Set(visible.filter(allowed))].slice(0, 50),
   };
 }
 
@@ -64,8 +36,7 @@ export function useCanvasPresence(canvas: Canvas) {
     publish.current(changedPrivacy);
   });
   useLayoutEffect(() => {
-    // The standalone demo stays fully offline unless explicitly opted in.
-    if (!canvas.phase3 && new URLSearchParams(location.search).get('presence') !== '1') return;
+    if (!canvas.enabled) return;
     const url = new URL('/v2/presence/ws', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     url.searchParams.set('tab', crypto.randomUUID());
@@ -91,7 +62,7 @@ export function useCanvasPresence(canvas: Canvas) {
       // claiming a visible View. Null clears focus but preserves the mask.
       if (canvas.masked && !publishedMask) ws.send(encodePresence({
         mode: canvas.state.mode, scope: 'global', filtered: false, streamer_mode: true,
-        local_only: !canvas.graph, local: [], selection: null, focus: [], peek: null, visible: [],
+        local_only: false, local: [], selection: null, focus: [], peek: null, visible: [],
       }));
       publishedMask ||= canvas.masked;
       ws.send(clear);
@@ -122,8 +93,7 @@ export function useCanvasPresence(canvas: Canvas) {
         if (stopped || socket !== ws || isOffline()) return;
         if (composing || !active() || typeof event.data !== 'string' || event.data === 'ack') return;
         const canvas = current.current;
-        const ids = remoteTargets(event.data, id => canvas.graph
-          ? !canvas.masked && canvas.graph.has(id) : !!canvas.store.visible(id), !!canvas.graph);
+        const ids = remoteTargets(event.data, id => !canvas.masked && canvas.graph.has(id));
         if (ids) canvas.focus(ids);
       };
       ws.onclose = event => {
@@ -185,5 +155,5 @@ export function useCanvasPresence(canvas: Canvas) {
       document.removeEventListener('compositionstart', start);
       document.removeEventListener('compositionend', end);
     };
-  }, [canvas.phase3]);
+  }, [canvas.enabled]);
 }

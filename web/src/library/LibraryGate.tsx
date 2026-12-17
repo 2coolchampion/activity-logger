@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { PartitionChanged, clearAllReplicas, clearTextQueues, openReplica, partitionChannel } from '../sync/replica-db';
-import { enforceExpiry } from '../text-access';
+import { PartitionChanged, clearAllReplicas, clearTextQueues, openReplica, partitionChannel } from './replica-db';
+import { enforceExpiry } from './expiry';
 import { readPrivacy } from '../canvas/privacy';
 import { buildIndex, validIndex } from './offline-search';
 import {
@@ -84,7 +84,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     partitions?.close();
     db.close();
   }
-  function forget(message = 'Sign in to open your private library.', purge = true) {
+  function forget(message = 'Sign in to open your workspace.', purge = true) {
     if (stopped) return;
     stop();
     sessionStorage.removeItem(key);
@@ -195,7 +195,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       // A disconnected sign-out clears the replica immediately. Never resume
       // that cookie on a reload while the server logout is still pending.
       if (localStorage.getItem(pendingLogout))
-        return forget('Signed out locally. Sign in again to open the library.', false);
+        return forget('Signed out locally. Sign in again to open your workspace.', false);
       if (!navigator.onLine) {
         readingOffline = true;
         const cached = await libraryTransaction(db);
@@ -232,12 +232,12 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       if (!background) await fence();
       const identity = restrictedSession(await api.session());
       if (signal.aborted) return;
-      if (!identity) return forget('Sign in with restricted graph access.');
+      if (!identity) return forget('Sign in to open your workspace.');
       const { session, expires } = identity;
       if (current && current.session !== session) return forget('Session changed. Sign in again.');
       const actions = (await api.discover()).actions.map(action => action.name);
       if (signal.aborted) return;
-      if (!actions.includes('source_list')) return forget('Private library is disabled.');
+      if (!actions.includes('source_list')) return forget('Sync is disabled.');
       const searchPartition = identity.restricted ? partition(session, actions) : undefined;
       const changedPolicy = background && current?.searchPartition !== searchPartition;
       if (changedPolicy) {
@@ -285,7 +285,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
         const status = error instanceof Error && 'status' in error ? error.status : undefined;
         if (preserveCache && (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError') ||
           status === 429 || (typeof status === 'number' && status >= 500))) return;
-        forget(status === 401 ? 'Sign in to open your private library.' : 'Library unavailable. Sign in or reconnect.');
+        forget(status === 401 ? 'Sign in to open your workspace.' : 'Workspace unavailable. Sign in or reconnect.');
       }
     } finally {
       if (request?.signal === signal) request = undefined;
@@ -360,7 +360,7 @@ export default function LibraryGate({ children }: { children: (library: Library)
     [connection, state]);
   if (library) return children(library);
   return <section className="library-login library-form">
-    <h1>Private library</h1>
+    <h1>Sign in</h1>
     <p role="status">{notice || 'Opening Canvas…'}</p>
     {notice && <form autoComplete="off" onSubmit={async e => {
       e.preventDefault();
@@ -383,6 +383,5 @@ export default function LibraryGate({ children }: { children: (library: Library)
       <p>Offline access lasts until this session expires and reflects the last authorized sync.</p>
       <button>Sign in</button>
     </form>}
-    <a href="/?canvas=1">Open local Canvas</a>
   </section>;
 }

@@ -1,4 +1,4 @@
-import { isStreamerMode, setCanvasStreamerMode } from '../text-access';
+const modeKey = 'text-streamer';
 
 const narrowKey = 'canvas-narrow';
 type Tab = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
@@ -7,7 +7,7 @@ export type CanvasPrivacy = { streamer: boolean; narrow: boolean };
 export function readPrivacy(storage: () => Tab = () => sessionStorage): CanvasPrivacy {
   try {
     const tab = storage();
-    return { streamer: isStreamerMode(tab), narrow: tab.getItem(narrowKey) === '1' };
+    return { streamer: ['1', 'pending'].includes(tab.getItem(modeKey) ?? ''), narrow: tab.getItem(narrowKey) === '1' };
   } catch {
     return { streamer: true, narrow: true };
   }
@@ -23,8 +23,10 @@ export function togglePrivacy(
   apply(next);
   try {
     const tab = storage();
-    if (key === 'streamer') setCanvasStreamerMode(tab, next.streamer);
-    else tab.setItem(narrowKey, next.narrow ? '1' : '0');
+    if (key === 'streamer') {
+      if (next.streamer) tab.removeItem('text-selection');
+      tab.setItem(modeKey, next.streamer ? '1' : '0');
+    } else tab.setItem(narrowKey, next.narrow ? '1' : '0');
     return true;
   } catch {
     return false;

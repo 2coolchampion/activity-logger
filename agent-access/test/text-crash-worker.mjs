@@ -1,7 +1,7 @@
 // Test entry point only. Interrupt delivery once after SQL commits and
 // before peers are notified or the durable outbox is acknowledged.
 import { TextStreamDurableObject as Stream } from '../src/text-stream-do';
-export { default, UiPresenceDurableObject, TenantSyncDurableObject, Step0TextStreamDurableObject } from '../src/index';
+export { default, UiPresenceDurableObject, TenantSyncDurableObject } from '../src/index';
 
 export class TextStreamDurableObject extends Stream {
   async publishCommit(store, job, seq) {

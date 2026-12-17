@@ -28,7 +28,7 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== location.origin || event.request.method !== 'GET') return;
-  const navigation = url.pathname === '/' && ['sync','text','canvas','views'].some(key => url.searchParams.get(key) === '1');
+  const navigation = url.pathname === shell && !url.search;
   if (!navigation && !assets.includes(url.pathname)) return;
   event.respondWith(
     fetch(event.request).catch(async () => {

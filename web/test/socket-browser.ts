@@ -44,7 +44,7 @@ export function socketBrowser() {
   vi.stubGlobal('WebSocket', Socket);
   vi.stubGlobal('BroadcastChannel', undefined);
   vi.stubGlobal('navigator', network);
-  vi.stubGlobal('location', new URL('https://journal.test/?presence=1'));
+  vi.stubGlobal('location', new URL('https://journal.test/'));
   vi.stubGlobal('HTMLElement', ElementStub);
   vi.stubGlobal('window', Object.assign(new EventTarget(), {
     HTMLIFrameElement: class {}, setTimeout, clearTimeout, fetch: (...args: Parameters<typeof fetch>) => fetch(...args),

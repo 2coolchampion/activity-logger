@@ -1,6 +1,12 @@
-# Offline related matches in Canvas
+# Activity Logger on the web
 
-Open `/?canvas=1&phase2=1` online and sign in with restricted owner access.
+Open `/` online and sign in with the owner code. Canvas is the only web entry
+point. Serve the built app and Worker on the same origin. The session needs
+restricted access and the `source_list` action. See the [Worker setup](../agent-access/README.md)
+for deployment and permissions.
+
+## Offline related matches
+
 In **Library**, enable **Offline related matches** and wait for **Offline search
 ready**. The option starts off and appears only when the Worker advertises both
 `source_list` and `read_skill` to the session. It does not invoke a skill or
@@ -10,7 +16,7 @@ After the shell installs, reload offline in the same tab. Use **Cmd+K** or
 **Ctrl+K** to search, arrow keys to select and **Shift+Enter** to Peek. A query
 like `#voice boat` can find a transcript containing “čamac”. Exact words and
 facets work immediately. Related matches join them after a short pause.
-Online search continues to use Phase 2.
+Online search uses the Worker.
 
 This local encoder matches word fragments and a small hand-written set of
 English and Croatian synonyms. It can miss paraphrases and return unrelated
@@ -27,20 +33,19 @@ clear the index. To remove it manually, uncheck the option. If the index is
 missing or damaged, reconnect and enable it again. **Refresh library** rebuilds
 an enabled index from current projections. The service worker caches only
 the canonical HTML shell at `/` and the build’s static assets. It skips the
-`/index.html` redirect, API responses and private media. Offline navigation
-requires `sync=1`, `text=1`, `canvas=1` or `views=1` on the root path.
-Bare `/` and unrelated queries stay network-only.
+`/index.html` redirect, API responses and private media. Reload `/` in the same tab to use the
+cached copy. Signing out clears the IndexedDB replica and search index,
+even if the server cannot be reached.
 
-## Phase 3 presence and Playbooks
+## Presence and Playbooks
 
-When the private library discovers `read_skill`, it automatically connects
-Canvas presence. Active tabs publish permitted graph IDs for focus, Peek
-and visible cards. Streamer Mode and Narrow access withhold these IDs.
-Blur clears focus while the connected tab retains its privacy setting.
-Capture requires a separate authorized request. The local demo still needs
-`presence=1` to connect.
+When the Worker advertises `read_skill`, Canvas automatically connects to
+presence. Active tabs publish permitted graph IDs for focus, Peek and visible
+cards. Streamer Mode and Narrow access withhold these IDs. Blur clears focus
+while the connected tab retains its privacy setting. Capture requires a
+separate authorized request.
 
-At sign-in, **Allow Playbook execution** starts unchecked. For Phase 3 Candy
+At sign-in, **Allow Playbook execution** starts unchecked. For Candy
 generation and canaries, also grant private media, provider and Candy admin
 access. **Library → Playbook** shows the available Candy policy controls.
 

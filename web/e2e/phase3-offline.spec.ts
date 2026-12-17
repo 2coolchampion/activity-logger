@@ -19,7 +19,7 @@ const source = (text: string): Phase2Item => ({
   entity_id: crypto.randomUUID(), kind: 'text', revision: 1, source_ids: [], status: 'ready', text,
 });
 
-const entry = '/?canvas=1&phase2=1';
+const entry = '/';
 
 async function start(page: Page, origin = new URL(server.resolvedUrls!.local[0]).origin) {
   const boat = source('Čamac na rijeci');
@@ -48,7 +48,7 @@ async function start(page: Page, origin = new URL(server.resolvedUrls!.local[0])
     return send({ hits: [] });
   });
   await page.goto(origin + entry);
-  await expect(page.locator('footer')).toContainText('Online');
+  await expect(page.locator('footer')).toContainText('Synced · Online');
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
   return state;
 }
@@ -152,13 +152,13 @@ test('offline reload encodes novel queries, respects facets, cancels obsolete re
   })));
   await context.setOffline(true);
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await checkOfflineSearch(page, state);
   const search = page.getByLabel('Search canvas');
   const results = page.locator('[data-slot=cluster]');
   await inspect(page, true);
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await expect.poll(async () => (await inspect(page)).consent).toBe(false);
   await search.fill('boat');
   await expect(results).toHaveCount(0);
@@ -169,7 +169,7 @@ test('offline reload encodes novel queries, respects facets, cancels obsolete re
 async function reconnectAfterRevocation(page: Page, state: Awaited<ReturnType<typeof start>>, generation?: string) {
   state.items = [{ ...state.items[0], revision: 2, text: 'Garden' }, state.items[2]];
   await page.context().setOffline(false);
-  await expect(page.locator('footer')).toContainText('Online');
+  await expect(page.locator('footer')).toContainText('Synced · Online');
   await expect.poll(async () => (await inspect(page)).rows).toEqual([
     { id: state.items[0].entity_id, revision: 2, sources: [], int8: true },
   ]);
@@ -194,7 +194,7 @@ test('privacy changes purge vectors and reconnect replaces revoked lineage befor
   await enable(page);
   const generation = (await inspect(page)).generation;
   await context.setOffline(true);
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   const search = page.getByLabel('Search canvas');
   await search.fill('boat');
   await expect(page.locator('[data-slot=cluster]')).toHaveText([/Čamac/]);
@@ -223,7 +223,7 @@ test('account and tenant changes require new consent, logout removes the entire 
     await expect(page.getByText(/Session changed/)).toBeVisible();
     await expect.poll(async () => (await inspect(page)).present).toBe(false);
     await page.reload();
-    await expect(page.locator('footer')).toContainText('Online');
+    await expect(page.locator('footer')).toContainText('Synced · Online');
     expect((await inspect(page)).consent).toBe(false);
   }
   await enable(page);
@@ -236,7 +236,7 @@ test('expiry during an offline search withdraws the library and deletes its inde
   await start(page);
   await enable(page);
   await context.setOffline(true);
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await page.getByLabel('Search canvas').fill('boat');
   await expect(page.locator('[data-slot=cluster]')).toHaveText([/Čamac/]);
   await page.clock.setFixedTime(new Date(Date.now() + 3600000));
@@ -251,7 +251,7 @@ test.describe('canonical Static Assets router', () => {
   const dist = fileURLToPath(new URL('../dist/', import.meta.url));
   const types: Record<string, string> = {
     '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
-    '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json',
+    '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json',
   };
   let origin: string;
   let assets: string[];
@@ -275,7 +275,7 @@ test.describe('canonical Static Assets router', () => {
     expect(assets).not.toContain('/');
     expect(assets).not.toContain('/index.html');
     for (const path of assets)
-      expect(path).toMatch(/^\/(journal\.svg|manifest\.webmanifest|assets\/[^?]+\.(js|css|wasm))$/);
+      expect(path).toMatch(/^\/(journal\.svg|manifest\.webmanifest|assets\/[^?]+\.(js|css))$/);
     await new Promise<void>((resolve, reject) => router.once('error', reject).listen(0, '127.0.0.1', resolve));
     const address = router.address();
     if (!address || typeof address === 'string') throw Error('Missing router port');
@@ -317,7 +317,7 @@ test.describe('canonical Static Assets router', () => {
     });
     await staticOnly(page);
     await context.setOffline(true);
-    await expect(page.locator('footer')).toContainText('Offline');
+    await expect(page.locator('footer')).toContainText('Offline · Cached copy');
     // Chrome reports service-worker responses as page requests. Count actual
     // HTTP traffic at the router across both navigations and the search.
     requests.length = 0;
@@ -327,16 +327,16 @@ test.describe('canonical Static Assets router', () => {
       expect(response?.status()).toBe(200);
       expect(response?.fromServiceWorker()).toBe(true);
       await expect(page).toHaveURL(origin + entry);
-      await expect(page.locator('footer')).toContainText('Offline');
+      await expect(page.locator('footer')).toContainText('Offline · Cached copy');
     }
     await checkOfflineSearch(page, state);
     expect(requests).toEqual([]);
     expect(state.apiRequests).toEqual([]);
-    for (const path of ['/', '/?other=1']) {
-      const probe = await context.newPage();
-      await expect(probe.goto(origin + path)).rejects.toThrow(/net::ERR_/);
-      await probe.close();
-    }
+    const probe = await context.newPage();
+    expect((await probe.goto(origin + '/'))?.fromServiceWorker()).toBe(true);
+    await expect(probe.getByRole('status')).toHaveText('Connect to sign in.');
+    await expect(probe.locator('body')).not.toContainText(/Čamac|Automobile|Bread recipe/);
+    await probe.close();
 
     await reconnectAfterRevocation(page, state, generation);
     await staticOnly(page);
@@ -350,7 +350,7 @@ test.describe('canonical Static Assets router', () => {
       if (offline) {
         state.failLogout = true;
         await context.setOffline(true);
-        await expect(page.locator('footer')).toContainText('Offline');
+        await expect(page.locator('footer')).toContainText('Offline · Cached copy');
       }
       await page.evaluate(async () => {
         for (const key of ['activity-graph-session', 'text-selection', 'north:expiry:id:primary', 'north:expiry:id:secondary'])
@@ -401,7 +401,7 @@ test.describe('canonical Static Assets router', () => {
       await purged();
       await context.setOffline(false);
       await page.reload();
-      await expect(page.getByRole('status')).toContainText(offline ? 'Signed out locally' : 'Sign in with restricted graph access');
+      await expect(page.getByRole('status')).toContainText(offline ? 'Signed out locally' : 'Sign in to open your workspace');
       await purged();
     });
   }

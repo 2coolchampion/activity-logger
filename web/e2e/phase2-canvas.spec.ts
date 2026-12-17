@@ -17,6 +17,38 @@ const source = (kind: Phase2Item['kind'], text: string): Phase2Item => ({
 const hit = ({ entity_id, revision, kind, source_ids }: Phase2Item) =>
   ({ entity_id, revision, kind, source_ids, score: 1, similarity: 0.94, snippet: 'Never render remote snippets' });
 
+test('Canvas shows sync status and returns to sign-in when access changes', async ({ page }) => {
+  const expires_at = new Date(Date.now() + 600000).toISOString();
+  await page.routeWebSocket('**/v2/sync/ws', () => {});
+  await page.route('**/v2/session', route => route.fulfill({
+    json: { authenticated: true, allow_secret: false, tenant_id: 'owner', expires_at },
+  }));
+  await page.route('**/v2/actions', route => route.fulfill({ json: { actions: [{ name: 'source_list' }] } }));
+  await page.route('**/v2/actions/source_list', route => route.fulfill({ json: { items: [], next: null } }));
+  await page.goto(server.resolvedUrls!.local[0]);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect(page.locator('footer')).toHaveText('Synced · Online');
+  await button('Streamer Mode').click();
+  await expect(page.getByRole('status')).toHaveText('Hidden in Streamer Mode');
+  await button('Streamer Mode').click();
+  await button('Library').click();
+  await expect(page.getByRole('region', { name: 'Workspace tools' })).toBeVisible();
+
+  const pending = Promise.withResolvers<void>();
+  await page.route('**/v2/actions', async route => {
+    await pending.promise;
+    await route.fulfill({ json: { actions: [] } });
+  });
+  await button('Refresh library').click();
+  try {
+    await expect(page.locator('footer')).toHaveText('Checking sync…');
+  } finally { pending.resolve(); }
+  await expect(page.getByRole('status')).toHaveText('Sync is disabled.');
+  await page.route('**/v2/session', route => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.getByRole('status')).toHaveText('Workspace unavailable. Sign in or reconnect.');
+});
+
 test('hybrid search keeps keyboard selection, filters offline and withdraws revoked descendants', async ({ page, context }) => {
   const voice = { ...source('voice', 'Čamac na rijeci'), source_id: 'River recording' };
   const image = { ...source('image', ''), source_id: 'Harbor photo', visual: {
@@ -45,7 +77,7 @@ test('hybrid search keeps keyboard selection, filters offline and withdraws revo
     }
     return send({ hits: [] });
   });
-  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await page.goto(server.resolvedUrls!.local[0]);
   await expect(page.locator('[data-ready=true]')).toBeVisible();
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   const search = page.getByLabel('Search canvas');
@@ -71,7 +103,7 @@ test('hybrid search keeps keyboard selection, filters offline and withdraws revo
   await page.getByRole('button', { name: 'Streamer Mode' }).click();
   await context.setOffline(true);
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await search.fill('#indigo #collage');
   await expect(results).toContainText('Harbor photo');
   await search.fill('čamac');
@@ -83,14 +115,14 @@ test('hybrid search keeps keyboard selection, filters offline and withdraws revo
   await expect(page.locator('[data-peek-depth="2"]')).toContainText('Use the ferry');
   items = [voice];
   await context.setOffline(false);
-  await expect(page.locator('footer')).toContainText('Online');
+  await expect(page.locator('footer')).toContainText('Synced · Online');
   await expect(page.locator('[data-peek-depth]')).toHaveCount(0);
   await search.fill('#indigo');
   await expect(results).toHaveCount(0);
   await context.setOffline(true);
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await search.fill('ferry');
   await expect(results).toHaveCount(0);
   await search.fill('čamac');
@@ -159,7 +191,7 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
       default: return send({ hits: [] });
     }
   });
-  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await page.goto(server.resolvedUrls!.local[0]);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button('Library').click();
   await button('Import').click();
@@ -189,7 +221,7 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
 });
 
 test('restricted login, lost chat receipt, ordered Peek and logout across tabs', async ({ page, context }) => {
-  const url = server.resolvedUrls!.local[0] + '?canvas=1&phase2=1';
+  const url = server.resolvedUrls!.local[0];
   const chat = { ...source('conversation', ''), source_id: 'Field study' };
   const children = ['Question', 'Answer'].map((text, i) => ({
     ...source('turn', text), role: i ? 'assistant' : 'user', source_ids: [chat.entity_id],
@@ -275,8 +307,8 @@ test('silent socket checks keep the last safe offline copy and remove protected 
     }
     return send({ hits: [hit(photo)] });
   });
-  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
-  await expect(page.locator('footer')).toContainText('Online');
+  await page.goto(server.resolvedUrls!.local[0]);
+  await expect(page.locator('footer')).toContainText('Synced · Online');
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   const search = page.getByLabel('Search canvas');
   await search.fill('remote-only');
@@ -292,14 +324,14 @@ test('silent socket checks keep the last safe offline copy and remove protected 
   await expect(results).toContainText('Private harbor');
   await expect(search).toBeFocused();
   await context.setOffline(true);
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   resume();
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await search.fill('#vermilion');
   await expect(results).toContainText('Private harbor');
   await context.setOffline(false);
-  await expect(page.locator('footer')).toContainText('Online');
+  await expect(page.locator('footer')).toContainText('Synced · Online');
 
   await page.getByRole('button', { name: 'Library', exact: true }).click();
   await page.getByRole('button', { name: 'Vermilion', exact: true }).click();
@@ -317,7 +349,7 @@ test('silent socket checks keep the last safe offline copy and remove protected 
   await expect(results).toHaveCount(0);
   await context.setOffline(true);
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline');
+  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
   await search.fill('#vermilion');
   await expect(results).toHaveCount(0);
 });
@@ -340,7 +372,7 @@ test('a session switch during a background list cannot publish or cache mixed so
     }
     return send({ hits: [] });
   });
-  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await page.goto(server.resolvedUrls!.local[0]);
   await expect(page.locator('.center')).toContainText('First account');
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   switching = true;
@@ -374,7 +406,7 @@ test('pending enrichment can be retried manually once per click against the disp
     }
     return send({ hits: [] });
   });
-  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await page.goto(server.resolvedUrls!.local[0]);
   const retry = page.getByRole('button', { name: 'Retry enrichment' });
   await retry.click();
   await expect(retry).toBeDisabled();
@@ -412,7 +444,7 @@ test('Phase 3 library publishes graph presence and clears focus on blur without 
     } });
     return route.fulfill({ json: { items, next: null } });
   });
-  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await page.goto(server.resolvedUrls!.local[0]);
   await expect.poll(() => frames.at(-1)).toMatchObject({
     local_only: false, local: [], selection: null, visible: expect.arrayContaining([first]),
     focus: [first], streamer_mode: false,
@@ -422,6 +454,7 @@ test('Phase 3 library publishes graph presence and clears focus on blur without 
   await expect.poll(() => frames.at(-1)?.focus).toEqual([second]);
   const toggle = page.getByRole('button', { name: 'Streamer Mode' });
   await toggle.click();
+  await expect(page.locator('footer')).toHaveText('Synced · Online · Streamer Mode');
   await expect.poll(() => frames.at(-1)).toMatchObject({ streamer_mode: true, focus: [], visible: [] });
   // Playwright normally keeps all tabs focused. Restore Chrome's native focus
   // behavior and switch away without unloading the protected Canvas.
@@ -484,7 +517,7 @@ test('Playbook consent is independent and discovery gates Candy and runner actio
     }
     return route.abort();
   });
-  await page.goto(server.resolvedUrls!.local[0] + '?canvas=1&phase2=1');
+  await page.goto(server.resolvedUrls!.local[0]);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await page.getByLabel('Owner code').fill('test');
   await page.getByLabel(/Manage Candy/).check();
