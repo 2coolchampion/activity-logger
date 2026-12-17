@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
+import { IDBFactory } from 'fake-indexeddb';
 import { expect, it, vi } from 'vitest';
 import { connect } from '../src/library/LibraryGate';
-import { libraryTransaction, replaceLibrary } from '../src/library/cache';
+import { clearLibrary, libraryTransaction, replaceLibrary } from '../src/library/cache';
 import { openReplica } from '../src/library/replica-db';
 
 it.each([
@@ -154,3 +155,56 @@ it('requires discovery and consent, restores only the authorized generation, the
     vi.unstubAllGlobals();
   }
 });
+
+it.each(['clearLibrary', 'refresh 401', 'client 401', 'session expiry', 'logout'])(
+  'purges legacy graph replicas and the library on %s', async scenario => {
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    const db = await openReplica();
+    const expires = Date.now() + 60000;
+    const session = JSON.stringify(['owner', expires]);
+    const countReplicas = () => new Promise<number>((resolve, reject) => {
+      const request = db.transaction('replicas').objectStore('replicas').count();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.transaction('replicas', 'readwrite').objectStore('replicas').put({
+      tenantId: 'owner', policyFingerprint: 'legacy', snapshot: { textStreams: ['private'] },
+    });
+    await libraryTransaction(db, () => replaceLibrary(undefined, session, expires, []));
+    expect(await countReplicas()).toBe(1);
+
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', new EventTarget());
+    vi.stubGlobal('navigator', { onLine: scenario === 'refresh 401' });
+    vi.stubGlobal('location', new URL('https://local.invalid'));
+    vi.stubGlobal('sessionStorage', { getItem: () => session, removeItem() {} });
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} });
+    vi.stubGlobal('fetch', async () => Response.json({}, { status: scenario === 'logout' ? 200 : 401 }));
+    const shown = vi.fn();
+    const notice = vi.fn();
+    let handle: ReturnType<typeof connect> | undefined;
+    try {
+      if (scenario === 'clearLibrary') await clearLibrary();
+      else {
+        handle = connect(await openReplica(), shown, notice);
+        if (scenario !== 'refresh 401') await vi.waitFor(() => expect(shown).toHaveBeenCalled());
+        if (scenario === 'session expiry') {
+          vi.spyOn(Date, 'now').mockReturnValue(expires);
+          document.dispatchEvent(new Event('visibilitychange'));
+        } else if (scenario === 'client 401') {
+          await expect(handle.client.session()).rejects.toMatchObject({ status: 401 });
+        } else if (scenario === 'logout') {
+          await handle.logout();
+          expect(notice).toHaveBeenCalledWith('Signed out.');
+        }
+      }
+      await vi.waitFor(async () => expect(await libraryTransaction(db)).toBeUndefined());
+      expect(await countReplicas()).toBe(0);
+    } finally {
+      handle?.stop();
+      db.close();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  },
+);
