@@ -1,0 +1,64 @@
+.workflow, .workflow-surface { position: fixed; inset: 0; height: 100dvh; overflow: clip; }
+.workflow { z-index: 10; background: var(--bg-canvas); }
+.workflow-surface {
+  background: radial-gradient(var(--dot-grid) 1px, transparent 1.2px);
+  touch-action: none;
+  cursor: grab;
+  outline: none;
+}
+.workflow-surface:active, .node-move:active { cursor: grabbing; }
+.workflow-world { position: absolute; transform-origin: 0 0; user-select: none; }
+.workflow-heading, .workflow-tools, .workflow > [role=status], .goal-node, .goal-label {
+  position: absolute;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-floating);
+  cursor: default;
+}
+.workflow-heading, .workflow-tools, .workflow > [role=status] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: var(--radius-lg);
+}
+.workflow-heading { top: 14px; left: 16px; max-width: 56vw; }
+.workflow-heading > button { font-size: 20px; }
+.workflow-heading > div { min-width: 0; width: 320px; }
+.workflow-heading input {
+  width: 100%; border: 0; font-size: 17px; font-weight: 600;
+  background: transparent; padding: 5px 8px; border-radius: var(--radius-sm);
+}
+.workflow-heading nav { white-space: nowrap; overflow-x: auto; }
+.workflow-heading nav button { color: var(--text-secondary); font-size: 12px; padding: 4px 8px; }
+.workflow-heading nav button::after { content: '  /'; }
+.workflow-tools { bottom: 14px; right: 16px; font-size: 13px; }
+.workflow-tools span { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+.workflow-empty { position: absolute; inset: 43% 0 auto; text-align: center; pointer-events: none; color: var(--text-secondary); }
+.workflow > [role=status] { left: 16px; bottom: 70px; padding: 6px 14px; }
+.goal-node { width: 200px; height: 88px; padding: 5px 10px; }
+.goal-node:is(:focus-within, [data-selected=true]) {
+  outline: 2px solid var(--accent-focus);
+  box-shadow: 0 0 0 5px var(--accent-focus-ring);
+}
+.node-open { width: 100%; height: 44px; display: flex; gap: 8px; align-items: center; text-align: left; padding: 4px; }
+.node-open :is(.candy-sticker, span) { width: 30px; flex: none; font-size: 23px; text-align: center; }
+.node-open strong, .goal-label > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.node-actions { display: flex; align-items: center; padding-right: 5px; color: var(--text-secondary); }
+.node-actions small { margin-right: auto; padding: 1px 7px; background: var(--bg-subtle); border-radius: 8px; }
+.node-actions button { padding: 3px 6px; min-width: 28px; }
+.node-move { cursor: grab; }
+.node-output { position: absolute; top: 30px; right: -15px; background: var(--bg-surface); border-radius: 50%; border: 1px solid var(--border-strong); cursor: crosshair; }
+.goal-paths { position: absolute; overflow: visible; color: var(--text-secondary); pointer-events: none; }
+.goal-hit { pointer-events: stroke; stroke: transparent; stroke-width: 18; fill: none; cursor: pointer; }
+.goal-label { transform: translate(-50%, -50%); max-width: 176px; padding: 4px 12px; font-size: 12px; border-radius: 16px; }
+.goal-label:enabled { cursor: pointer; }
+.goal-label small { color: var(--text-secondary); font-size: 11px; }
+.goal-label:enabled:hover, .node-output:enabled:hover { background: var(--bg-subtle); border-color: var(--accent-focus); }
+@media (max-width: 640px) {
+  .workflow-heading { max-width: calc(100vw - 92px); }
+  .palette-entry[data-workflow=true] .palette-trigger { width: 44px; padding: 10px; }
+  .palette-entry[data-workflow=true] :is(span, kbd) { display: none; }
+  .workflow-tools { max-width: calc(100vw - 68px); right: 8px; flex-wrap: wrap; justify-content: end; gap: 0; font-size: 12px; }
+  .workflow-tools button { padding: 6px; }
+}

@@ -73,7 +73,7 @@ export function debugSnapshot({ mode, focusIds }: CanvasState, candidates: numbe
     layoutMs: Math.round(layoutMs), topScore: masked ? 0 : Math.round(topScore * 100) / 100 });
 }
 
-export type Panel = 'Keyboard Shortcuts' | 'Enable synced workspace' | 'Quick Create' | 'Memory Icon settings' | 'Runner' | 'Diagnostics';
+export type Panel = 'Keyboard Shortcuts' | 'Enable synced workspace' | 'Quick Create' | 'Memory Icon settings' | 'Workflow dialog' | 'Diagnostics';
 export type Overlay = Panel | 'Search' | 'Actions' | 'Status' | null;
 
 type Command = { run: () => void; canRun: () => boolean };

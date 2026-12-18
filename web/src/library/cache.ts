@@ -81,6 +81,13 @@ export function restoreWorkspace(snapshot: LibrarySnapshot) {
       workspace.status = saved.status;
       workspace.records = [];
     }
+    if (actions.includes('workspace_list') && (workspace.status === 'ready' || workspace.status === 'empty') && workspace.status === saved.status) {
+      // projectGoal parses edges again and joins only to the restored authorized titles.
+      if (Array.isArray(saved.goalEdges)) workspace.goalEdges = saved.goalEdges;
+      if (actions.includes('workspace_choices') && Array.isArray(saved.choices))
+        workspace.choices = saved.choices.filter(row => row && typeof row.entity_id === 'string' &&
+          typeof row.title === 'string' && row.title.length <= 240 && ['text', 'code', 'entity'].includes(row.kind));
+    }
     return { workspace, draft: validDraft(snapshot.draft, workspace) };
   } catch { return {}; }
 }

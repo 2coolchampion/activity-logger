@@ -207,15 +207,15 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await details(page);
-  await page.getByText(/Customize Candy/).click();
-  await button('Generate Candy').click();
+  await page.getByText(/Customize Memory Icon/).click();
+  await button('Generate Memory Icon').click();
   await expect(page.locator('.center .card-meta .candy-sticker img')).toHaveAttribute('src', /^data:image\/png/);
   await details(page);
-  if (!await button('project').isVisible()) await page.getByText(/Customize Candy/).click();
+  if (!await button('project').isVisible()) await page.getByText(/Customize Memory Icon/).click();
   await button('project').click();
-  await expect(page.locator('.center .source-details')).toContainText('Customize Candy · Locked');
+  await expect(page.locator('.center .source-details')).toContainText('Customize Memory Icon · Locked');
   await details(page);
-  await expect(page.getByText('Customize Candy · Locked')).toBeVisible();
+  await expect(page.getByText('Customize Memory Icon · Locked')).toBeVisible();
   await expect(page.locator('.center .card-meta .candy-sticker')).toHaveAttribute('data-material', 'retro-crt');
   await action(page, 'Memory Icon settings');
   await page.getByLabel('Candidate model').fill('second');
@@ -271,7 +271,7 @@ test('restricted login, lost chat receipt, ordered Peek and logout across tabs',
   await action(page, 'Quick Create');
   await page.getByText('Advanced', { exact: true }).click();
   await page.getByLabel('Source type').selectOption('conversation');
-  await page.getByLabel('Source ID').fill('Field study');
+  await page.getByLabel('Source name').fill('Field study');
   await page.getByLabel(/Ordered turns/).fill(JSON.stringify(children.map(({ role, text }, i) => ({ id: 't' + i, role, text }))));
   await button('Save source').click();
   await button('Retry import').click();
@@ -478,18 +478,12 @@ test('Phase 3 library publishes graph presence and clears focus on blur without 
   expect([sockets, closed]).toEqual([1, 0]);
 });
 
-test('Playbook consent is independent and discovery gates Candy and runner actions', async ({ page }) => {
+test('Automation consent is independent and discovery gates Memory Icon settings without manual execution', async ({ page }) => {
   const expires_at = new Date(Date.now() + 600000).toISOString();
   const item = source('text', 'Trip');
-  const book = crypto.randomUUID(), sensor = crypto.randomUUID(), view_id = crypto.randomUUID();
-  const source_revision = 'a'.repeat(64);
   const actions = ['source_list', 'read_skill', 'candy_status', 'candy_configure', 'candy_set',
     'playbook_preview', 'sensor_refresh'];
-  const view = (name: string) => ({ view_id, slots: [{
-    slot_key: 'runner', status: 'resolved', runner_id: crypto.randomUUID(), name, instructions: null, detail: null,
-  }] });
   let signedIn = false;
-  let refreshes = 0;
   await page.routeWebSocket('**/v2/sync/ws', () => {});
   await page.routeWebSocket(/\/v2\/presence\/ws\?tab=/, () => {});
   await page.route('**/v2/**', route => {
@@ -507,48 +501,26 @@ test('Playbook consent is independent and discovery gates Candy and runner actio
     if (path.endsWith('/source_list')) return send({ items: [item], next: null });
     if (path.endsWith('/candy_status')) return send({ entity_id: crypto.randomUUID(), revision: 1,
       active_model_id: 'current', previous_model_id: 'old', candidate: null, health: 'ready', spent_micros: 0, audit: [] });
-    if (path.endsWith('/playbook_preview')) {
-      expect(request.postDataJSON()).toEqual({ playbook_id: book, scope: 'global', quota: 0 });
-      return send({ revision: 3, source_revision, before: view('First runner'), after: view('Backup runner'),
-        health: 'ready', last_run: null, fact: { source_sensor_id: sensor, verified_at: new Date().toISOString(),
-          stale_after: expires_at, stale: false, quota: 5 + refreshes } });
-    }
-    if (path.endsWith('/sensor_refresh')) {
-      expect(request.postDataJSON()).toEqual({ playbook_id: book, scope: 'global', operation_id: expect.any(String),
-        base_revision: 3, source_revision });
-      refreshes++;
-      return send({ run_id: crypto.randomUUID(), status: 'ready' });
-    }
     return route.abort();
   });
   await page.goto(server.resolvedUrls!.local[0]);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await page.getByLabel('Owner code').fill('test');
-  await page.getByLabel(/Manage Candy/).check();
-  const grant = page.getByLabel(/Allow Playbook execution/);
+  await page.getByLabel(/Manage Memory Icon/).check();
+  const grant = page.getByLabel(/Allow automation execution/);
   await expect(grant).not.toBeChecked();
   await grant.check();
   await button('Sign in').click();
   await details(page);
-  await page.getByText(/Customize Candy/).click();
-  await expect(button('Generate Candy')).toBeDisabled();
+  await page.getByText(/Customize Memory Icon/).click();
+  await expect(button('Generate Memory Icon')).toBeDisabled();
   await expect(button('project')).toBeEnabled();
   await action(page, 'Memory Icon settings');
-  await expect(page.getByText('Set Candy policy')).toBeVisible();
+  await expect(page.getByText('Set Memory Icon policy')).toBeVisible();
   await expect(button('Roll back to old')).toHaveCount(0);
   await expect(button('Run canary')).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await action(page, 'Runner');
-  await page.getByLabel('Playbook ID').fill(book);
-  await button('Shadow preview').click();
-  await expect(page.locator('.runner-views')).toContainText('First runner');
-  await expect(page.locator('.runner-views')).toContainText('Backup runner');
-  await expect(page.getByText(/Quota 5/)).toBeVisible();
-  expect(refreshes).toBe(0);
-  await expect(button('Deploy current View to inbox')).toHaveCount(0);
-  await button('Refresh Sensor').click();
-  await expect(page.getByText(/Quota 6/)).toBeVisible();
-  expect(refreshes).toBe(1);
-  await page.getByLabel('Hypothetical quota').fill('2');
-  await expect(button('Refresh Sensor')).toHaveCount(0);
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('option', { name: /Runner|Playbook/ })).toHaveCount(0);
+  await expect(page.getByLabel(/(Sensor|Policy|View|Playbook) ID/)).toHaveCount(0);
 });

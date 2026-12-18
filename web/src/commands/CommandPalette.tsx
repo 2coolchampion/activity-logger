@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
-import type { AuthorizedCanvasItem } from '@activity-logger/core/layout';
+import { badge, type Summary } from '../goals/goalNavigation';
 import type { actionRegistry } from './actions';
 import './palette.css';
 
@@ -52,7 +52,9 @@ type Props = {
   keysFor: (action: string) => string[];
   query: string;
   change: (value: string) => void;
-  results: AuthorizedCanvasItem[];
+  results: Summary[];
+  picker?: 'Add to Workflow' | 'Connect to…';
+  create?: () => void;
   selected?: string;
   select: (id?: string) => void;
   registry: ReturnType<typeof actionRegistry>;
@@ -79,12 +81,37 @@ export function CommandPalette(props: Props) {
     if (active) document.getElementById(rowId(index))?.scrollIntoView({ block: 'nearest' });
   }, [active, index, mode, selected]);
 
+  const goalCount = search ? results.filter(item => item.kind === 'goal').length : 0;
+  const options = ids.map((id, i) => {
+    const action = actions[i];
+    const item = results[i];
+    const label = search ? item.title : action.label;
+    const hint = search ? item.kind === 'source' ? '#' + item.card.traits[0] : badge(item)
+      : action.hint ?? action.group;
+    return <div key={id} role="option" id={rowId(i)} aria-selected={active === id}
+      aria-label={label} aria-checked={action?.checked} data-checked={action?.checked}
+      onClick={() => search ? choose(id, 'promote') : registry.dispatch(id)}
+      onContextMenu={e => { if (search && !props.picker) { e.preventDefault(); choose(id, 'peek'); } }}>
+      <div className="option-text"><span>{label}</span><small>{hint}</small></div>
+      {search && !props.picker && item.kind !== 'goal' && <>
+        <button aria-label="Peek" onClick={e => { e.stopPropagation(); choose(id, 'peek'); }}>Peek</button>
+        {alongside(id) && <button aria-label="Open alongside"
+          onClick={e => { e.stopPropagation(); choose(id, 'alongside'); }}>Alongside</button>}
+      </>}
+      {action && <>
+        {action.defaultKeys.map(key => <kbd key={key}>{key}</kbd>)}
+        {action.checked !== undefined && <span className="check" aria-label={action.checked ? 'On' : 'Off'}>
+          {action.checked && '✓'}</span>}
+      </>}
+    </div>;
+  });
   return <Modal name="Command palette" close={props.close}>
     <div className="palette-head">
-      <div className="mode-switch" data-mode={mode}>
+      {props.picker ? <strong>{props.picker}</strong> : <div className="mode-switch" data-mode={mode}>
         {(['Search', 'Actions'] as const).map(tab =>
           <button key={tab} aria-pressed={tab === mode} onClick={() => switchMode(tab)}>{tab}</button>)}
-      </div>
+      </div>}
+      {props.create && <button onClick={props.create}>Quick Create</button>}
       {props.help && <button style={{ marginLeft: 'auto' }} onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help">?</button>}
       <button onClick={props.close} aria-label="Close palette"><kbd>Esc</kbd></button>
     </div>
@@ -99,34 +126,18 @@ export function CommandPalette(props: Props) {
         else setDraft(event.target.value);
       }} />
     <div role="listbox" id="command-options" aria-label={mode}>
-      {ids.map((id, i) => {
-        const action = actions[i];
-        const item = results[i];
-        const label = search ? item.title : action.label;
-        return <div key={id} role="option" id={rowId(i)} aria-selected={active === id}
-          aria-label={label} aria-checked={action?.checked} data-checked={action?.checked}
-          onClick={() => search ? choose(id, 'promote') : registry.dispatch(id)}
-          onContextMenu={e => { if (search) { e.preventDefault(); choose(id, 'peek'); } }}>
-          <div className="option-text"><span>{label}</span>
-            <small>{search ? '#' + item.traits[0] : action.hint ?? action.group}</small>
-          </div>
-          {search ? <>
-            <button aria-label="Peek" onClick={e => { e.stopPropagation(); choose(id, 'peek'); }}>Peek</button>
-            {alongside(id) && <button aria-label="Open alongside"
-              onClick={e => { e.stopPropagation(); choose(id, 'alongside'); }}>Alongside</button>}
-          </> : <>
-            {action.defaultKeys.map(key => <kbd key={key}>{key}</kbd>)}
-            {action.checked !== undefined && <span className="check" aria-label={action.checked ? 'On' : 'Off'}>
-              {action.checked && '✓'}</span>}
-          </>}
-        </div>;
-      })}
+      {goalCount > 0 && <div role="group" aria-label="Goals">
+        <h3 className="result-group">Goals</h3>
+        {options.slice(0, goalCount)}
+      </div>}
+      {goalCount > 0 && goalCount < options.length && <h3 className="result-group">Other Entities</h3>}
+      {options.slice(goalCount)}
     </div>
     {!active && <p role="status">{search ? 'No matches' : 'No actions found'}</p>}
     <small className="key-guide">
-      {search && active && <>
+      {search && active && !props.picker && <>
         {props.keysFor('result.open').map(key => <span key={key}>{key} Open　</span>)}
-        {props.keysFor('result.peek').map(key => <span key={key}>{key} Peek　</span>)}
+        {results[index]?.kind !== 'goal' && props.keysFor('result.peek').map(key => <span key={key}>{key} Peek　</span>)}
         {alongside(active) && props.keysFor('result.alongside').map(key => <span key={key}>{key} Alongside</span>)}
       </>}
       {!search && props.keysFor('palette.search').map(key => <span key={key}>{key} Search</span>)}

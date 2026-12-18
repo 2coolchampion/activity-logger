@@ -1,4 +1,4 @@
-import { Client } from 'pg';
+import { op, workspaceFixture } from './workspace-fixture.ts';
 import { beforeEach, describe, expect, test } from 'vitest';
 import {
   actionRegistry,
@@ -7,15 +7,10 @@ import {
   syncActionRegistry,
   WorkspaceValidationError,
   executeAction,
-  graphScopes,
-  workspaceSchemas,
   defaultVerifierSpecs,
   defaultKeymapConfig,
   type WorkspaceKind,
-  type ActionAuthContext,
 } from '../src/index.ts';
-import { PostgresActionStore } from '../src/postgres/index.ts';
-import { runCoreMigrations } from '../src/migrations/index.ts';
 
 test('workspace reads require graph:read and validate UUID cursors, page bounds and Goal selection', () => {
   const names = ['workspace_choices', 'workspace_list', 'workspace_validate'];
@@ -42,65 +37,14 @@ test('workspace write diagnostics never echo unrecognized codes or arbitrary pat
   );
 });
 
-const op = () => ({ operation_id: crypto.randomUUID() });
 const keymap = '#keymap-config';
 const goal = { v: 1, title: 'Travel', icon: 'project' };
 describe('workspace graph', () => {
-  let store: PostgresActionStore, auth: ActionAuthContext;
-  const call = (name: string, input: unknown, caller = auth) =>
-    executeAction(syncActionRegistry, name, input, caller, store);
-  const create = async () => String((await call('entity_create', op())).entity_id);
-  const verifiers = new Map<WorkspaceKind, string>();
-  async function document(trait_name: WorkspaceKind, data: unknown) {
-    const entity_id = await create();
-    await call('edge_create', {
-      ...op(),
-      source_id: entity_id,
-      target_id: verifiers.get(trait_name),
-      relation_type: 'verified_by',
-      props: { contract: 1 },
-    });
-    const input = { ...op(), entity_id, trait_name, data };
-    expect(await call('trait_put', input)).toMatchObject({ status: 'set', revision: 1 });
-    return input;
-  }
-  beforeEach(async (ctx) => {
-    const schema = 'workspace_' + crypto.randomUUID().replaceAll('-', '');
-    const db = new Client({
-      connectionString: process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres',
-    });
-    await db.connect();
-    ctx.onTestFinished(async () => {
-      try {
-        await db.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
-      } finally {
-        await db.end();
-      }
-    });
-    await runCoreMigrations(db, { schema });
-    await db.query('SET search_path TO ' + schema);
-    store = new PostgresActionStore(db, { enabled: () => true });
-    auth = {
-      ...(await store.ensureTenantForOwner('workspace')),
-      actorId: 'owner',
-      transport: 'ui',
-      scopes: graphScopes,
-      excludedEntityIds: [],
-      expiresAtMs: null,
-      revokedAtMs: null,
-      connection: { id: 'test', clientName: 'UI', label: 'test', ownerLabel: null },
-    };
-    await store.upsertConnectionPolicy(auth);
-    for (const [trait_name, schema] of Object.entries({ ...workspaceSchemas, '#secret': {}, '#tag': {} }))
-      await call('schema_apply', { ...op(), trait_name, schema, base_version: 0, sync_policy: 'eager' });
-    for (const data of Object.values(defaultVerifierSpecs)) {
-      const entity_id = await create();
-      await call('trait_put', { ...op(), entity_id, trait_name: '#verifier-spec', data });
-      verifiers.set(data.target, entity_id);
-    }
-  });
+  let fixture: Awaited<ReturnType<typeof workspaceFixture>>;
+  beforeEach(async ctx => { fixture = await workspaceFixture(ctx); });
 
   test('projects linked global documents at one sequence and pages eligible choices', async () => {
+    const { store, auth, call, create, verifiers, document } = fixture;
     const docs = {
       [keymap]: defaultKeymapConfig,
       '#goal': goal,
@@ -176,6 +120,7 @@ describe('workspace graph', () => {
   });
 
   test('both write transports enforce linked rules, meta-schema, positive revisions and stale bases', async () => {
+    const { call, create, verifiers, document } = fixture;
     const { entity_id } = await document(keymap, defaultKeymapConfig);
     const binding = { id: 'one', action: 'palette.actions', keys: ['Alt+J'], when: '' };
     const input = { entity_id, trait_name: keymap, data: defaultKeymapConfig };
@@ -232,6 +177,7 @@ describe('workspace graph', () => {
   });
 
   test('Goal connectors require scoped memberships, reject cycles and protect incident links', async () => {
+    const { auth, call, create, document } = fixture;
     const g = (await document('#goal', goal)).entity_id;
     const child = (await document('#goal', { ...goal, title: 'Child' })).entity_id;
     const jacket = await create();
@@ -295,6 +241,7 @@ describe('workspace graph', () => {
   });
 
   test('ordinary traits treat documents behind an excluded verifier as missing', async () => {
+    const { auth, call, verifiers, document } = fixture;
     const { entity_id } = await document(keymap, defaultKeymapConfig);
     const excluded = { ...auth, excludedEntityIds: [verifiers.get(keymap)!] };
     const tag = { trait_name: '#tag', data: {} };
@@ -314,6 +261,7 @@ describe('workspace graph', () => {
   });
 
   test('non-strict entity_update returns the missing receipt for a hidden document', async () => {
+    const { store, auth, verifiers, document } = fixture;
     const { entity_id } = await document(keymap, defaultKeymapConfig);
     const excluded = { ...auth, excludedEntityIds: [verifiers.get(keymap)!] };
     for (const id of [crypto.randomUUID(), entity_id]) {
@@ -325,6 +273,7 @@ describe('workspace graph', () => {
   });
 
   test('a hidden verifier masks its dependents before reads, retries and conflicts', async () => {
+    const { store, auth, call, verifiers, document } = fixture;
     const original = await document(keymap, defaultKeymapConfig);
     const verifier = verifiers.get(keymap)!;
     const { operation_id: _, ...candidate } = original;
@@ -355,6 +304,7 @@ describe('workspace graph', () => {
   });
 
   test('secret Spans and denied scopes remove candidates before the limit', async () => {
+    const { auth, call, create, document } = fixture;
     const hidden = await create();
     await call('text_patch', {
       ...op(),

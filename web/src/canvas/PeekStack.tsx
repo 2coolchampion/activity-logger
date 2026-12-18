@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { AuthorizedCanvasItem } from '@activity-logger/core/layout';
+import type { Summary } from '../goals/goalNavigation';
 
 type Action = { open: string } | { depth: number } | { allowed: (id: string) => boolean } | 'escape' | 'promote';
 export function peekPath(path: string[], action: Action) {
@@ -34,8 +34,8 @@ export function usePeeks() {
 }
 
 export function PeekStack({ peeks, items, promote, children }: {
-  peeks: ReturnType<typeof usePeeks>; items: AuthorizedCanvasItem[];
-  promote: (id: string) => void; children: (item: AuthorizedCanvasItem) => ReactNode;
+  peeks: ReturnType<typeof usePeeks>; items: Summary[];
+  promote: (id: string) => void; children: (item: Summary) => ReactNode;
 }) {
   const stack = useRef<HTMLDivElement>(null);
   const depth = items.length;
@@ -56,7 +56,9 @@ export function PeekStack({ peeks, items, promote, children }: {
       </header>
       <h2>{item.title}</h2>
       {children(item)}
-      <button onClick={() => { peeks.move('promote'); promote(item.entityId); }}>Promote to Center Focus</button>
+      {(item.kind === 'goal' || item.kind === 'source') &&
+        <button onClick={() => { peeks.move('promote'); promote(item.entityId); }}>
+          {item.kind === 'goal' ? 'Open Goal' : 'Promote to Center Focus'}</button>}
     </section>)}
   </div>;
 }

@@ -25,6 +25,8 @@ Activity Logger has one domain context across Android, the Worker and the planne
 
 ### Spatial workspace
 
+- [0018 · Share navigation and commands across Spatial Canvas and Workflows](../adr/0018-workspace-interactions.md)
+
 - [0011 · Keep spatial layout independent of rendering and storage](../adr/0011-canvas.md)
 - [0012 · Keep live focus outside the durable graph](../adr/0012-presence.md)
 

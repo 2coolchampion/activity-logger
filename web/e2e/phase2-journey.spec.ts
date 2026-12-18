@@ -7,7 +7,7 @@ let servers: Awaited<ReturnType<typeof startGraphServers>>;
 test.beforeAll(async () => { servers = await startGraphServers(); });
 test.afterAll(async () => { await servers?.stop(); });
 
-test('Canvas imports ordered chat turns, persists Candy and retrieves the matching turn', async ({ page }) => {
+test('Canvas imports ordered chat turns, persists Memory Icon and retrieves the matching turn', async ({ page }) => {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const turns = [
     { id: 'question', role: 'user', text: 'Where do we meet?' },
@@ -17,11 +17,21 @@ test('Canvas imports ordered chat turns, persists Candy and retrieves the matchi
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await expect(page.getByRole('status')).toHaveText('Sign in to open your workspace.');
   await page.getByLabel('Owner code').fill(servers.code);
+  await expect(page.getByLabel(/Allow automation execution/)).not.toBeChecked();
+  await expect(page.getByLabel(/Manage Memory Icon/)).not.toBeChecked();
   await button('Sign in').click();
+  await expect(page.locator('.palette-trigger')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('option', { name: /Runner|Playbook/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await action(page, 'Memory Icon settings');
+  await expect(page.getByText('No Memory Icon policy configured.')).toBeVisible();
+  await expect(page.getByText('Set Memory Icon policy')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await action(page, 'Quick Create');
   await page.getByText('Advanced', { exact: true }).click();
   await page.getByLabel('Source type').selectOption('conversation');
-  await page.getByLabel('Source ID').fill('River trip');
+  await page.getByLabel('Source name').fill('River trip');
   await page.getByLabel(/Ordered turns/).fill(JSON.stringify(turns));
   const imported = page.waitForResponse('**/v2/actions/import_chat');
   await button('Save source').click();
@@ -33,11 +43,11 @@ test('Canvas imports ordered chat turns, persists Candy and retrieves the matchi
   );
 
   await details(page);
-  await page.getByText('Customize Candy · Unlocked').click();
+  await page.getByText('Customize Memory Icon · Unlocked').click();
   await button('project').click();
-  await expect(page.locator('.center .source-details')).toContainText('Customize Candy · Locked');
+  await expect(page.locator('.center .source-details')).toContainText('Customize Memory Icon · Locked');
   await details(page);
-  await expect(page.getByText('Customize Candy · Locked')).toBeVisible();
+  await expect(page.getByText('Customize Memory Icon · Locked')).toBeVisible();
 
   const listed = page.waitForResponse('**/v2/actions/source_list');
   await page.reload();

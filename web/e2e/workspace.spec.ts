@@ -261,7 +261,7 @@ test('a conflict refreshes the comparison and requires explicit replacement cons
   await action(page, 'Quick Create');
   await page.getByLabel('Source text').fill('Revised');
   await page.getByText('Advanced', { exact: true }).click();
-  await page.getByLabel('Source ID').fill('Alpha');
+  await page.getByLabel('Source name').fill('Alpha');
   await page.getByLabel('Version', { exact: true }).fill('3');
   const consent = page.getByLabel('Replace this version');
   await consent.check();

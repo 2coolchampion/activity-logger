@@ -38,5 +38,3 @@
 .source-links button { text-align: left; }
 .source-details { font-size: 13px; }
 .source-details small { display: block; }
-.runner-views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-.runner-views :is(span, small) { display: block; white-space: pre-wrap; }

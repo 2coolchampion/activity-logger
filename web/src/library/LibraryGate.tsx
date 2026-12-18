@@ -504,10 +504,10 @@ export default function LibraryGate({ children }: { children: (library: Library)
     }}>
       <label>Owner code<input type="password" name="code" required /></label>
       <label><input type="checkbox" name="media" /> Allow private media uploads</label>
-      <label><input type="checkbox" name="providers" /> Allow Workers AI and Google Gemini to process permitted text, media and queries. Candy may incur charges.</label>
-      <label><input type="checkbox" name="admin" /> Manage Candy prompts, spending and models</label>
-      <label><input type="checkbox" name="playbooks" /> Allow Playbook execution, including Sensor refresh,
-        deployment and eligible Candy generation and canaries</label>
+      <label><input type="checkbox" name="providers" /> Allow Workers AI and Google Gemini to process permitted text, media and queries. Memory Icon generation may incur charges.</label>
+      <label><input type="checkbox" name="admin" /> Manage Memory Icon prompts, spending and models</label>
+      <label><input type="checkbox" name="playbooks" /> Allow automation execution, including Sensor refresh and skill deployment</label>
+      <p>Execution also permits eligible Memory Icon generation and canaries with separate media, provider and administration consent.</p>
       <p>Offline access lasts until this session expires and reflects the last authorized sync.</p>
       <button className="primary">Sign in</button>
     </form>}

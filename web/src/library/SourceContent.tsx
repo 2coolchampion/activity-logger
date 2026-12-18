@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { Phase2Item } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
-import { CandyEditor } from './Candy';
+import { MemoryIconEditor } from './Candy';
 import { Media } from './Media';
 import { failure } from './client';
 import { facets, facetToken, title } from './projection';
@@ -52,7 +52,7 @@ export function SourceContent({ library, item, masked, open, filter }: Props & {
           } catch (error) { setMessage(failure(error)); }
           finally { setBusy(false); }
         }}>{item.status === 'failed' || item.status === 'pending' ? 'Retry enrichment' : 'Refresh enrichment'}</button>}
-        <CandyEditor item={item} library={library} />
+        <MemoryIconEditor item={item} library={library} />
       </>}
     </details>
     {message && <p role="alert">{message}</p>}

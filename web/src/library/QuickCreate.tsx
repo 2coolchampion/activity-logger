@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ActionConflictError } from '@activity-logger/core';
+import { prepareDocument, verifierFor, type DocumentKind } from '../goals/writes';
 import type { Library } from './LibraryGate';
 import { failure } from './client';
 import { uploadMime } from './upload';
@@ -16,9 +17,58 @@ function validate(files: File[]) {
   return '';
 }
 
-export function QuickCreate({ library, files = [], done }: {
-  library: Library; files?: File[]; done: (id: string) => void;
-}) {
+type Props = {
+  library: Library; files?: File[]; done: (id: string, kind?: DocumentKind) => void;
+  member?: boolean; initialKind?: DocumentKind;
+};
+
+export function QuickCreate(props: Props) {
+  const { library, done, member } = props;
+  const [kind, choose] = useState<DocumentKind | undefined>(props.initialKind);
+  const [title, setTitle] = useState('');
+  const [busy, saving] = useState(false);
+  const [error, report] = useState('');
+  const pending = useRef<ReturnType<typeof prepareDocument>>(undefined);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const verifier = kind && verifierFor(library.workspace, kind);
+  const label = kind === '#goal' ? 'Goal' : 'Condition';
+  const available = library.online && library.actions.includes('entity_create');
+  return <>
+    {(kind || (available && verifierFor(library.workspace, '#goal'))) && <div className="actions">
+      {([undefined, '#goal', '#condition'] as const).map(value =>
+        <button key={value ?? 'text'} disabled={busy} aria-pressed={kind === value} onClick={() => {
+          choose(value); setTitle(''); report(''); pending.current = undefined;
+        }}>{value === '#goal' ? 'Goal' : value ? 'Condition' : 'Text Note'}</button>)}
+    </div>}
+    {!kind ? <SourceForm {...props} /> : <form className="library-form" onSubmit={async e => {
+      e.preventDefault();
+      if (!available || !verifier || !library.workspace || busy || !title.trim()) return;
+      saving(true);
+      try {
+        pending.current ??= prepareDocument(kind, title.trim(), verifier);
+        const receipt = await pending.current(library.workspaceClient(library.workspace.partition));
+        if (mounted.current) done(receipt.entity_id, kind);
+        await library.reloadWorkspace();
+      } catch {
+        report('Could not save. Check the title, permissions and connection before retrying.');
+      } finally { saving(false); }
+    }}>
+      <label>{label} title<input autoFocus data-initial="" required disabled={busy} value={title}
+        maxLength={kind === '#goal' ? 120 : 240} onChange={e => {
+          setTitle(e.target.value); report(''); pending.current = undefined;
+        }} /></label>
+      {error && <p role="alert">{error}</p>}
+      <button className="primary" disabled={!verifier || !available || !title.trim() || busy}>
+        {busy ? 'Saving…' : 'Create ' + label + (member ? ' and add' : '')}</button>
+    </form>}
+  </>;
+}
+
+function SourceForm({ library, files = [], done, member }: Props) {
   const [file, setFile] = useState(() => validate(files) ? undefined : files[0]);
   const [kind, setKind] = useState(file ? 'media' : 'text');
   const [body, setBody] = useState('');
@@ -55,7 +105,7 @@ export function QuickCreate({ library, files = [], done }: {
     setReviewed(undefined);
   }
   function attach(list: File[]) {
-    if (busy) return;
+    if (busy || member) return;
     edit();
     const error = validate(list);
     setFileError(error);
@@ -107,25 +157,29 @@ export function QuickCreate({ library, files = [], done }: {
           rows={6} required value={body} onChange={e => { edit(); setBody(e.target.value); }}
           maxLength={kind === 'text' ? 131072 : undefined}
           placeholder={kind === 'conversation' ? '[{"id":"t1","role":"user","text":"Hello"}]' : 'Write a note, paste or drop a file…'} />}
-      <label className="file-picker">Attach file<input aria-label="Original file" type="file"
+      {!member && <><label className="file-picker">Attach file<input aria-label="Original file" type="file"
         accept="image/png,image/jpeg,image/webp,image/avif,image/jxl,.jxl,.m4a,audio/mp4,audio/x-m4a"
         onChange={e => { attach(Array.from(e.target.files ?? [])); e.target.value = ''; }} /></label>
       <details>
         <summary>Advanced</summary>
-        <label>Source type<select value={kind} onChange={e => { edit(); setKind(e.target.value); }}>
+        <label>Source type<select value={kind} onChange={e => { edit(); setName(''); setKind(e.target.value); }}>
           <option value="text">Text</option>
           <option value="conversation">Conversation</option>
           <option value="media">Image or voice</option>
-          {library.actions.includes('text_read') && <option value="existing">Existing graph text</option>}
+          {library.actions.includes('text_read') && library.workspace?.choices && <option value="existing">Existing graph text</option>}
         </select></label>
-        <label>{lookup ? 'Entity ID' : 'Source ID'}<input value={name} maxLength={256} required={lookup}
-          placeholder={lookup ? '' : 'Generated automatically'} onChange={e => { edit(); setName(e.target.value); }} /></label>
+        {lookup ? <label>Existing text<select required value={name} onChange={e => { edit(); setName(e.target.value); }}>
+          <option value="">Choose text</option>
+          {library.workspace?.choices?.filter(row => row.kind !== 'entity').map(row =>
+            <option key={row.entity_id} value={row.entity_id}>{row.title}</option>)}
+        </select></label> : <label>Source name<input value={name} maxLength={256}
+          placeholder="Generated automatically" onChange={e => { edit(); setName(e.target.value); }} /></label>}
         {!lookup && <>
           <label>Version<input value={version} maxLength={256} required onChange={e => { edit(); setVersion(e.target.value); }} /></label>
           <label>Captured locally · defaults to now<input type="datetime-local" step="1"
             value={captured} onChange={e => { edit(); setCaptured(e.target.value); }} /></label>
         </>}
-      </details>
+      </details></>}
       {existing && !pending.current && <>
         <p>Current version {existing.source_version} · Revision {existing.revision}. Enter a new version to replace it.</p>
         <label><input type="checkbox" checked={confirmed === existing.revision}
@@ -133,7 +187,7 @@ export function QuickCreate({ library, files = [], done }: {
       </>}
       {lookup && reviewed && <p>Entity revision {reviewed.base_revision} · Text revision {reviewed.text_revision}</p>}
       {!permitted && <p>Connect with permission to save this source type.</p>}
-      <button className="primary" disabled={!canSave}>{busy ? 'Saving…' : lookup && compare && !reviewed ? 'Compare revisions' : message ? 'Retry import' : 'Save source'}</button>
+      <button className="primary" disabled={!canSave}>{busy ? 'Saving…' : lookup && compare && !reviewed ? 'Compare revisions' : message ? 'Retry import' : member ? 'Create Note and add' : 'Save source'}</button>
     </fieldset>
     {(fileError || message) && <p role="alert">{fileError || message}</p>}
   </form>;

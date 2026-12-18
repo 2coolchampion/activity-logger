@@ -10,6 +10,7 @@ interface Canvas {
   masked: boolean;
   graph: ReadonlyMap<string, unknown>;
   enabled: boolean;
+  workflow?: boolean;
   focus(ids: string[]): void;
 }
 
@@ -32,8 +33,9 @@ export function useCanvasPresence(canvas: Canvas) {
   const publish = useRef<(immediate: boolean) => void>(() => {});
   useLayoutEffect(() => {
     const changedPrivacy = current.current.masked !== canvas.masked;
+    const changedView = current.current.workflow !== canvas.workflow;
     current.current = canvas;
-    publish.current(changedPrivacy);
+    publish.current(changedPrivacy || changedView);
   });
   useLayoutEffect(() => {
     if (!canvas.enabled) return;

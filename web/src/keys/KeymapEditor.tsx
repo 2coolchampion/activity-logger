@@ -76,7 +76,7 @@ function DuplicateRepair({ library, close }: Props) {
 }
 
 const editable = actionCatalog.filter(a => !a.reserved &&
-  !['Workflow', 'Help'].includes(a.category));
+  a.category !== 'Help');
 const categories = ['All', ...new Set(editable.map(a => a.category))];
 
 function Recorder({ label, keys, change }: { label: string; keys: string[]; change: (keys: string[]) => void }) {
