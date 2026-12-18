@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import type { AuthorizedCanvasItem } from '@activity-logger/core/layout';
 import type { actionRegistry } from './actions';
 import './palette.css';
@@ -45,6 +45,11 @@ export function Modal({ name, close, children }: { name: string; close: () => vo
 type Props = {
   mode: Mode;
   switchMode: (mode: Mode) => void;
+  draft: string;
+  setDraft: (value: string) => void;
+  help?: () => void;
+  hints?: ReactNode;
+  keysFor: (action: string) => string[];
   query: string;
   change: (value: string) => void;
   results: AuthorizedCanvasItem[];
@@ -59,15 +64,14 @@ type Props = {
 export function CommandPalette(props: Props) {
   const { mode, switchMode, query, results, registry, choose, alongside } = props;
   const search = mode === 'Search';
-  const [draft, setDraft] = useState('');
-  const [actionId, setActionId] = useState<string>();
+  const { draft, setDraft } = props;
   const input = useRef<HTMLInputElement>(null);
   const actions = search ? [] : registry.match(draft);
   const ids = search ? results.map(item => item.entityId) : actions.map(action => action.id);
-  const selected = search ? props.selected : actionId;
+  const selected = props.selected;
   const index = Math.max(0, ids.indexOf(selected ?? ''));
   const active = ids[index];
-  const select = search ? props.select : setActionId;
+  const select = props.select;
   const rowId = (n: number) => 'command-option-' + n;
   useLayoutEffect(() => { input.current?.focus(); }, [mode]);
   useLayoutEffect(() => {
@@ -81,6 +85,7 @@ export function CommandPalette(props: Props) {
         {(['Search', 'Actions'] as const).map(tab =>
           <button key={tab} aria-pressed={tab === mode} onClick={() => switchMode(tab)}>{tab}</button>)}
       </div>
+      {props.help && <button style={{ marginLeft: 'auto' }} onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help">?</button>}
       <button onClick={props.close} aria-label="Close palette"><kbd>Esc</kbd></button>
     </div>
     <input ref={input} data-initial="" role="combobox" aria-label={search ? 'Search canvas' : 'Filter actions'}
@@ -92,17 +97,6 @@ export function CommandPalette(props: Props) {
         select(undefined);
         if (search) props.change(event.target.value);
         else setDraft(event.target.value);
-      }}
-      onKeyDown={event => {
-        if (event.nativeEvent.isComposing || !active) return;
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          select(ids[(index + (event.key === 'ArrowDown' ? 1 : -1) + ids.length) % ids.length]);
-        } else if (event.key === 'Enter' && !event.repeat) {
-          if (!search) registry.dispatch(active);
-          else if (!event.altKey || alongside(active))
-            choose(active, event.altKey ? 'alongside' : event.shiftKey ? 'peek' : 'promote');
-        } else return;
-        event.preventDefault();
       }} />
     <div role="listbox" id="command-options" aria-label={mode}>
       {ids.map((id, i) => {
@@ -129,7 +123,14 @@ export function CommandPalette(props: Props) {
       })}
     </div>
     {!active && <p role="status">{search ? 'No matches' : 'No actions found'}</p>}
-    {search && active && <small className="key-guide">↵ Open　 ⇧ ↵ Peek {alongside(active) && '　 Alt ↵ Alongside'}</small>}
-    {!search && <small className="key-guide">{modifier()} /　Search</small>}
+    <small className="key-guide">
+      {search && active && <>
+        {props.keysFor('result.open').map(key => <span key={key}>{key} Open　</span>)}
+        {props.keysFor('result.peek').map(key => <span key={key}>{key} Peek　</span>)}
+        {alongside(active) && props.keysFor('result.alongside').map(key => <span key={key}>{key} Alongside</span>)}
+      </>}
+      {!search && props.keysFor('palette.search').map(key => <span key={key}>{key} Search</span>)}
+    </small>
+    {props.hints}
   </Modal>;
 }

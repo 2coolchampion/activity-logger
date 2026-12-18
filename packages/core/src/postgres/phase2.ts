@@ -1,3 +1,4 @@
+import { workspaceList, workspaceValidate, workspaceChoices } from './workspace.ts';
 import type { Client } from 'pg';
 import {
   canonicalJson,
@@ -63,6 +64,9 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
     });
   }
   async function dispatch({ name, input: i }: Phase2Request, g: PhaseGraph, prepared?: unknown) {
+    if (name === 'workspace_list') return workspaceList(db, g.auth, i);
+    if (name === 'workspace_validate') return workspaceValidate(db, g.auth, i);
+    if (name === 'workspace_choices') return workspaceChoices(db, g.auth, i);
     if (name === 'media_stage') return stage(g, p, i);
     if (name === 'import_text' || name === 'import_chat' || name === 'media_finalize')
       return ingest(g, p, i, prepared);

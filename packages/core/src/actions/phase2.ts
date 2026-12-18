@@ -1,3 +1,4 @@
+import { WorkspaceKind, GoalLinkProps, GoalMemberProps, workspaceDtos } from '../workspace/contracts.ts';
 import { z } from 'zod';
 import {
   ActionForbiddenError,
@@ -154,9 +155,60 @@ function action<const N extends string, I extends Strict, O extends Strict>(
 const read = ['graph:read'] as const;
 const write = ['graph:write'] as const;
 const both = [...read, ...write] as const;
+const workspaceTrait = z.enum(['#verifier-spec', ...WorkspaceKind.options]);
+const workspacePage = { after: id.optional(), limit: z.int().min(1).max(25).default(25) };
+const cursor = { next: id.nullable(), seq: z.int().nonnegative() };
+const diagnostics = z.array(z.strictObject({
+  path: z.string(), code: z.string(), message: z.string(), relatedPath: z.string().optional(),
+})).max(32);
+const workspaceDocument = z.strictObject({
+  entity_id: id, trait_name: workspaceTrait, revision,
+  data: z.union(Object.values(workspaceDtos)).nullable(),
+  schema_version: revision, active_version: revision,
+  schema_status: z.enum(['compatible', 'needs_repair']), diagnostics,
+  verifier_id: id.nullable(), verifier_revision: revision.nullable(), link_revision: revision.nullable(),
+});
+const goalEdge = {
+  source_id: id, target_id: id, scope: z.string(), sort_order: z.int32(), edge_id: id, revision,
+};
+const goalMember = z.strictObject({
+  ...goalEdge, relation_type: z.literal('goal_member'), props: GoalMemberProps,
+  links: z.array(z.strictObject({ ...goalEdge, relation_type: z.literal('goal_link'), props: GoalLinkProps })),
+});
 export const phase2ActionModule = {
   id: 'phase2',
   actions: [
+    action(
+      'workspace_list',
+      'Page visible workspace documents or Goal members. Repeat the same page with after_edge while next_edge is present.',
+      z.strictObject({
+        ...workspacePage,
+        kind: z.enum([...workspaceTrait.options, 'goal-members']),
+        goal_id: id.optional(),
+        after_edge: id.optional(),
+      }).refine(i => i.kind === 'goal-members' ? !!i.goal_id : !i.after_edge),
+      z.strictObject({
+        ...cursor, records: z.array(z.union([workspaceDocument, goalMember])), next_edge: id.optional(),
+      }),
+      read,
+    ),
+    action(
+      'workspace_validate',
+      'Check a proposed workspace document against its current visible verifier.',
+      z.strictObject({ entity_id: id, trait_name: workspaceTrait, data: z.json() }),
+      z.strictObject({ valid: z.boolean(), diagnostics }),
+      read,
+    ),
+    action(
+      'workspace_choices',
+      'Find visible non-source Entities for a Goal by title.',
+      z.strictObject({ ...workspacePage, query: z.string().max(256).regex(/^[^\u0000]*$/) }),
+      z.strictObject({
+        ...cursor,
+        records: z.array(z.strictObject({ entity_id: id, kind: z.enum(['entity', 'text', 'code']), title: z.string().max(240) })),
+      }),
+      read,
+    ),
     action(
       'import_text',
       'Import a versioned text source.',

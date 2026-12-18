@@ -1,3 +1,6 @@
+import { workspaceVisibility, visibleDocument, isWorkspaceEdge, isWorkspaceTrait } from './workspace-visibility.ts';
+import { checkWorkspaceAccess, validateWorkspaceWrite } from './workspace.ts';
+export { workspaceList, workspaceValidate, workspaceChoices } from './workspace.ts';
 import {phase3Store} from './phase3.ts';
 export { cleanExpiredPublications } from './phase2-cleanup.ts';
 import type { Phase2Provider, MediaVariant } from '../index.ts';
@@ -74,6 +77,14 @@ export class PostgresActionStore implements ActionStore {
   get syncSeq() {
     return this.writer.seq;
   }
+  async checkWorkspaceReplay(auth: ActionAuthContext, key: Record<string, unknown>, ids?: string[]) {
+    if (!ids && !isWorkspaceTrait(key.trait_name) && !isWorkspaceEdge(key.relation_type)) return;
+    await lockSequence(this.db, auth.tenantId);
+    await checkWorkspaceAccess(this.db, auth, key, { deletedIds: ids });
+  }
+  validateWorkspaceWrite(auth: ActionAuthContext, input: Record<string, unknown>, existing: boolean, deleting = false) {
+    return validateWorkspaceWrite(this.db, auth, input, existing, deleting);
+  }
   async prepareMutation(...args: Parameters<SyncWriter['prepare']>) {
     await this.writer.prepare(...args);
     const [auth, input] = args;
@@ -119,8 +130,8 @@ export class PostgresActionStore implements ActionStore {
     this.graphRead = {
       entities: async (auth: ActionAuthContext, ids: string[]) => {
         const { rows } = await db.query<Row>(
-          `SELECT ${entityFields} FROM entities e
-           WHERE tenant_id=$1 AND ${allowed('e')} AND entity_id=ANY($4::uuid[])
+          `${workspaceVisibility} SELECT ${entityFields} FROM entities e
+           WHERE tenant_id=$1 AND ${visibleDocument} AND ${allowed('e')} AND entity_id=ANY($4::uuid[])
            ORDER BY array_position($4,entity_id)`,
           [...permissions(auth), ids],
         );
@@ -350,11 +361,12 @@ export class PostgresActionStore implements ActionStore {
     return entity(result.rows[0]!);
   }
 
-  async findEntity(tenant: string, id: string, lock: boolean) {
+  async findEntity(tenant: string, id: string, lock: boolean, auth?: ActionAuthContext) {
+    const match = auth ? 'entity_id=$3 AND ' + visibleDocument : 'entity_id=$2';
     const result = await this.db.query<Row>(
-      `SELECT ${entityFields} FROM entities e
-      WHERE tenant_id=$1 AND entity_id=$2 AND ${graphVisible('e')} AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`,
-      [tenant, id],
+      `${auth ? workspaceVisibility : ''} SELECT ${entityFields} FROM entities e
+      WHERE tenant_id=$1 AND ${match} AND ${graphVisible('e')} AND deleted_at IS NULL ${lock ? 'FOR UPDATE' : ''}`,
+      auth ? [tenant, auth.excludedEntityIds, id] : [tenant, id],
     );
     return result.rows[0] && entity(result.rows[0]);
   }

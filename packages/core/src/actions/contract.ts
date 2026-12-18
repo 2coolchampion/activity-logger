@@ -43,6 +43,30 @@ export class ActionValidationError extends ActionError {
     super(400, 'invalid_input', 'Invalid action input.');
   }
 }
+// Messages cross both transport boundaries. Only fixed diagnostic codes and
+// closed DTO field paths may be included, never values or schema property names.
+const workspaceCodes = new Set([
+  'INVALID_SHAPE', 'UNSAFE_INPUT', 'INVALID_RULES', 'INVALID_SCHEMA', 'TARGET_MISMATCH',
+  'SCHEMA_MISMATCH', 'UNKNOWN_ACTION', 'UNKNOWN_COMPONENT', 'INVALID_STATE', 'DUPLICATE_ACTION',
+  'DUPLICATE_ID', 'INVALID_FIXTURE', 'UNSAFE_STEP', 'RESERVED_CHORD', 'INVALID_CHORD', 'OVERLAP',
+  'UNSATISFIABLE', 'INVALID_WHEN', 'UNKNOWN_CONTEXT', 'INVALID_TITLE', 'INVALID_EDGE',
+  'MISSING_MEMBER', 'GOAL_CYCLE', 'INVALID_SCOPE', 'RECORD_IN_USE', 'DUPLICATE_DOCUMENT',
+  'DUPLICATE_LINK', 'INCIDENT_LINK', 'BASE_REVISION_REQUIRED', 'INVALID_VISIBILITY',
+]);
+const workspacePaths = [
+  /^(v|target|contract|schema|profile|title|icon|componentId|why|slug|summary|released|group|flow|order|kind|defaultMode|fixture)$/,
+  /^(actions|components|rules)(\[\d{1,3}\])?$/,
+  /^bindings(\[\d{1,3}\](\.(id|action|keys(\[\d\])?|when))?)?$/,
+  /^states(\[\d{1,2}\](\.(id|meaning))?)?$/,
+  /^steps(\[\d{1,2}\](\.(target|action|input|prompt|expect|fill))?)?$/,
+];
+export class WorkspaceValidationError extends ActionError {
+  constructor(code: string, path = '$') {
+    const safeCode = workspaceCodes.has(code) ? code : 'INVALID_RECORD';
+    const safePath = workspacePaths.some(pattern => pattern.test(path)) ? path : '$';
+    super(400, 'invalid_workspace', safeCode + ' at ' + safePath);
+  }
+}
 export class ActionConflictError extends ActionError {
   readonly details?: ConflictDetails;
   constructor(message: string, details?: ConflictDetails) {
@@ -66,6 +90,7 @@ export interface ReplayMeta {
   entityIds?: string[];
   slotKey?: string;
   sawSecret?: boolean;
+  workspace?: boolean;
 }
 export interface Operation {
   compoundMutation?: boolean;
@@ -81,6 +106,10 @@ export interface ActionStore
   phase2?: import('./phase2.ts').Phase2Store;
   phase3?: import("./phase3.ts").Phase3Store;
   containers?: ContainerActionStore;
+  validateWorkspaceWrite?(
+    auth: ActionAuthContext, input: Record<string, unknown>, existing: boolean, deleting?: boolean,
+  ): Promise<void>;
+  checkWorkspaceReplay?(auth: ActionAuthContext, key: Record<string, unknown>, ids?: string[]): Promise<void>;
   prepareMutation?(auth: ActionAuthContext, input: Record<string, unknown>, strict: boolean): Promise<void>;
   deleteRecord?(
     tenant: string,

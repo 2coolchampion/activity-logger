@@ -1,3 +1,4 @@
+import { workspaceVisibility, visibleTrait } from './workspace-visibility.ts';
 import type { Client } from 'pg';
 import type { TraitActionStore } from '../index.ts';
 import { parseScopeKey } from '../scope-key.ts';
@@ -54,7 +55,7 @@ export function traitStore(db: Client): Traits {
     },
     async read(auth, filter) {
       const params: unknown[] = [...permissions(auth), filter.scopes, filter.include_lazy];
-      const where = [traitVisibility, '($4::text[] IS NULL OR t.scope_key=ANY($4))'];
+      const where = [traitVisibility, visibleTrait, '($4::text[] IS NULL OR t.scope_key=ANY($4))'];
       if (filter.entity_ids) where.push('t.entity_id=ANY($' + params.push(filter.entity_ids) + '::uuid[])');
       if (filter.trait_names)
         where.push('t.trait_name=ANY($' + params.push(filter.trait_names) + '::text[])');
@@ -70,7 +71,7 @@ export function traitStore(db: Client): Traits {
         stale_after: Date | null;
       };
       const { rows } = await db.query<DbRow>(
-        `SELECT t.entity_id,t.trait_name,t.scope_key AS scope,t.schema_version,t.revision,t.is_secret,
+        `${workspaceVisibility} SELECT t.entity_id,t.trait_name,t.scope_key AS scope,t.schema_version,t.revision,t.is_secret,
          ${protectedData} AS protected_data,
          t.verified_at,t.stale_after,t.source_sensor_id,s.active_version,s.sync_policy,
          CASE WHEN $5::boolean OR s.sync_policy='eager' THEN t.data_jsonb END AS data,

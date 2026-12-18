@@ -1,3 +1,4 @@
+import { workspaceVisibility, visibleEdge } from './workspace-visibility.ts';
 import type { Client } from 'pg';
 import type { EdgeActionStore } from '../index.ts';
 import { parseScopeKey } from '../scope-key.ts';
@@ -64,12 +65,12 @@ export function edgeStore(db: Client): EdgeActionStore['edges'] {
             ? outgoing
             : incoming;
       const { rows } = await db.query(
-        `SELECT l.edge_id,l.source_id,l.target_id,l.scope_id AS scope,l.relation_type,
+        `${workspaceVisibility} SELECT l.edge_id,l.source_id,l.target_id,l.scope_id AS scope,l.relation_type,
          l.sort_order,l.props_jsonb AS props,l.is_secret,l.revision::float8 AS revision
          FROM edges l JOIN entities e ON e.tenant_id=l.tenant_id AND e.entity_id=l.source_id
          JOIN entities t ON t.tenant_id=l.tenant_id AND t.entity_id=l.target_id
          LEFT JOIN entities c ON c.tenant_id=l.tenant_id AND c.entity_id=l.scope_entity_id
-         WHERE l.tenant_id=$1 AND ${lookup} AND ${allowed('e')} AND ${allowed('t')}
+         WHERE l.tenant_id=$1 AND ${lookup} AND ${visibleEdge} AND ${allowed('e')} AND ${allowed('t')}
          AND ($3 OR NOT l.is_secret) AND (l.scope_entity_id IS NULL OR ${allowed('c')})
          AND l.scope_id=ANY($5::text[]) AND ($6::text[] IS NULL OR l.relation_type=ANY($6))
          AND NOT (l.edge_id=ANY($7::uuid[])) ORDER BY l.sort_order,l.target_id,l.edge_id LIMIT $8`,

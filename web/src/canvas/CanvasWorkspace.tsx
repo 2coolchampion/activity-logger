@@ -16,19 +16,21 @@ import { QuickCreate } from '../library/QuickCreate';
 import { facets, facetToken } from '../library/projection';
 import { mergeSearch } from '../library/search';
 import { useMatches, useOfflineMatches } from '../library/useMatches';
-import { useActions, debugSnapshot, type Action, type Overlay } from '../commands/actions';
-import { CommandPalette, Modal, mac, modifier } from '../commands/CommandPalette';
+import { useActions, keyCommands, debugSnapshot, type Action, type Overlay } from '../commands/actions';
+import { CommandPalette, Modal, modifier } from '../commands/CommandPalette';
 import { StatusPill } from '../commands/StatusPill';
 import { getTheme, setTheme, subscribeTheme, themes } from '../theme';
+import { contextFor, editing } from '../keys/context';
+import { useKeymap } from '../keys/useKeymap';
+import { WhichKey } from '../keys/WhichKey';
+import { KeyDebugger } from '../keys/KeyDebugger';
+import { KeymapEditor, EnableWorkspace } from '../keys/KeymapEditor';
+import { activeMap } from '../workspace/documents';
 import './canvas.css';
 
 function position(p: LayoutPlacement): CSSProperties {
   return { transform: `translate3d(${p.x}px, ${p.y}px, 0)`, width: p.width, height: p.height, zIndex: p.z };
 }
-function editing(target: EventTarget | null) {
-  return target instanceof HTMLElement && (target.isContentEditable || target.matches('input,textarea,select'));
-}
-
 export default function CanvasWorkspace({ library }: { library: Library }) {
   const [privacy, setPrivacy] = useState(() => readPrivacy());
   const { streamer, narrow } = privacy;
@@ -43,6 +45,9 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const [facet, setFacet] = useState('');
   const [opening, openAfterSync] = useState<string>();
   const [overlay, show] = useState<Overlay>(null);
+  const [actionQuery, setActionQuery] = useState('');
+  const [actionId, selectAction] = useState<string>();
+  const [returnSearch, setReturnSearch] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [copyStatus, report] = useState('');
   const theme = useSyncExternalStore(subscribeTheme, getTheme);
@@ -82,6 +87,17 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     setHistory(masked ? [] : library.history);
   }, [library.history, masked]);
 
+  function switchMode(next: 'Search' | 'Actions') {
+    if (next === 'Actions') setReturnSearch(overlay === 'Search');
+    show(next);
+  }
+  useLayoutEffect(() => {
+    if (overlay !== 'Actions' && overlay !== 'Search') {
+      setActionQuery('');
+      selectAction(undefined);
+      setReturnSearch(false);
+    }
+  }, [overlay]);
   function closeOverlay() {
     if (overlay === 'Status') document.querySelector<HTMLElement>('.status-pill')?.focus();
     show(null);
@@ -112,7 +128,6 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     });
   }
   function changePrivacy(key: keyof CanvasPrivacy) {
-    library.setOfflineSearch(false);
     const saved = togglePrivacy(privacy, key, next => {
       generation.current++;
       previous.current = null;
@@ -127,6 +142,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       setPrivacy(next);
       dispatch({ type: 'privacy', allowed: next.narrow ? [] : library.cards.map(item => item.entityId) });
     });
+    library.privacyChanged(key === 'streamer' ? !streamer || narrow : !narrow || streamer);
     setStorageError(!saved);
   }
   function filter(value: string, fromFacet = true) {
@@ -137,6 +153,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   }
   useLayoutEffect(() => {
     if (library.refreshing) return;
+    if (!library.workspace && (overlay === 'Keyboard Shortcuts' || overlay === 'Enable synced workspace')) closeOverlay();
     if (facet && facet === query && !items.some(item => item.traits.includes(facet.slice(1)))) filter('', false);
     peeks.move({ allowed: id => byId.has(id) });
     if (selected && !byId.has(selected)) select(undefined);
@@ -237,10 +254,13 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       }
     });
   }
-  add('create', 'Quick Create', 'Canvas', () => show('Quick Create'),
-    { defaultKeys: ['Alt N'], aliases: ['import', 'new note'], when: () => !masked });
+  const config = library.draft?.config ?? activeMap(library.workspace).config;
+  const keysFor = (action: string) => config.bindings.filter(row => row.action === action)
+    .map(row => row.keys.map(key => key.replace(/^Mod\+/, modifier() + '+')).join(' '));
+  add('create.open', 'Quick Create', 'Canvas', () => show('Quick Create'),
+    { defaultKeys: keysFor('create.open'), aliases: ['import', 'new note'], when: () => !masked });
   add('alongside', 'Open alongside', 'Canvas', () => { closeOverlay(); promote(selected!, true); },
-    { defaultKeys: ['Alt ↵'], when: () => !!selected && alongside(selected) });
+    { defaultKeys: keysFor('result.alongside'), when: () => !!selected && alongside(selected) });
   add('details', 'Details', 'Canvas', details, { when: () => mode === 'focus' && !!activeId && byId.has(activeId) });
   add('streamer', 'Streamer Mode', 'Privacy', () => changePrivacy('streamer'), { checked: streamer });
   add('narrow', 'Narrow access', 'Privacy', () => changePrivacy('narrow'), { checked: narrow });
@@ -258,6 +278,20 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   });
   add('runner', 'Runner', 'Advanced', () => show('Runner'),
     { when: () => !masked && online && library.actions.includes('playbook_preview') });
+  const keyboard = { when: () => !masked && !library.refreshing };
+  add('keys.edit', 'Keyboard Shortcuts', 'Keyboard', () => show('Keyboard Shortcuts'),
+    { ...keyboard, aliases: ['keymap'], hint: library.draft?.memoryOnly ? 'Memory only' :
+      library.draft ? 'Device draft · Compare and publish' : undefined });
+  add('keys.debug', 'Context & Key Debugger', 'Keyboard', () => { closeOverlay(); keys.toggleDebug(); },
+    keyboard);
+  add('keys.help', 'Keybinding Help (which-key)', 'Keyboard', () => {
+    const search = returnSearch;
+    show(search ? 'Search' : null);
+    keys.help({ ...contextFor(search ? 'Search' : null, card, !!peeks.path.length,
+      results.rows.length, query, online, masked), editorFocused: search });
+  }, { ...keyboard, defaultKeys: keysFor('keys.help') });
+  add('workspace.enable', 'Enable synced workspace', 'Workspace', () => show('Enable synced workspace'),
+    { when: () => !masked && online && library.actions.includes('workspace_list') });
   add('diagnostics', 'Diagnostics', 'Advanced', () => { report(''); show('Diagnostics'); });
   add('copy', 'Copy debug snapshot', 'Diagnostics', async () => {
     show('Diagnostics');
@@ -274,29 +308,41 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       add('facet.' + value, value, 'Visual facets', () => filter('#' + facetToken(value)));
   }
 
-  useEffect(() => {
-    function keyboard(e: KeyboardEvent) {
-      if (e.isComposing || e.repeat || e.defaultPrevented) return;
-      const key = e.key.toLowerCase();
-      const mod = mac() ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
-      if (key === 'escape') {
-        switch (escapeLayer(state, !!overlay, peeks.path.length)) {
-          case 'overlay': closeOverlay(); break;
-          case 'peek': peeks.move('escape'); break;
-          case 'center': if (activeId && byId.has(activeId)) closeCard(activeId); break;
-          case 'query': filter('', false); trigger.current?.focus(); break;
-          default: return;
-        }
-      } else if (overlay && overlay !== 'Search' && overlay !== 'Actions' && overlay !== 'Status') return;
-      else if (mod && !e.altKey && !e.shiftKey && (key === '/' || key === 'k')) show(key === 'k' ? 'Actions' : 'Search');
-      else if ((key === 'n' || e.code === 'KeyN') && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !editing(e.target))
-        registry.dispatch('create');
-      else return;
-      e.preventDefault();
-    }
-    window.addEventListener('keydown', keyboard);
-    return () => window.removeEventListener('keydown', keyboard);
+  const actionsMode = overlay === 'Actions';
+  const ids = actionsMode ? registry.match(actionQuery).map(row => row.id) :
+    overlay === 'Search' ? results.rows.map(row => row.entityId) : [];
+  const index = Math.max(0, ids.indexOf((actionsMode ? actionId : selected) ?? ''));
+  const current = ids[index];
+  const card = mode === 'focus' && !!activeId && byId.has(activeId);
+  function choose(id: string, how: 'promote' | 'peek' | 'alongside') {
+    if (!byId.has(id)) return;
+    closeOverlay();
+    if (how === 'peek') peeks.open(id);
+    else promote(id, how === 'alongside');
+  }
+  const layer = escapeLayer(state, !!overlay, peeks.path.length);
+  const context = contextFor(overlay, card, !!peeks.path.length, ids.length,
+    actionsMode ? actionQuery : query, online, masked);
+  const commands = keyCommands({
+    switchMode, card, count: ids.length, alongside: !actionsMode && !!current && alongside(current),
+    move: step => (actionsMode ? selectAction : select)(ids[(index + step + ids.length) % ids.length]),
+    choose: how => { if (actionsMode) registry.dispatch(current); else choose(current, how); },
+    edit: () => show('Keyboard Shortcuts'), debug: () => keys.toggleDebug(),
+    help: () => keys.help(context), status: () => show('Status'),
+    close: () => closeCard(activeId!), create: () => registry.dispatch('create.open'),
+    canCreate: online && library.actions.some(name => ['import_text', 'import_chat', 'media_stage'].includes(name)),
+    dismissible: layer === 'center' ? card : !!layer,
+    dismiss() {
+      switch (layer) {
+        case 'overlay': closeOverlay(); break;
+        case 'peek': peeks.move('escape'); break;
+        case 'center': if (card) closeCard(activeId!); break;
+        case 'query': filter('', false); trigger.current?.focus(); break;
+      }
+    },
   });
+  const keys = useKeymap(context, overlay, config, commands, library.workspace?.partition);
+  const hints = keys.hints && <WhichKey options={keys.hints} hide={keys.hide} />;
 
   function sticker(item: AuthorizedCanvasItem) {
     return <SourceSticker library={library} item={library.byId.get(item.entityId)!} masked={masked} />;
@@ -313,9 +359,9 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/>
         </svg>
-        <span>{query || 'Search or run an action'}</span><kbd>{modifier()} /</kbd>
+        <span>{query || 'Search or run an action'}</span>{keysFor('palette.search').map(key => <kbd key={key}>{key}</kbd>)}
       </button>
-      <span role="tooltip">Actions <kbd>{modifier()} K</kbd></span>
+      <span role="tooltip">Actions {keysFor('palette.actions').map(key => <kbd key={key}>{key}</kbd>)}</span>
     </div>
     <div className="canvas-stage" ref={stage} data-mode={mode} data-ready={!!history && viewport.width > 0}
       data-viewport-width={viewport.width} data-viewport-height={viewport.height}
@@ -326,7 +372,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         e.preventDefault();
         if (!editing(e.target) && !masked) {
           setFiles(Array.from(e.dataTransfer.files));
-          registry.dispatch('create');
+          registry.dispatch('create.open');
         }
       }}
       onScroll={e => setScroll({ x: e.currentTarget.scrollLeft, y: e.currentTarget.scrollTop })}>
@@ -383,17 +429,21 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     <StatusPill library={library} privacy={privacy} open={overlay === 'Status'}
       toggle={() => show(overlay === 'Status' ? null : 'Status')} />
     {storageError && <span role="alert" className="storage-error">Privacy change applies here only. Could not save the tab setting.</span>}
-    {(overlay === 'Search' || overlay === 'Actions') && <CommandPalette mode={overlay} switchMode={show}
-      query={query} change={value => filter(value, false)} results={results.rows} selected={selected} select={select}
-      registry={registry} alongside={alongside} close={closeOverlay}
-      choose={(id, how) => {
-        if (!byId.has(id)) return;
-        closeOverlay();
-        if (how === 'peek') peeks.open(id);
-        else promote(id, how === 'alongside');
-      }} />}
+    {!masked && keys.events && <KeyDebugger context={keys.context} events={keys.events} close={keys.toggleDebug} />}
+    {!context.paletteOpen && hints}
+    {(overlay === 'Search' || overlay === 'Actions') && <CommandPalette mode={overlay} switchMode={switchMode}
+      draft={actionQuery} setDraft={setActionQuery} hints={hints} keysFor={keysFor}
+      help={!masked && !actionsMode ? () => keys.help({ ...context, editorFocused: true }) : undefined}
+      query={query} change={value => filter(value, false)} results={results.rows}
+      selected={actionsMode ? actionId : selected} select={actionsMode ? selectAction : select}
+      registry={registry} alongside={alongside} close={closeOverlay} choose={choose} />}
     {overlay && !['Status', 'Search', 'Actions'].includes(overlay) &&
       <Modal name={overlay} close={closeOverlay}>
+        {overlay === 'Keyboard Shortcuts' && !library.workspace && <p>Refresh the library to edit shortcuts.</p>}
+        {overlay === 'Keyboard Shortcuts' && !masked && library.workspace &&
+          <KeymapEditor key={library.workspace.partition} library={library} close={closeOverlay} />}
+        {overlay === 'Enable synced workspace' && !masked && library.workspace &&
+          <EnableWorkspace library={library} close={closeOverlay} />}
         {overlay === 'Quick Create' && !masked && <QuickCreate library={library} files={files}
           done={id => { closeOverlay(); openAfterSync(id); }} />}
         {overlay === 'Runner' && !masked && library.actions.includes('playbook_preview') &&

@@ -1,6 +1,6 @@
 import {
   ActionNotFoundError, actionRegistry, executeAction, phase2ActionModule, phase3ActionModule, syncActionRegistry,
-  type ActionAuthContext,
+  listAuthorizedActions, type ActionAuthContext,
 } from '@activity-logger/core';
 import { PostgresActionStore, withPgClient } from '@activity-logger/core/postgres';
 import { z } from 'zod';
@@ -8,6 +8,7 @@ import { captureProjection } from './canvas-projection';
 import { canvasCapture } from './canvas-capture';
 import { serveAsset, sweep } from './phase2-media';
 import { phase2Provider, phase3Configured, type Phase2Env } from './phase2-provider';
+import { isPresence } from './v2-presence';
 import { notifyTenantSync } from './v2-sync-http';
 
 type Bindings = Phase2Env & Partial<Pick<DeployEnv, 'TENANT_SYNC' | 'TEXT_STREAMS' | 'UI_PRESENCE'>> &
@@ -105,7 +106,14 @@ export async function graphActions(env: Bindings, db: Hyperdrive, auth: ActionAu
       return withStore(store => store.resolveMedia(auth, id, kind));
     });
   }
-  return { registry, invoke, download };
+  // HTTP discovery and MCP registration share the same live feature and
+  // permission filters, including the Phase 2 workspace projections.
+  function discover() {
+    return listAuthorizedActions(registry, auth.scopes)
+      .filter(action => env.UI_PRESENCE || !isPresence(action.name))
+      .filter(action => env.TEXT_STREAMS || !action.name.startsWith('text_'));
+  }
+  return { registry, discover, invoke, download };
 }
 
 export type GraphActions = Awaited<ReturnType<typeof graphActions>>;

@@ -2,10 +2,12 @@ import { ActionError, type Phase2Item } from '@activity-logger/core';
 import { completeSources } from './projection';
 import { createWebActions } from '../v2-actions';
 
-export function libraryClient(signal?: AbortSignal, denied?: (status: number) => void) {
+export function libraryClient(signal?: AbortSignal, denied?: (status: number) => void,
+  beforeRequest?: () => Promise<void>) {
   return createWebActions({
     baseUrl: location.origin,
     async fetch(url, init) {
+      await beforeRequest?.();
       const response = await fetch(url, { ...init, cache: 'no-store', signal, referrerPolicy: 'origin' });
       if (response.status === 401 || response.status === 403) denied?.(response.status);
       return response;

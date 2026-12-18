@@ -36,7 +36,7 @@ export type EntityChanges = z.output<typeof changes>;
 
 export interface EntityActionStore {
   insertEntity(tenant: string, values: EntityChanges): Promise<Entity>;
-  findEntity(tenant: string, id: string, lock: boolean): Promise<Entity | undefined>;
+  findEntity(tenant: string, id: string, lock: boolean, auth?: ActionAuthContext): Promise<Entity | undefined>;
   updateEntity(tenant: string, id: string, revision: number, values: EntityChanges): Promise<Entity>;
 }
 
@@ -76,7 +76,7 @@ const create = defineAction({
   inputSchema: changes.extend({ operation_id }),
   outputSchema: entity.extend({ status: z.literal('created'), provenance }),
   async canReplay(receipt, { auth, store }) {
-    return visible(auth, receipt) && visible(auth, await store.findEntity(auth.tenantId, receipt.entity_id, true));
+    return visible(auth, receipt) && visible(auth, await store.findEntity(auth.tenantId, receipt.entity_id, true, auth));
   },
   async handler(input, { auth, store }) {
     if (input.is_secret && !canReadSecrets(auth.scopes)) throw new ActionForbiddenError();
@@ -98,7 +98,7 @@ const get = defineAction({
     .discriminatedUnion('status', [entity.extend({ status: z.literal('found') }), missing])
     .meta({ type: 'object' }),
   async handler({ entity_id }, { auth, store }) {
-    const record = await store.findEntity(auth.tenantId, entity_id, false);
+    const record = await store.findEntity(auth.tenantId, entity_id, false, auth);
     return visible(auth, record)
       ? { ...record, status: 'found' as const }
       : { status: 'not_found' as const, entity_id };
@@ -123,13 +123,13 @@ const update = defineAction({
     ])
     .meta({ type: 'object' }),
   async canReplay(receipt, { auth, store }) {
-    const current = await store.findEntity(auth.tenantId, receipt.entity_id, true);
+    const current = await store.findEntity(auth.tenantId, receipt.entity_id, true, auth);
     return current ? visible(auth, current) : receipt.status === 'not_found';
   },
   async handler(input, { auth, store }) {
     if (input.is_secret && !canReadSecrets(auth.scopes)) throw new ActionForbiddenError();
     const { entity_id, base_revision } = input;
-    const current = await store.findEntity(auth.tenantId, entity_id, true);
+    const current = await store.findEntity(auth.tenantId, entity_id, true, auth);
     if (!visible(auth, current)) return { status: 'not_found' as const, entity_id };
     if (current.revision !== base_revision) {
       return { status: 'conflict' as const, entity_id, current_revision: current.revision };

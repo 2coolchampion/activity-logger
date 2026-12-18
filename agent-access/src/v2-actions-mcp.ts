@@ -38,9 +38,7 @@ export function registerGraphTools(
       return { contents: [{ uri, mimeType, text: JSON.stringify(result) }] };
     });
   }
-  for (const action of listAuthorizedActions(actions.registry, auth.scopes)) {
-    if (!env.UI_PRESENCE && isPresence(action.name)) continue;
-    if (!env.TEXT_STREAMS && action.name.startsWith('text_')) continue;
+  for (const action of actions.discover?.() ?? listAuthorizedActions(actions.registry, auth.scopes)) {
     server.registerTool(
       action.name,
       {

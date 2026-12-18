@@ -1,3 +1,4 @@
+import type { ActionId } from '@activity-logger/core/workspace';
 import { useSyncExternalStore } from 'react';
 import type { CanvasState } from '../canvas/navigation';
 
@@ -72,5 +73,38 @@ export function debugSnapshot({ mode, focusIds }: CanvasState, candidates: numbe
     layoutMs: Math.round(layoutMs), topScore: masked ? 0 : Math.round(topScore * 100) / 100 });
 }
 
-export type Panel = 'Quick Create' | 'Memory Icon settings' | 'Runner' | 'Diagnostics';
+export type Panel = 'Keyboard Shortcuts' | 'Enable synced workspace' | 'Quick Create' | 'Memory Icon settings' | 'Runner' | 'Diagnostics';
 export type Overlay = Panel | 'Search' | 'Actions' | 'Status' | null;
+
+type Command = { run: () => void; canRun: () => boolean };
+export type KeyCommands = Partial<Record<ActionId, Command>>;
+
+export function keyCommands(options: {
+  switchMode: (mode: 'Search' | 'Actions') => void;
+  create: () => void; canCreate: boolean;
+  edit: () => void; debug: () => void; help: () => void;
+  close: () => void; card: boolean;
+  status: () => void;
+  dismiss: () => void; dismissible: boolean;
+  move: (step: number) => void; count: number;
+  choose: (how: 'promote' | 'peek' | 'alongside') => void; alongside: boolean;
+}): KeyCommands {
+  const command = (run: () => void, enabled = true) => ({ run, canRun: () => enabled });
+  const o = options;
+  return {
+    'palette.actions': command(() => o.switchMode('Actions')),
+    'palette.search': command(() => o.switchMode('Search')),
+    'create.open': command(o.create, o.canCreate),
+    'keys.edit': command(o.edit),
+    'keys.help': command(o.help),
+    'keys.debug': command(o.debug),
+    'status.open': command(o.status),
+    'card.close': command(o.close, o.card),
+    'layer.dismiss': command(o.dismiss, o.dismissible),
+    'result.prev': command(() => o.move(-1), o.count > 1),
+    'result.next': command(() => o.move(1), o.count > 1),
+    'result.open': command(() => o.choose('promote'), o.count > 0),
+    'result.peek': command(() => o.choose('peek'), o.count > 0),
+    'result.alongside': command(() => o.choose('alongside'), o.alongside),
+  };
+}

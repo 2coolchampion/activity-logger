@@ -47,7 +47,7 @@ export async function lockVisible(
 ) {
   const context = parseScopeKey(scope)!.entityId;
   for (const id of [...new Set([...ids, context].map((id) => id?.toLowerCase()))].sort()) {
-    if (id && !visible(auth, await store.findEntity(auth.tenantId, id, true))) return false;
+    if (id && !visible(auth, await store.findEntity(auth.tenantId, id, true, auth))) return false;
   }
   return true;
 }

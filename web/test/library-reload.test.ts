@@ -208,3 +208,73 @@ it.each(['clearLibrary', 'refresh 401', 'client 401', 'session expiry', 'logout'
     }
   },
 );
+
+it('refreshes workspace revisions on focus, sync and reconnect with identical sources and no read_skill', async () => {
+  const { defaults, specs, keymap, verifier } = await import('../src/workspace/defaults');
+  const db = await openReplica(crypto.randomUUID());
+  const tab = new Map<string, string>();
+  const browser = new EventTarget();
+  const network = { onLine: true };
+  let socket: { onmessage?: (event: { data: string }) => void };
+  const session = { authenticated: true, tenant_id: 'owner', allow_secret: false,
+    expires_at: new Date(Date.now() + 60000).toISOString() };
+  const spec = { entity_id: crypto.randomUUID(), revision: 1, schema_status: 'compatible', schema_version: 1,
+    active_version: 1, diagnostics: [], trait_name: verifier, data: specs[keymap],
+    link_revision: null, verifier_id: null, verifier_revision: null };
+  const map = { ...spec, entity_id: crypto.randomUUID(), data: defaults, trait_name: keymap,
+    link_revision: 1, verifier_id: spec.entity_id, verifier_revision: 1 };
+  let denied = false;
+  const actions = ['source_list', 'workspace_list', 'workspace_validate'];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/session')) return Response.json(session);
+    if (url.endsWith('/actions')) return Response.json({ actions: actions.map(name => ({ name })) });
+    if (url.endsWith('/source_list')) return Response.json({ items: [], next: null });
+    expect(url).toMatch(/workspace_list$/);
+    if (denied) return Response.json({}, { status: 403 });
+    const { kind } = JSON.parse(String(init.body));
+    return Response.json({ records: [spec, map].filter(r => r.trait_name === kind), seq: map.revision, next: null });
+  });
+  vi.stubGlobal('window', browser);
+  vi.stubGlobal('document', new EventTarget());
+  vi.stubGlobal('navigator', network);
+  vi.stubGlobal('WebSocket', class {
+    onmessage?: (event: { data: string }) => void;
+    constructor() { socket = this; }
+    close() {}
+  });
+  vi.stubGlobal('localStorage', { getItem: () => null });
+  vi.stubGlobal('sessionStorage', { getItem: tab.get.bind(tab), setItem: tab.set.bind(tab), removeItem: tab.delete.bind(tab) });
+  vi.stubGlobal('location', new URL('https://local.invalid'));
+  const shown = vi.fn<Parameters<typeof connect>[1]>();
+  const last = () => shown.mock.calls.at(-1)?.[0];
+  const revision = () => last()?.workspace?.records.find(r => r.trait_name === keymap)?.revision;
+  const connection = connect(db, shown, vi.fn());
+  try {
+    await vi.waitFor(() => expect(revision()).toBe(1));
+    map.revision++;
+    browser.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(revision()).toBe(2));
+    map.revision++;
+    socket!.onmessage!({ data: 'tick' });
+    await vi.waitFor(() => expect(revision()).toBe(3));
+    network.onLine = false;
+    await connection.refresh();
+    const partition = last()!.workspace!.partition;
+    await connection.saveDraft(partition, { partition, pending: true, config: defaults, base: 3, entity: map.entity_id });
+    network.onLine = true;
+    map.revision++;
+    await connection.refresh();
+    expect(revision()).toBe(4);
+    expect(last()?.draft?.base).toBe(3);
+    actions.pop();
+    await connection.refresh();
+    expect(last()?.draft).toBeUndefined();
+    expect(last()?.workspace?.partition).not.toBe(partition);
+    denied = true;
+    await connection.refresh();
+    expect(last()).toBeUndefined();
+  } finally {
+    connection.stop();
+    vi.unstubAllGlobals();
+  }
+});

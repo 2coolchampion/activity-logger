@@ -1,3 +1,5 @@
+import { checkWorkspaceAccess } from './workspace.ts';
+import { isWorkspaceTrait, isWorkspaceEdge } from './workspace-visibility.ts';
 import { checkArchive } from './container-references.ts';
 import { checkAndroidProjectionSize } from './android-size.ts';
 import type { Client } from 'pg';
@@ -87,6 +89,7 @@ export class SyncWriter {
     // Serialize before taking any endpoint locks. The counter and receipt
     // become visible together only when the surrounding transaction commits.
     await lockSequence(this.db, auth.tenantId);
+    await checkWorkspaceAccess(this.db, auth, input, { strict });
     const key = identity(input);
     // Check before constructing a conflict response containing a server snapshot.
     if (
@@ -179,7 +182,8 @@ export class SyncWriter {
     ON CONFLICT(tenant_id,record_key) DO UPDATE SET revision=excluded.revision`,
       [tenant, row.key, revision],
     );
-    return { revision, meta: { entityIds: row.deps, sawSecret: row.is_secret } };
+    const workspace = isWorkspaceTrait(input.trait_name) || isWorkspaceEdge(input.relation_type);
+    return { revision, meta: { entityIds: row.deps, sawSecret: row.is_secret, ...(workspace && { workspace }) } };
   }
 
   async append(
