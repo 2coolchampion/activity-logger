@@ -11,7 +11,7 @@ export function learningWorkspace() {
   test.afterAll(async () => {
     await server?.close();
   });
-  return async (page: Page) => {
+  return async (page: Page, records?: { trait_name: string }[]) => {
     const expires_at = new Date(Date.now() + 600000).toISOString();
     const items = ['River', 'Forest'].map((text) => ({
       text,
@@ -26,11 +26,15 @@ export function learningWorkspace() {
     await page.route('**/v2/**', (route) => {
       if (revoked) return route.fulfill({ status: 401, json: {} });
       const endpoint = route.request().url().split('/').at(-1);
+      if (endpoint === 'workspace_list' && records) {
+        const { kind } = route.request().postDataJSON();
+        return route.fulfill({ json: { records: records.filter(r => r.trait_name === kind), seq: 1, next: null } });
+      }
       const json =
         endpoint === 'session'
           ? { authenticated: true, tenant_id: 'owner', allow_secret: false, expires_at }
           : endpoint === 'actions'
-            ? { actions: [{ name: 'source_list' }] }
+            ? { actions: [{ name: 'source_list' }, ...(records ? [{ name: 'workspace_list' }] : [])] }
             : endpoint === 'source_list'
               ? { items, next: null }
               : { hits: [] };

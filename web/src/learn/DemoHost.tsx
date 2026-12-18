@@ -16,7 +16,12 @@ import { createEngine } from './engine';
 import { practice, keyContext, sampleGoal, type Scene } from './sandbox';
 import { browserVoice, tutor } from './speech';
 
-type Props = { runtime: Rehearsal; mode: FeatureLesson['defaultMode']; exit: (complete: boolean) => void };
+type Props = {
+  runtime: Rehearsal;
+  mode: FeatureLesson['defaultMode'];
+  exit: (complete: boolean) => void;
+  canRestore: () => boolean;
+};
 export class DemoBoundary extends Component<{ children: ReactNode; cancel: () => void }> {
   state = { failed: false };
   static getDerivedStateFromError() {
@@ -30,7 +35,7 @@ export class DemoBoundary extends Component<{ children: ReactNode; cancel: () =>
   }
 }
 
-export function DemoHost({ runtime, mode, exit }: Props) {
+export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
   const row = runtime.lesson;
   const [{ run, adapter, voice, plan }] = useState(() => {
     const adapter = practice(row);
@@ -61,7 +66,6 @@ export function DemoHost({ runtime, mode, exit }: Props) {
     trainingAction: lookupAction(step.action)?.id,
   };
   const keys = plan[index];
-  const returning = useRef(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const [rect, move] = useState<DOMRect>();
   const [missing, report] = useState('');
@@ -71,18 +75,28 @@ export function DemoHost({ runtime, mode, exit }: Props) {
   useLayoutEffect(() => {
     const el = dialog.current!;
     const restore = snapshot(document.body);
-    el.showModal();
-    run.start();
-    return () => {
-      run.dispose();
-      voice.stop();
-      el.close();
-      if (returning.current) restore();
-    };
+    // React unmounts failed children before componentDidCatch. Check live
+    // authorization here so errors and normal exits share the same rewind.
+    function cleanup() {
+      try {
+        run.dispose();
+        voice.stop();
+        el.close();
+      } finally {
+        if (canRestore()) restore();
+      }
+    }
+    try {
+      el.showModal();
+      run.start();
+      return cleanup;
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
   }, []);
   useLayoutEffect(() => {
     if (phase === 'complete' || phase === 'cancelled') {
-      returning.current = true;
       exit(phase === 'complete');
       return;
     }

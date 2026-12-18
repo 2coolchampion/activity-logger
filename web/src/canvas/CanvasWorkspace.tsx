@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom';
 import { rehearsal, type Rehearsal } from '../workspace/runtime';
 import { directory } from '../learn/seeds';
 import { FeatureList, type Learning } from '../learn/FeatureList';
@@ -36,7 +37,7 @@ import { useKeymap } from '../keys/useKeymap';
 import { WhichKey } from '../keys/WhichKey';
 import { KeyDebugger } from '../keys/KeyDebugger';
 import { KeymapEditor, EnableWorkspace } from '../keys/KeymapEditor';
-import { activeMap } from '../workspace/documents';
+import { activeMap, lessonVersion } from '../workspace/documents';
 import './canvas.css';
 
 const WorkflowCanvas = lazy(() => import('../goals/WorkflowCanvas'));
@@ -61,21 +62,35 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const [overlay, show] = useState<Overlay>(null);
   const [inspect, inspecting] = useState(false);
   const [bubbles, bubble] = useState(false);
-  const [demo, play] = useState<{ runtime: Rehearsal; mode: 'active' | 'passive'; partition?: string }>();
+  const [demo, play] = useState<{ runtime: Rehearsal; mode: 'active' | 'passive'; partition?: string; version?: string }>();
   const partition = library.workspace?.partition;
   const onboarding = useOnboarding(partition);
+  const completedWatch = useRef<typeof onboarding.live>(undefined);
   const permitted = !masked && !library.refreshing;
-  const training = permitted && demo?.partition === partition ? demo : undefined;
+  const training = permitted && demo && demo.partition === partition &&
+    demo.version === lessonVersion(library.workspace, demo.runtime.lesson.slug) ? demo : undefined;
+  useLayoutEffect(() => {
+    if (training) return library.beginPractice(training.runtime.lesson.slug, () => flushSync(() => play(undefined)));
+  }, [training, library.beginPractice]);
+  // Live onboarding persists progress. Acknowledge a watch only after the
+  // sandbox has unmounted and the original walkthrough is still authorized.
+  useLayoutEffect(() => {
+    if (training) return;
+    const live = completedWatch.current;
+    completedWatch.current = undefined;
+    if (live && live === onboarding.live && library.canRestore(partition))
+      live.confirm('lesson.watch', 'demo.finished');
+  }, [training, onboarding.live, library, partition]);
   const catalog = useMemo(() => directory(masked ? undefined : library.workspace), [library.workspace, masked]);
   useLayoutEffect(() => {
-    if (!permitted || demo && demo.partition !== partition) {
+    if (!permitted || demo && !training) {
       play(undefined);
       inspecting(false);
       bubble(false);
       if (overlay === 'Feature List / Changelog') show(null);
     }
     if (masked || (!library.refreshing && library.online && !partition)) onboarding.stop();
-  }, [permitted, partition, masked, library.online]);
+  }, [permitted, partition, masked, library.online, demo, training]);
   const [actionQuery, setActionQuery] = useState('');
   const [actionId, selectAction] = useState<string>();
   const resumeSearch = useRef(false);
@@ -462,7 +477,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       if (overlay === list) show(resumeSearch.current && row.kind === 'demo' ? 'Search' : null);
       if (row.kind === 'onboarding') {
         if (learn.liveReady) onboarding.start(row, flow);
-      } else play({ runtime: rehearsal(row, config), mode, partition });
+      } else play({ runtime: rehearsal(row, config), mode, partition, version: lessonVersion(library.workspace, row.slug) });
     },
   };
   add('keys.edit', 'Keyboard Shortcuts', 'Keyboard', () => show('Keyboard Shortcuts'),
@@ -681,10 +696,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         }} />}
     {training && <DemoBoundary cancel={() => play(undefined)}>
       <DemoHost key={training.runtime.lesson.slug} runtime={training.runtime} mode={training.mode}
+        canRestore={() => library.canRestore(training.partition)}
         exit={finished => {
+          if (finished && training.runtime.lesson.slug === 'status') completedWatch.current = onboarding.live;
           play(undefined);
-          if (finished && training.runtime.lesson.slug === 'status')
-            onboarding.live?.confirm('lesson.watch', 'demo.finished');
         }} />
     </DemoBoundary>}
     {onboarding.live && !masked && !training && <Banner live={onboarding.live} stop={onboarding.stop}

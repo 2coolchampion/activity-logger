@@ -19,7 +19,7 @@ export interface LibrarySnapshot {
 // repopulate a signed-out partition nor append a pair for a retired source.
 export async function libraryTransaction(
   db: IDBDatabase, change?: (previous: LibrarySnapshot | undefined) => LibrarySnapshot | undefined,
-  expectedEpoch?: number, advanceEpoch = false,
+  expectedEpoch?: number, advanceEpoch = false, signal?: AbortSignal,
 ) {
   return new Promise<LibrarySnapshot | undefined>((resolve, reject) => {
     const tx = db.transaction('session', change ? 'readwrite' : 'readonly');
@@ -29,6 +29,9 @@ export async function libraryTransaction(
     let result: LibrarySnapshot | undefined;
     read.onsuccess = () => {
       if (expectedEpoch !== undefined && (epoch.result ?? 0) !== expectedEpoch) return tx.abort();
+      // Practice can start while this transaction waits behind another writer.
+      // Check again in the task that actually issues put/delete.
+      if (signal?.aborted) return;
       result = read.result;
       if (!change) return;
       try { result = change(result); } catch { return tx.abort(); }
@@ -92,13 +95,13 @@ export function restoreWorkspace(snapshot: LibrarySnapshot) {
   } catch { return {}; }
 }
 
-export function writeDraft(db: IDBDatabase, epoch: number, session: string, partition: string, draft?: Draft) {
+export function writeDraft(db: IDBDatabase, epoch: number, session: string, partition: string, draft?: Draft, signal?: AbortSignal) {
   return libraryTransaction(db, old => {
     if (!old || old.session !== session || old.expires <= Date.now() || old.refreshing ||
         old.workspace?.partition !== partition || (draft && !validDraft(draft, old.workspace)))
       throw new PartitionChanged();
     return { ...old, draft };
-  }, epoch);
+  }, epoch, false, signal);
 }
 
 export function purgeWorkspace(db: IDBDatabase) {
@@ -106,7 +109,7 @@ export function purgeWorkspace(db: IDBDatabase) {
     { ...old, workspace: undefined, draft: undefined, offline: undefined }, undefined, true);
 }
 
-export async function recordPair(db: IDBDatabase, session: string, a: string, b: string) {
+export async function recordPair(db: IDBDatabase, session: string, a: string, b: string, signal?: AbortSignal) {
   const [from, to] = [a, b].sort();
   const snapshot = await libraryTransaction(db, current => {
     if (!current || current.session !== session || current.expires <= Date.now() || from === to ||
@@ -115,18 +118,18 @@ export async function recordPair(db: IDBDatabase, session: string, a: string, b:
     if (pair) pair.count++;
     else current.history.push({ from, to, count: 1 });
     return current;
-  });
+  }, undefined, false, signal);
   return snapshot?.session === session ? snapshot.history : [];
 }
 
 // The index lives inside the session snapshot so logout, account replacement
 // and invalidation are atomic with removing its source data.
-export function attachIndex(db: IDBDatabase, index: OfflineIndex) {
+export function attachIndex(db: IDBDatabase, index: OfflineIndex, signal?: AbortSignal) {
   return libraryTransaction(db, old => {
     if (old?.offline?.generation === index.generation && old.offline.partition === index.partition &&
         !old.refreshing && old.expires > Date.now()) old.offline.index = index;
     return old;
-  });
+  }, undefined, false, signal);
 }
 
 export async function discardIndex(database?: IDBDatabase, generation?: string) {

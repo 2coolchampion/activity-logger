@@ -34,6 +34,13 @@ export function workspacePartition(session: string, actions: string[]) {
   return JSON.stringify([session, [...actions].sort()]);
 }
 
+// A shipped lesson and a synced override can share a slug and even identical text.
+export function lessonVersion(workspace: Workspace | undefined, slug: string) {
+  const record = workspace?.records.find(row => row.trait_name === '#feature-lesson' &&
+    row.data && 'slug' in row.data && row.data.slug === slug && row.data.kind === 'demo');
+  return record && JSON.stringify([record.entity_id, record.revision, record.data]);
+}
+
 export function activeMap(workspace?: Workspace) {
   const row = workspace?.records.find(r => r.trait_name === keymap);
   const spec = workspace?.records.find(r => r.trait_name === verifier &&

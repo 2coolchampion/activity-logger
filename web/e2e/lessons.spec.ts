@@ -1,3 +1,5 @@
+import { defaultVerifierSpecs } from '@activity-logger/core/workspace';
+import { lessons } from '../src/learn/seeds';
 import { expect, test, type Page } from '@playwright/test';
 import { learningWorkspace, library } from './learning';
 import { action, searchFor } from './palette';
@@ -133,3 +135,67 @@ test('a stricter tab mask supersedes the practice snapshot', async ({ page }) =>
   await expect(page.locator('.demo-host,.peek,.center')).toHaveCount(0);
   await expect(page.locator('.status-pill')).toHaveAccessibleName(/Narrow access/);
 });
+
+test('a caught demo failure rewinds the underlying field and scroll', async ({ page }) => {
+  await start(page);
+  const row = await library(page, 'Mouseless navigation');
+  await page.evaluate(() => {
+    const field = document.createElement('textarea');
+    field.className = 'card-scroll';
+    field.value = 'sample\n'.repeat(100);
+    document.body.append(field);
+    const modal = HTMLDialogElement.prototype.showModal;
+    HTMLDialogElement.prototype.showModal = function () {
+      modal.call(this);
+      if (this.matches('.demo-host')) {
+        field.setSelectionRange(0, 0);
+        field.scrollTop = 0;
+        this.querySelector('.practice-workspace')!.querySelectorAll('*').forEach(el => {
+          // Measurement succeeds. Reading the rectangle in DemoHost.render fails.
+          el.getBoundingClientRect = () => Object.defineProperty(new DOMRect(), 'left', {
+            get() {
+              field.dataset.failed = 'true';
+              throw Error('injected demo render failure');
+            },
+          });
+        });
+      }
+    };
+    const close = HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.close = function () {
+      close.call(this);
+      if (!this.matches('.demo-host')) {
+        field.focus();
+        field.setSelectionRange(2, 5);
+        field.scrollTop = 60;
+      }
+    };
+  });
+  await row.getByText('Practice (Active)').click();
+  await expect(page.locator('.demo-host')).toHaveCount(0);
+  const field = page.locator('textarea.card-scroll');
+  await expect(field).toHaveAttribute('data-failed', 'true');
+  await expect(field).toBeFocused();
+  expect(await field.evaluate((el: HTMLTextAreaElement) =>
+    [el.selectionStart, el.selectionEnd, el.scrollTop])).toEqual([2, 5, 60]);
+});
+
+for (const change of ['removed', 'revised']) {
+  test(`a synced lesson ${change} under the same policy exits practice`, async ({ page }) => {
+    const spec = { trait_name: '#verifier-spec', entity_id: crypto.randomUUID(), revision: 1,
+      data: defaultVerifierSpecs['#feature-lesson'], schema_version: 1, active_version: 1, diagnostics: [],
+      schema_status: 'compatible', verifier_id: null, verifier_revision: null, link_revision: null };
+    const lesson = { ...spec, trait_name: '#feature-lesson', entity_id: crypto.randomUUID(),
+      data: { ...lessons.find(l => l.slug === 'mouseless')!, title: 'Synced navigation' },
+      verifier_id: spec.entity_id, verifier_revision: 1, link_revision: 1 };
+    const records = [spec, lesson];
+    await start(page, records);
+    await (await library(page, lesson.data.title)).getByText('Practice (Active)').click();
+    await expect(page.locator('.demo-host')).toBeVisible();
+    if (change === 'removed') records.pop();
+    else lesson.revision++;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.locator('.demo-host')).toHaveCount(0);
+    await expect(page.locator('.canvas-stage')).toBeVisible();
+  });
+}

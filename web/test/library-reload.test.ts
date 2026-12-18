@@ -209,7 +209,13 @@ it.each(['clearLibrary', 'refresh 401', 'client 401', 'session expiry', 'logout'
   },
 );
 
-it('refreshes workspace revisions on focus, sync and reconnect with identical sources and no read_skill', async () => {
+it.each([
+  'refreshes workspace revisions on focus, sync and reconnect with identical sources and no read_skill',
+  'defers writes during practice and exits on a revised or withdrawn lesson',
+  'supersedes practice on access denial',
+])('%s', async scenario => {
+  // A prior denial can finish broadcasting after its simulated tab closes.
+  vi.stubGlobal('BroadcastChannel', class { postMessage() {} close() {} });
   const { defaults, specs, keymap, verifier } = await import('../src/workspace/defaults');
   const db = await openReplica(crypto.randomUUID());
   const tab = new Map<string, string>();
@@ -223,6 +229,11 @@ it('refreshes workspace revisions on focus, sync and reconnect with identical so
     link_revision: null, verifier_id: null, verifier_revision: null };
   const map = { ...spec, entity_id: crypto.randomUUID(), data: defaults, trait_name: keymap,
     link_revision: 1, verifier_id: spec.entity_id, verifier_revision: 1 };
+  const { lessons } = await import('../src/learn/seeds');
+  const verifierRow = { ...spec, entity_id: crypto.randomUUID(), data: specs['#feature-lesson'] };
+  const lesson = { ...map, trait_name: '#feature-lesson', entity_id: crypto.randomUUID(),
+    verifier_id: verifierRow.entity_id, data: lessons.find(row => row.slug === 'mouseless')! };
+  const records = [spec, map, verifierRow, lesson];
   let denied = false;
   const actions = ['source_list', 'workspace_list', 'workspace_validate'];
   vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
@@ -232,7 +243,7 @@ it('refreshes workspace revisions on focus, sync and reconnect with identical so
     expect(url).toMatch(/workspace_list$/);
     if (denied) return Response.json({}, { status: 403 });
     const { kind } = JSON.parse(String(init.body));
-    return Response.json({ records: [spec, map].filter(r => r.trait_name === kind), seq: map.revision, next: null });
+    return Response.json({ records: records.filter(r => r.trait_name === kind), seq: map.revision, next: null });
   });
   vi.stubGlobal('window', browser);
   vi.stubGlobal('document', new EventTarget());
@@ -251,6 +262,48 @@ it('refreshes workspace revisions on focus, sync and reconnect with identical so
   const connection = connect(db, shown, vi.fn());
   try {
     await vi.waitFor(() => expect(revision()).toBe(1));
+    if (scenario.startsWith('supersedes')) {
+      const partition = last()!.workspace!.partition;
+      const cancel = vi.fn();
+      const exit = connection.beginPractice('mouseless', cancel);
+      expect(connection.canRestore(partition)).toBe(true);
+      denied = true;
+      await connection.refresh();
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(connection.canRestore(partition)).toBe(false);
+      expect(last()).toBeUndefined();
+      exit();
+      return;
+    }
+    if (scenario.startsWith('defers')) {
+      const pendingPair = connection.pair('a', 'b');
+      const cancel = vi.fn();
+      const finish = connection.beginPractice('mouseless', cancel);
+      const storage = vi.spyOn(sessionStorage, 'setItem');
+      const put = vi.spyOn(IDBObjectStore.prototype, 'put');
+      await pendingPair;
+      await expect(connection.saveDraft(last()!.workspace!.partition)).rejects.toThrow();
+      map.revision++;
+      await connection.reloadWorkspace();
+      expect(storage).not.toHaveBeenCalled();
+      expect(put).not.toHaveBeenCalled();
+      expect(cancel).not.toHaveBeenCalled();
+      expect(revision()).toBe(1);
+      put.mockRestore();
+      storage.mockRestore();
+      finish();
+      await vi.waitFor(() => expect(revision()).toBe(2));
+      for (const change of ['revision', 'withdrawal']) {
+        const end = connection.beginPractice('mouseless', () => { cancel(); end(); });
+        if (change === 'revision') lesson.revision++;
+        else records.pop();
+        await connection.reloadWorkspace();
+        expect(cancel).toHaveBeenCalledTimes(1);
+        cancel.mockClear();
+        expect(connection.canRestore(last()!.workspace!.partition)).toBe(true);
+      }
+      return;
+    }
     map.revision++;
     browser.dispatchEvent(new Event('focus'));
     await vi.waitFor(() => expect(revision()).toBe(2));
@@ -275,6 +328,7 @@ it('refreshes workspace revisions on focus, sync and reconnect with identical so
     expect(last()).toBeUndefined();
   } finally {
     connection.stop();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
 });
