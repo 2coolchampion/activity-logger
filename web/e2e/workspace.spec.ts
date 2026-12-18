@@ -152,25 +152,34 @@ test('the close corner yields to text selection, scrolling and links, then accep
   const frame = page.locator('.center');
   const close = frame.locator('.card-close');
   await expect(close).toHaveCSS('opacity', '0');
-  const box = (await frame.boundingBox())!;
-  const x = box.x + box.width - 20, y = box.y + 20;
+  const scroller = frame.locator('.card-scroll');
+  // Keep native scrollbar hit targets out of both corner checks.
+  await scroller.evaluate(el => { el.style.scrollbarWidth = 'none'; });
+  await frame.hover(); // Wait for a stable position before measuring the hidden button.
+  const box = (await close.boundingBox())!;
+  const x = box.x + box.width / 2, y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await expect(close).toHaveCSS('pointer-events', 'auto');
-  // Make the overlap deterministic across system fonts and scrollbar widths.
-  await frame.locator('.card-scroll').evaluate(el => {
+  // Align the first line with the button regardless of glyph width or line height.
+  await scroller.evaluate((el, y) => {
     el.style.paddingRight = '6px';
-    el.style.scrollbarWidth = 'none';
-    el.scrollTop = 130;
-  });
+    const text = el.querySelector<HTMLElement>('.protected')!;
+    text.style.textAlign = 'right';
+    const range = document.createRange();
+    range.selectNodeContents(text.firstChild!);
+    const first = range.getClientRects()[0]!;
+    el.scrollTop += first.top + first.height / 2 - y;
+  }, y);
   await expect(close).toHaveCSS('pointer-events', 'none');
   const line = await frame.locator('.protected').evaluate(el => {
     const range = document.createRange();
     range.selectNodeContents(el.firstChild!);
-    const edge = el.closest('.center')!.getBoundingClientRect();
-    const rect = Array.from(range.getClientRects()).find(r => r.top >= edge.top && r.top < edge.top + 30)!;
-    return { x: rect.right - 3, y: rect.top + 4 };
+    const rect = range.getClientRects()[0]!;
+    return { x: rect.right - 3, y: rect.top + rect.height / 2 };
   });
-  expect(line.x).toBeGreaterThan(box.x + box.width - 34);
+  expect(line.x).toBeGreaterThan(box.x);
+  expect(line.x).toBeLessThan(box.x + box.width);
+  expect(Math.abs(line.y - y)).toBeLessThan(1);
   await page.mouse.move(line.x, line.y);
   await expect(close).toHaveCSS('pointer-events', 'none');
   expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.matches('.protected'), line)).toBe(true);
@@ -182,11 +191,11 @@ test('the close corner yields to text selection, scrolling and links, then accep
   await page.mouse.up();
   expect(await page.evaluate(() => document.getSelection()?.toString())).toContain('WW');
   await page.evaluate(() => document.getSelection()?.removeAllRanges());
-  await frame.locator('.card-scroll').evaluate(el => { el.scrollTop = 0; });
+  await scroller.evaluate(el => { el.scrollTop = 0; });
   await page.mouse.move(x - 90, y);
   await page.mouse.move(x, y);
   // A queued scroll notification can arrive after the last pointer move.
-  await frame.locator('.card-scroll').dispatchEvent('scroll');
+  await scroller.dispatchEvent('scroll');
   await expect(close).toHaveCSS('opacity', '1');
   await page.mouse.click(x, y);
   await expect(frame).toHaveCount(0);

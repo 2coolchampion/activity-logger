@@ -46,7 +46,8 @@ it('precaches the root separately and limits offline fallback to the root and st
   const { fetch, cache, install, request } = worker();
   fetch.mockImplementation(async (url: string) => new Response(url));
   await install();
-  expect(fetch.mock.calls).toEqual([['/', { redirect: 'error' }], ['/icons/favicon-48.png', { redirect: 'error' }]]);
+  const options = { redirect: 'error', cache: 'reload' };
+  expect(fetch.mock.calls).toEqual([['/', options], ['/icons/favicon-48.png', options]]);
   expect(cache.put.mock.calls.map(([path]) => path).sort()).toEqual(['/', '/icons/favicon-48.png']);
   for (const path of ['/?other=1', '/index.html', '/v2/session', '/v2/media/private', 'https://other.test/icons/favicon-48.png'])
     expect(request(path)).toBeUndefined();

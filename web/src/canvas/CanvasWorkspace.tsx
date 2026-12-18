@@ -198,7 +198,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     if (active.y < el.scrollTop || active.y + active.height > el.scrollTop + el.clientHeight)
       el.scrollTop = active.y - 40;
   }, [active]);
-  const centers = (mode === 'focus' ? placements : previous.current?.placements ?? [])
+  // Mount at the measured position so the close target never slides in from (0, 0).
+  const centers = viewport.width === 0 ? [] : (mode === 'focus' ? placements : previous.current?.placements ?? [])
     .filter(p => p.slot === 'center' && byId.has(p.entityId));
   const first = new Map(results.clusters.map(g => [g.entityIds[0], g]));
   const visible = placements.filter(p => p.slot !== 'center' && byId.has(p.entityId) &&
