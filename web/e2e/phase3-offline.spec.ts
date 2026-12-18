@@ -1,3 +1,4 @@
+import { action, searchFor } from './palette';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
@@ -48,7 +49,7 @@ async function start(page: Page, origin = new URL(server.resolvedUrls!.local[0])
     return send({ hits: [] });
   });
   await page.goto(origin + entry);
-  await expect(page.locator('footer')).toContainText('Synced · Online');
+  await expect(page.locator('.status-pill')).toHaveAccessibleName('Synced · Online');
   await page.waitForFunction(() => !!navigator.serviceWorker.controller);
   return state;
 }
@@ -90,14 +91,13 @@ async function inspect(page: Page, corrupt = false) {
   }, corrupt);
 }
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 async function enable(page: Page) {
-  await button(page, 'Library').click();
-  const checkbox = page.getByLabel('Offline related matches');
-  await expect(checkbox).not.toBeChecked();
-  await checkbox.click();
+  await page.keyboard.press('Control+k');
+  const option = page.getByRole('option', { name: 'Offline related matches' });
+  await expect(option).toHaveAttribute('data-checked', 'false');
+  await option.click();
   await expect(page.getByText('Offline search ready')).toBeVisible();
-  await button(page, 'Close library').click();
+  await page.keyboard.press('Escape');
 }
 
 async function checkOfflineSearch(page: Page, state: Awaited<ReturnType<typeof start>>) {
@@ -106,12 +106,12 @@ async function checkOfflineSearch(page: Page, state: Awaited<ReturnType<typeof s
   let requests = 0;
   const count = () => requests++;
   page.context().on('request', count);
-  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Control+/');
   await expect(search).toBeFocused();
-  await search.fill('čamac');
+  await searchFor(page, 'čamac');
   await expect(results).toHaveText([/Čamac na rijeci/]);
-  await search.fill('car');
-  await search.fill('#text boat');
+  await searchFor(page, 'car');
+  await searchFor(page, '#text boat');
   await expect(results).toHaveText([/Čamac/]);
   await search.press('ArrowDown');
   await expect(results.locator('[data-active=true]')).toContainText('Čamac');
@@ -119,21 +119,21 @@ async function checkOfflineSearch(page: Page, state: Awaited<ReturnType<typeof s
   await expect(page.locator('[data-peek-depth="1"]')).toContainText('Čamac');
   await page.keyboard.press('Escape');
   await expect(page.locator('[data-peek-depth="1"]')).toHaveCount(0);
-  await expect(search).toBeFocused();
-  await search.fill('car');
+  await expect(page.locator('.palette-trigger')).toBeFocused();
+  await searchFor(page, 'car');
   await expect(results).toHaveText([/Automobile/]);
-  await search.fill('boat');
+  await searchFor(page, 'boat');
   await expect(results).toHaveText([/Čamac/]);
   // A title-only lexical match and a synonym-only vector match have equal
   // reciprocal ranks. Repeat to prove deterministic tie-breaking.
   const expected = state.items.slice(0, 2).map(item => item.entity_id).sort();
-  await search.fill('vessel');
+  await searchFor(page, 'vessel');
   await expect(results).toHaveCount(2);
   const order = () => results.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-entity')));
   expect(await order()).toEqual(expected);
-  await search.fill('boat');
+  await searchFor(page, 'boat');
   await expect(results).toHaveText([/Čamac/]);
-  await search.fill('vessel');
+  await searchFor(page, 'vessel');
   await expect(results).toHaveCount(2);
   expect(await order()).toEqual(expected);
   page.context().off('request', count);
@@ -152,24 +152,24 @@ test('offline reload encodes novel queries, respects facets, cancels obsolete re
   })));
   await context.setOffline(true);
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
+  await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
   await checkOfflineSearch(page, state);
   const search = page.getByLabel('Search canvas');
   const results = page.locator('[data-slot=cluster]');
   await inspect(page, true);
   await page.reload();
-  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
+  await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
   await expect.poll(async () => (await inspect(page)).consent).toBe(false);
-  await search.fill('boat');
+  await searchFor(page, 'boat');
   await expect(results).toHaveCount(0);
-  await search.fill('čamac');
+  await searchFor(page, 'čamac');
   await expect(results).toHaveText([/Čamac/]);
 });
 
 async function reconnectAfterRevocation(page: Page, state: Awaited<ReturnType<typeof start>>, generation?: string) {
   state.items = [{ ...state.items[0], revision: 2, text: 'Garden' }, state.items[2]];
   await page.context().setOffline(false);
-  await expect(page.locator('footer')).toContainText('Synced · Online');
+  await expect(page.locator('.status-pill')).toHaveAccessibleName('Synced · Online');
   await expect.poll(async () => (await inspect(page)).rows).toEqual([
     { id: state.items[0].entity_id, revision: 2, sources: [], int8: true },
   ]);
@@ -178,7 +178,7 @@ async function reconnectAfterRevocation(page: Page, state: Awaited<ReturnType<ty
   expect(saved.generation).not.toBe(generation);
   expect(saved.items).toEqual([state.items[0]]);
   expect(saved.history).toEqual([]);
-  await page.getByLabel('Search canvas').fill('#text');
+  await searchFor(page, '#text');
   await expect(page.locator('[data-slot=cluster]')).toHaveText([/Vessel log/]);
   await expect(page.locator('body')).not.toContainText(/Čamac|Automobile/);
 }
@@ -187,16 +187,16 @@ test('privacy changes purge vectors and reconnect replaces revoked lineage befor
   const state = await start(page);
   for (const name of ['Streamer Mode', 'Narrow access']) {
     await enable(page);
-    await button(page, name).click();
+    await action(page, name);
     await expect.poll(async () => (await inspect(page)).consent).toBe(false);
-    await button(page, name).click();
+    await action(page, name);
   }
   await enable(page);
   const generation = (await inspect(page)).generation;
   await context.setOffline(true);
-  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
+  await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
   const search = page.getByLabel('Search canvas');
-  await search.fill('boat');
+  await searchFor(page, 'boat');
   await expect(page.locator('[data-slot=cluster]')).toHaveText([/Čamac/]);
   await reconnectAfterRevocation(page, state, generation);
   const apiCached = await page.evaluate(async () => {
@@ -206,10 +206,10 @@ test('privacy changes purge vectors and reconnect replaces revoked lineage befor
   });
   expect(apiCached).toBe(false);
   state.enabled = false;
-  await button(page, 'Library').click();
-  await button(page, 'Refresh library').click();
+  await action(page, 'Refresh library');
   await expect.poll(async () => (await inspect(page)).consent).toBe(false);
-  await expect(page.getByLabel('Offline related matches')).toHaveCount(0);
+  await page.keyboard.press('Control+k');
+  await expect(page.getByRole('option', { name: 'Offline related matches' })).toHaveCount(0);
 });
 
 test('account and tenant changes require new consent, logout removes the entire snapshot', async ({ page }) => {
@@ -218,17 +218,15 @@ test('account and tenant changes require new consent, logout removes the entire 
     await enable(page);
     state[key] = 'second';
     state.items = [source('Garden')];
-    await button(page, 'Library').click();
-    await button(page, 'Refresh library').click();
+    await action(page, 'Refresh library');
     await expect(page.getByText(/Session changed/)).toBeVisible();
     await expect.poll(async () => (await inspect(page)).present).toBe(false);
     await page.reload();
-    await expect(page.locator('footer')).toContainText('Synced · Online');
+    await expect(page.locator('.status-pill')).toHaveAccessibleName('Synced · Online');
     expect((await inspect(page)).consent).toBe(false);
   }
   await enable(page);
-  await button(page, 'Library').click();
-  await button(page, 'Sign out').click();
+  await action(page, 'Sign out');
   await expect.poll(async () => (await inspect(page)).present).toBe(false);
 });
 
@@ -236,8 +234,8 @@ test('expiry during an offline search withdraws the library and deletes its inde
   await start(page);
   await enable(page);
   await context.setOffline(true);
-  await expect(page.locator('footer')).toContainText('Offline · Cached copy');
-  await page.getByLabel('Search canvas').fill('boat');
+  await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
+  await searchFor(page, 'boat');
   await expect(page.locator('[data-slot=cluster]')).toHaveText([/Čamac/]);
   await page.clock.setFixedTime(new Date(Date.now() + 3600000));
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -251,7 +249,7 @@ test.describe('canonical Static Assets router', () => {
   const dist = fileURLToPath(new URL('../dist/', import.meta.url));
   const types: Record<string, string> = {
     '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
-    '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json',
+    '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
   };
   let origin: string;
   let assets: string[];
@@ -274,8 +272,13 @@ test.describe('canonical Static Assets router', () => {
     assets = JSON.parse(script.match(/self\.GRAPH_ASSETS=(\[.*?\]);/)![1]);
     expect(assets).not.toContain('/');
     expect(assets).not.toContain('/index.html');
-    for (const path of assets)
-      expect(path).toMatch(/^\/(journal\.svg|manifest\.webmanifest|assets\/[^?]+\.(js|css))$/);
+    expect(assets.slice(0, 10)).toEqual([
+      '/manifest.webmanifest', '/favicon.ico', '/icons/favicon-16.png', '/icons/favicon-32.png',
+      '/icons/favicon-48.png', '/icons/apple-touch-icon-180.png', '/icons/app-192.png', '/icons/app-512.png',
+      '/icons/app-maskable-192.png', '/icons/app-maskable-512.png',
+    ]);
+    expect(new Set(assets).size).toBe(assets.length);
+    for (const path of assets.slice(10)) expect(path).toMatch(/^\/assets\/[^?]+\.(js|css)$/);
     await new Promise<void>((resolve, reject) => router.once('error', reject).listen(0, '127.0.0.1', resolve));
     const address = router.address();
     if (!address || typeof address === 'string') throw Error('Missing router port');
@@ -317,7 +320,7 @@ test.describe('canonical Static Assets router', () => {
     });
     await staticOnly(page);
     await context.setOffline(true);
-    await expect(page.locator('footer')).toContainText('Offline · Cached copy');
+    await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
     // Chrome reports service-worker responses as page requests. Count actual
     // HTTP traffic at the router across both navigations and the search.
     requests.length = 0;
@@ -327,7 +330,7 @@ test.describe('canonical Static Assets router', () => {
       expect(response?.status()).toBe(200);
       expect(response?.fromServiceWorker()).toBe(true);
       await expect(page).toHaveURL(origin + entry);
-      await expect(page.locator('footer')).toContainText('Offline · Cached copy');
+      await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
     }
     await checkOfflineSearch(page, state);
     expect(requests).toEqual([]);
@@ -350,7 +353,7 @@ test.describe('canonical Static Assets router', () => {
       if (offline) {
         state.failLogout = true;
         await context.setOffline(true);
-        await expect(page.locator('footer')).toContainText('Offline · Cached copy');
+        await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
       }
       await page.evaluate(async () => {
         for (const key of ['activity-graph-session', 'text-selection', 'north:expiry:id:primary', 'north:expiry:id:secondary'])
@@ -368,8 +371,7 @@ test.describe('canonical Static Assets router', () => {
         db.close();
       });
       expect((await inspect(page)).replicas).toBe(1);
-      await button(page, 'Library').click();
-      await button(page, 'Sign out').click();
+      await action(page, 'Sign out');
       await expect(page.getByRole('status')).toContainText(offline ? 'Could not finish signing out' : 'Signed out.');
       expect(state.authenticated).toBe(offline);
 

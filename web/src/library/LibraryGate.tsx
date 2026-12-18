@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { PartitionChanged, clearAllReplicas, clearTextQueues, openReplica, partitionChannel } from './replica-db';
 import { enforceExpiry } from './expiry';
 import { readPrivacy } from '../canvas/privacy';
@@ -14,6 +14,8 @@ import './library.css';
 const key = 'canvas-library-session';
 const pendingLogout = 'canvas-library-logout';
 type State = LibrarySnapshot & { searchPartition?: string; actions: string[]; online: boolean; refreshing: boolean };
+type PullStatus = 'checking' | 'failed' | 'ready';
+export const PullStatusContext = createContext<PullStatus>('ready');
 export type Library = State & ReturnType<typeof projectLibrary> & {
   client: Client;
   refresh: () => void;
@@ -51,7 +53,8 @@ function matchesSession(sessionKey: string, policy: string) {
   } catch { return false; }
 }
 
-export function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void) {
+export function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void,
+  statusChanged: (status: PullStatus) => void = () => {}) {
   let current: State | undefined;
   let stopped = false;
   let requested: string | undefined;
@@ -189,6 +192,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     const { signal } = request;
     // A stalled background request must not block all future checks.
     const api = libraryClient(background ? AbortSignal.any([signal, AbortSignal.timeout(55000)]) : signal);
+    statusChanged('checking');
     let preserveCache = background;
     let readingOffline = false;
     try {
@@ -209,6 +213,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
         const offline = cached.offline;
         const state = { ...cached, offline: undefined, online: false, actions: [], refreshing: false };
         // Lexical search need not wait for integrity checks.
+        statusChanged('ready');
         show(state);
         if (offline) {
           const controller = indexing = new AbortController();
@@ -262,7 +267,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       if (signal.aborted) return;
       if (confirmed?.session !== session || confirmed.restricted !== identity.restricted || expires <= Date.now())
         return forget('Session changed. Sign in again.');
-      if (unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions)) return;
+      if (unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions)) return statusChanged('ready');
       const snapshot = await libraryTransaction(db, old => {
         const next = replaceLibrary(old, session, expires, items);
         if (!signal.aborted && searchPartition && unmasked() &&
@@ -274,6 +279,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       sessionStorage.setItem(key, session);
       requested = undefined;
       const state = { ...snapshot, searchPartition, actions, online: true, refreshing: false };
+      statusChanged('ready');
       show(state);
       if (state.offline) void populate(state);
     } catch (error) {
@@ -284,7 +290,10 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
         if (error instanceof PartitionChanged) return forget('Session changed. Sign in again.', false);
         const status = error instanceof Error && 'status' in error ? error.status : undefined;
         if (preserveCache && (error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError') ||
-          status === 429 || (typeof status === 'number' && status >= 500))) return;
+          status === 429 || (typeof status === 'number' && status >= 500))) {
+          statusChanged('failed');
+          return;
+        }
         forget(status === 401 ? 'Sign in to open your workspace.' : 'Workspace unavailable. Sign in or reconnect.');
       }
     } finally {
@@ -342,6 +351,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
 }
 
 export default function LibraryGate({ children }: { children: (library: Library) => ReactNode }) {
+  const [pullStatus, setPullStatus] = useState<PullStatus>('checking');
   const [state, publish] = useState<State>();
   const [connection, setConnection] = useState<ReturnType<typeof connect>>();
   const [notice, setNotice] = useState('');
@@ -351,15 +361,15 @@ export default function LibraryGate({ children }: { children: (library: Library)
     let handle: ReturnType<typeof connect> | undefined;
     void openReplica().then(db => {
       if (disposed) return db.close();
-      handle = connect(db, publish, setNotice);
+      handle = connect(db, publish, setNotice, setPullStatus);
       setConnection(handle);
     }).catch(() => setNotice('Offline storage unavailable.'));
     return () => { disposed = true; handle?.stop(); };
   }, [attempt]);
   const library = useMemo(() => state && connection && ({ ...connection, ...state, ...projectLibrary(state.items) }),
     [connection, state]);
-  if (library) return children(library);
-  return <section className="library-login library-form">
+  if (library) return <PullStatusContext value={pullStatus}>{children(library)}</PullStatusContext>;
+  return <div className="library-login library-form">
     <h1>Sign in</h1>
     <p role="status">{notice || 'Opening Canvas…'}</p>
     {notice && <form autoComplete="off" onSubmit={async e => {
@@ -381,7 +391,7 @@ export default function LibraryGate({ children }: { children: (library: Library)
       <label><input type="checkbox" name="playbooks" /> Allow Playbook execution, including Sensor refresh,
         deployment and eligible Candy generation and canaries</label>
       <p>Offline access lasts until this session expires and reflects the last authorized sync.</p>
-      <button>Sign in</button>
+      <button className="primary">Sign in</button>
     </form>}
-  </section>;
+  </div>;
 }

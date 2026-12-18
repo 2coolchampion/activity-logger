@@ -1,3 +1,4 @@
+import { action, searchFor, details } from './palette';
 import { expect, test } from '@playwright/test';
 import { startGraphServers } from './t4-harness';
 
@@ -17,8 +18,8 @@ test('Canvas imports ordered chat turns, persists Candy and retrieves the matchi
   await expect(page.getByRole('status')).toHaveText('Sign in to open your workspace.');
   await page.getByLabel('Owner code').fill(servers.code);
   await button('Sign in').click();
-  await button('Library').click();
-  await button('Import').click();
+  await action(page, 'Quick Create');
+  await page.getByText('Advanced', { exact: true }).click();
   await page.getByLabel('Source type').selectOption('conversation');
   await page.getByLabel('Source ID').fill('River trip');
   await page.getByLabel(/Ordered turns/).fill(JSON.stringify(turns));
@@ -31,8 +32,11 @@ test('Canvas imports ordered chat turns, persists Candy and retrieves the matchi
     turns.map(turn => 'turn · ' + turn.role + ' · ' + turn.text),
   );
 
+  await details(page);
   await page.getByText('Customize Candy · Unlocked').click();
   await button('project').click();
+  await expect(page.locator('.center .source-details')).toContainText('Customize Candy · Locked');
+  await details(page);
   await expect(page.getByText('Customize Candy · Locked')).toBeVisible();
 
   const listed = page.waitForResponse('**/v2/actions/source_list');
@@ -44,10 +48,10 @@ test('Canvas imports ordered chat turns, persists Candy and retrieves the matchi
   }));
 
   // Canvas can also find the turn locally. Require the Worker to return its parent link.
-  await expect(page.locator('footer')).toContainText('Synced · Online');
+  await expect(page.locator('.status-pill')).toHaveAccessibleName('Synced · Online');
   const searched = page.waitForResponse('**/v2/actions/hybrid_search');
   const search = page.getByLabel('Search canvas');
-  await search.fill('#turn boathouse');
+  await searchFor(page, '#turn boathouse');
   const { hits } = await (await searched).json();
   expect(hits).toMatchObject([{ kind: 'turn', source_ids: [entity_id], snippet: turns[1].text }]);
   await expect(page.locator('[data-slot=cluster]')).toContainText(turns[1].text);

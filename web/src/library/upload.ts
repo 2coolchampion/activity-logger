@@ -1,14 +1,19 @@
-import { ActionConflictError, ActionError, ActionValidationError, validUploadSize } from '@activity-logger/core';
+import { ActionError, ActionValidationError, validUploadSize } from '@activity-logger/core';
 import type { Client } from './client';
 
 export type Source = { source_id: string; source_version: string; captured_at: string; base_revision: number };
 const formats = ['image/png', 'image/jpeg', 'image/avif', 'image/jxl', 'image/webp', 'audio/mp4', 'audio/x-m4a'] as const;
 
-export function upload(file: File, source: Source) {
+export function uploadMime(file: File) {
   const mime = formats.find(value => file.type === value) ??
     (/\.jxl$/i.test(file.name) && (!file.type || file.type === 'application/octet-stream') ? 'image/jxl' :
-      /\.m4a$/i.test(file.name) ? 'audio/mp4' : undefined);
-  if (!mime || !validUploadSize(mime, file.size)) throw new ActionValidationError();
+      /\.m4a$/i.test(file.name) && (!file.type || file.type === 'application/octet-stream') ? 'audio/mp4' : undefined);
+  return mime && validUploadSize(mime, file.size) ? mime : undefined;
+}
+
+export function upload(file: File, source: Source) {
+  const mime = uploadMime(file);
+  if (!mime) throw new ActionValidationError();
   let stageId = crypto.randomUUID();
   let intent: { upload_id: string; expires_at: string } | undefined;
   let operation_id = crypto.randomUUID();
@@ -48,7 +53,8 @@ export function upload(file: File, source: Source) {
     try {
       return await client.invoke('media_finalize', { ...source, operation_id, upload_id: intent.upload_id });
     } catch (error) {
-      if (!(error instanceof ActionConflictError) && Date.parse(intent.expires_at) <= Date.now()) {
+      // Time alone cannot tell a lost receipt from an expired upload.
+      if (error instanceof ActionError && error.status === 404 && Date.parse(intent.expires_at) <= Date.now()) {
         stageId = crypto.randomUUID();
         operation_id = crypto.randomUUID();
         intent = undefined;
