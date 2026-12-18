@@ -1,5 +1,5 @@
 import { workspaceVisibility, visibleDocument, isWorkspaceEdge, isWorkspaceTrait } from './workspace-visibility.ts';
-import { checkWorkspaceAccess, validateWorkspaceWrite } from './workspace.ts';
+import { checkWorkspaceAccess, lockGoalRemoval, validateWorkspaceWrite } from './workspace.ts';
 export { workspaceList, workspaceValidate, workspaceChoices } from './workspace.ts';
 import {phase3Store} from './phase3.ts';
 export { cleanExpiredPublications } from './phase2-cleanup.ts';
@@ -108,8 +108,30 @@ export class PostgresActionStore implements ActionStore {
     );
     if (blocked.rowCount) throw new ActionConflictError('Journal record is managed by the bridge.');
   }
-  deleteRecord(...args: Parameters<SyncWriter['remove']>) {
-    return this.writer.remove(...args);
+  async deleteRecord(tenant: string, name: string, input: Record<string, unknown>, auth: ActionAuthContext) {
+    if (input.relation_type !== 'goal_member' || input.incident_links === undefined)
+      return this.writer.remove(tenant, name, input, auth);
+
+    const links = await lockGoalRemoval(this.db, tenant, input);
+    // Keep the membership prepared for the dispatcher's final sync entry.
+    const writer = new SyncWriter(this.db);
+    const endpoints = new Set<string>();
+    let sawSecret = false;
+    for (const link of links) {
+      const key = { ...link, base_revision: link.revision };
+      await writer.prepare(auth, key, true);
+      const { revision, meta } = await writer.remove(tenant, 'edge_delete', key, auth);
+      for (const id of meta.entityIds) endpoints.add(id);
+      sawSecret ||= meta.sawSecret;
+      await writer.append(auth, String(input.operation_id), {
+        actionName: 'edge_delete', response: { status: 'deleted', revision },
+      });
+    }
+    const result = await this.writer.remove(tenant, name, input, auth);
+    for (const id of result.meta.entityIds) endpoints.add(id);
+    result.meta.entityIds = [...endpoints];
+    result.meta.sawSecret ||= sawSecret;
+    return result;
   }
   readonly phase2;
   readonly phase3;

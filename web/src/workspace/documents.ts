@@ -1,7 +1,7 @@
 import { ActionError } from '@activity-logger/core';
 import {
   verifyWorkspaceRecord, workspaceSchemas, type Diagnostic, type KeymapConfig,
-  type WorkspaceTrait,
+  type WorkspaceTrait, type GoalEdge,
 } from '@activity-logger/core/workspace';
 import type { Client } from '../library/client';
 import { defaults, keymap, kinds, specs, verifier } from './defaults';
@@ -9,7 +9,10 @@ import { defaults, keymap, kinds, specs, verifier } from './defaults';
 type Page = Awaited<ReturnType<typeof page>>;
 type Document = Extract<Page['records'][number], { trait_name: string }>;
 type Reference = Pick<Document, 'entity_id' | 'revision'>;
+export type Choice = { entity_id: string; title: string; kind: 'code' | 'text' | 'entity' };
 export type Workspace = {
+  choices?: Choice[];
+  goalEdges?: GoalEdge[];
   partition: string;
   status: 'unavailable' | 'empty' | 'ready' | 'invalid';
   records: Document[];
@@ -137,7 +140,11 @@ export async function loadWorkspace(api: Client, partition: string, actions: str
         if (batch.value === null) return invalid(partition);
         for (const row of batch.value) rows.push(row);
       }
-      if (!changed) return validateDocuments(partition, rows);
+      if (changed) continue;
+      const workspace = validateDocuments(partition, rows);
+      if (workspace.status === 'invalid') return workspace;
+      const graph = await readGraph(api, workspace, actions, seq!);
+      if (graph) return { ...workspace, ...graph };
     }
     return invalid(partition);
   } catch (error) {
@@ -145,6 +152,46 @@ export async function loadWorkspace(api: Client, partition: string, actions: str
     if (error instanceof SyntaxError || (error instanceof Error && error.name === 'ZodError')) return invalid(partition);
     throw error;
   }
+}
+
+// Both cursors belong to the same sequence as the verified documents.
+// An outgoing link may point to a member on a later page.
+async function readGraph(api: Client, workspace: Workspace, actions: string[], seq: number) {
+  const choices: Choice[] = [];
+  const edges = new Map<string, GoalEdge>();
+  if (actions.includes('workspace_choices')) {
+    let after: string | undefined;
+    do {
+      const result = await api.invoke('workspace_choices', { query: '', after, limit: 25 });
+      if (result.seq !== seq || (after && result.next && result.next <= after)) return;
+      choices.push(...result.records);
+      after = result.next ?? undefined;
+    } while (after);
+  }
+  for (const goal of workspace.records.filter(r => r.trait_name === '#goal')) {
+    let after: string | undefined;
+    do {
+      let after_edge: string | undefined;
+      let next: string | null;
+      do {
+        const result: Page = await api.invoke('workspace_list', {
+          kind: 'goal-members', goal_id: goal.entity_id, limit: 25, after, after_edge,
+        });
+        if (result.seq !== seq || (after_edge && result.next_edge && result.next_edge <= after_edge)) return;
+        for (const row of result.records) {
+          if (!('links' in row)) return;
+          const { links, ...member } = row;
+          edges.set(member.edge_id, member);
+          for (const link of links) edges.set(link.edge_id, link);
+        }
+        next = result.next;
+        after_edge = result.next_edge;
+      } while (after_edge);
+      if (after && next && next <= after) return;
+      after = next ?? undefined;
+    } while (after);
+  }
+  return { goalEdges: [...edges.values()], choices };
 }
 
 // PostgreSQL jsonb does not retain object key order.

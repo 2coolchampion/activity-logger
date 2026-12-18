@@ -95,7 +95,7 @@ the canonical HTML shell at `/` and the build’s static assets. It skips the
 cached copy. Signing out clears the IndexedDB replica and search index,
 even if the server cannot be reached.
 
-## Presence and Playbooks
+## Presence and permissions
 
 When the Worker advertises `read_skill`, Canvas automatically connects to
 presence. Active tabs publish permitted graph IDs for focus, Peek and visible
@@ -103,16 +103,31 @@ cards. Streamer Mode and Narrow access withhold these IDs. Blur clears focus
 while the connected tab retains its privacy setting. Capture requires a
 separate authorized request.
 
-At sign-in, **Allow Playbook execution** starts unchecked. For Candy
-generation and canaries, also grant private media, provider and Candy admin
-access. **Actions → Memory Icon settings** shows the available Candy policy controls.
+**Allow automation execution, including Sensor refresh and skill deployment**
+starts unchecked. Eligible Memory Icon generation and canaries also require
+private media, provider and administration grants. Processing may incur charges.
+**Actions → Memory Icon settings** shows the controls available to this session.
+Goal editing is independent of these grants.
 
-Open **Actions → Runner** when the session offers runner previews. Enter a
-Playbook ID and scope, or bind an existing Sensor, Policy and View if
-authorized. **Shadow preview** compares the current View with the hypothetical
-quota. Zero simulates exhaustion. **Refresh Sensor** checks the real quota.
-Deployment sends the current View to the bound inbox and requires a fresh fact.
-Preview again after a sync or conflict and check the last run before retrying.
+## Goal Workflows
+
+Enable synced workspace once, then choose **Goal** in Quick Create. Open a
+Goal from Search to see its Workflow. **Add to Workflow** searches permitted
+Entities or creates a new member. Select a card to Peek, or double-click a
+nested Goal or choose **Drill** to open it. Back and breadcrumbs restore
+earlier views. Drag the background to pan and use the wheel or pinch to zoom.
+
+Drag a move handle or focus it and use arrow keys. Drag the output handle
+onto another card or choose **Connect to…** to label a direction and add an
+optional condition. Select its label to edit or delete the connector.
+Removing a member preserves the Entity and its other memberships.
+
+Global v1 `#goal` records hold a title and icon. Global v1 `#condition`
+records hold a reusable description. Each Goal scopes v1 `goal_member`
+positions in world pixels and `goal_link` labels and optional conditions.
+These descriptions never execute. Older Workers without workspace discovery
+retain the Spatial Canvas. Offline Workflows are read-only. Privacy modes
+clear the workspace cache. Presence omits Workflow focus and members.
 
 ## Local verification
 

@@ -9,9 +9,9 @@ export function editing(target: EventTarget | null) {
 }
 
 export function contextFor(overlay: Overlay, card: boolean, peek: boolean, results: number,
-  query: string, online: boolean, masked: boolean): KeyContext {
+  query: string, online: boolean, masked: boolean, goalGraphOpen = false): KeyContext {
   const paletteMode = overlay === 'Search' ? 'search' : overlay === 'Actions' ? 'actions' : 'closed';
-  return { ...defaultContext, cardFocused: card, peekOpen: peek, paletteOpen: paletteMode !== 'closed',
+  return { ...defaultContext, goalGraphOpen, canvas: !goalGraphOpen, cardFocused: card, peekOpen: peek, paletteOpen: paletteMode !== 'closed',
     paletteMode, hasQuery: !!query, hasResults: paletteMode !== 'closed' && results > 0, online, masked };
 }
 

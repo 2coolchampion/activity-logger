@@ -31,7 +31,7 @@ function useMutation(library: Library) {
   return { busy, run, alert: error && <p role="alert">{error}</p> };
 }
 
-export function CandyEditor({ library, item }: Props) {
+export function MemoryIconEditor({ library, item }: Props) {
   const { run, busy, alert } = useMutation(library);
   const target = () => ({ entity_id: item.entity_id, base_revision: item.revision, operation_id: crypto.randomUUID() });
   const edit = (change: { catalog?: string; material?: string; svg?: string; image_id?: string; unlock?: boolean }) =>
@@ -39,7 +39,7 @@ export function CandyEditor({ library, item }: Props) {
   const images = library.items.filter(source => source.kind === 'image' && source.entity_id !== item.entity_id);
   const [svg, setSvg] = useState('');
   return <details className="library-form">
-    <summary>Customize Candy · {item.candy?.locked ? 'Locked' : 'Unlocked'}</summary>
+    <summary>Customize Memory Icon · {item.candy?.locked ? 'Locked' : 'Unlocked'}</summary>
     <fieldset disabled={busy || !library.online || !library.actions.includes('candy_set')}>
       <label>Material<select value={item.candy?.material ?? ''} onChange={e => edit({ material: e.target.value })}>
         <option value="" disabled>Catalog finish</option>
@@ -56,11 +56,11 @@ export function CandyEditor({ library, item }: Props) {
         onChange={e => setSvg(e.target.value)} /></label>
       <div className="actions">
         <button disabled={!svg} onClick={() => edit({ svg })}>Apply and lock</button>
-        {item.candy?.locked && <button onClick={() => edit({ unlock: true })}>Unlock Candy</button>}
+        {item.candy?.locked && <button onClick={() => edit({ unlock: true })}>Unlock Memory Icon</button>}
       </div>
     </fieldset>
     {!item.candy?.locked && <button disabled={busy || !library.online || !library.actions.includes('candy_generate')}
-      onClick={() => run(() => library.client.invoke('candy_generate', target()))}>Generate Candy</button>}
+      onClick={() => run(() => library.client.invoke('candy_generate', target()))}>Generate Memory Icon</button>}
     {alert}
   </details>;
 }
@@ -68,7 +68,7 @@ export function CandyEditor({ library, item }: Props) {
 const status = (client: Client) => client.invoke('candy_status', {});
 type Book = Awaited<ReturnType<typeof status>>;
 
-export function Playbook({ library }: { library: Library }) {
+export function MemoryIconSettings({ library }: { library: Library }) {
   const [book, setBook] = useState<Book | null>();
   const [failed, fail] = useState(false);
   const { run, busy, alert } = useMutation(library);
@@ -83,8 +83,8 @@ export function Playbook({ library }: { library: Library }) {
     });
     return () => { valid = false; };
   }, [library]);
-  if (failed) return <p role="alert">Playbook unavailable.</p>;
-  if (book === undefined) return <p>Checking Candy…</p>;
+  if (failed) return <p role="alert">Memory Icon settings unavailable.</p>;
+  if (book === undefined) return <p>Checking Memory Icon…</p>;
   const admin = library.actions.includes('candy_configure');
   const target = () => ({ operation_id: crypto.randomUUID(), base_revision: book?.revision ?? 0 });
   return <div className="library-form">
@@ -106,8 +106,8 @@ export function Playbook({ library }: { library: Library }) {
       </form>}
       <details><summary>Run history</summary>{book.audit.map((entry, i) =>
         <p key={i}>{new Date(entry.at).toLocaleString()} · {entry.event} · {entry.model}</p>)}</details>
-    </> : <p>No Playbook configured.</p>}
-    {admin && <details open={!book}><summary>Set Candy policy</summary>
+    </> : <p>No Memory Icon policy configured.</p>}
+    {admin && <details open={!book}><summary>Set Memory Icon policy</summary>
       <form autoComplete="off" onSubmit={e => {
         e.preventDefault();
         const fields = new FormData(e.currentTarget);

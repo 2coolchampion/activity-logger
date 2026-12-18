@@ -1,3 +1,4 @@
+import { incidentLinks } from '../actions/sync.ts';
 import type { Client } from 'pg';
 import {
   satisfiesScopes,
@@ -360,6 +361,26 @@ async function validateVerifierLink(
   }
 }
 
+// Strict preparation already holds the tenant sequence and Goal endpoint locks.
+// Compare the complete set, including links created since confirmation opened.
+export async function lockGoalRemoval(db: Client, tenant: string, input: Record<string, unknown>) {
+  const expected = incidentLinks.parse(input.incident_links);
+  const revisions = new Map(expected.map(link => [link.edge_id, link.revision]));
+  const { rows } = await db.query<GoalMember | GoalLink>(
+    `SELECT ${edgeFields} FROM edges l WHERE tenant_id=$1 AND scope_id=$2 AND (
+       (relation_type='goal_member' AND source_id=$3 AND target_id=$4)
+       OR (relation_type='goal_link' AND $4::uuid IN (source_id,target_id)))
+     ORDER BY edge_id FOR UPDATE`,
+    [tenant, input.scope, input.source_id, input.target_id],
+  );
+  const member = rows.find(row => row.relation_type === 'goal_member');
+  const links = rows.filter(row => row.relation_type === 'goal_link');
+  if (!member || member.revision !== input.base_revision || links.length !== expected.length ||
+      links.some(link => !link.edge_id || revisions.get(link.edge_id) !== link.revision))
+    throw new ActionConflictError('Goal membership or connectors changed. Reload the Goal.');
+  return links;
+}
+
 async function validateGoalWrite(
   db: Client,
   auth: ActionAuthContext,
@@ -376,7 +397,7 @@ async function validateGoalWrite(
   await requireGoal(db, auth, goal);
   if (deleting) {
     if (
-      member &&
+      member && input.incident_links === undefined &&
       (
         await db.query(
           `SELECT FROM edges WHERE tenant_id=$1 AND scope_id=$2 AND relation_type='goal_link'

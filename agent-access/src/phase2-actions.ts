@@ -1,6 +1,6 @@
 import {
   ActionNotFoundError, actionRegistry, executeAction, phase2ActionModule, phase3ActionModule, syncActionRegistry,
-  listAuthorizedActions, type ActionAuthContext,
+  legacyEdgeDelete, listAuthorizedActions, type ActionAuthContext,
 } from '@activity-logger/core';
 import { PostgresActionStore, withPgClient } from '@activity-logger/core/postgres';
 import { z } from 'zod';
@@ -25,6 +25,7 @@ export async function graphActions(env: Bindings, db: Hyperdrive, auth: ActionAu
   const enabled = await active().catch(() => false);
   const admin = enabled && auth.scopes.includes('graph:write') && await provider.admin?.(auth).catch(() => false);
   const registry = new Map(sync ? syncActionRegistry : actionRegistry);
+  if (sync && !enabled) registry.set(legacyEdgeDelete.name, legacyEdgeDelete);
   // Shared client registries may contain Phase 3 schemas. Admit actions only
   // through the live execution gate below, including future deployment steps.
   for (const name of phase3) registry.delete(name);

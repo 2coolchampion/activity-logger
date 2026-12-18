@@ -104,3 +104,7 @@
 .peek h2 { margin: 14px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (prefers-reduced-motion: reduce) { .canvas-tile { transition: none; } }
+.canvas-stage[inert] { visibility: hidden; }
+.palette-entry[data-workflow=true] { z-index: 12; justify-self: end; margin-right: 16px; }
+.palette-entry[data-workflow=true] .palette-trigger { width: min(36vw, 340px); box-shadow: var(--shadow-floating); }
+.result-group { padding: 9px 10px 4px; color: var(--text-secondary); font-size: 12px; }

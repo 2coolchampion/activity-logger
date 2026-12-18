@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
   type CSSProperties } from 'react';
 import { centerOriginLayoutEngine, rankCandidates,
   type AuthorizedCanvasItem, type CoOpenAffinity, type LayoutPlacement, type LayoutResult,
@@ -10,8 +10,11 @@ import { PeekStack, usePeeks } from './PeekStack';
 import { CardClose } from './CardClose';
 import type { Library } from '../library/LibraryGate';
 import { SourceContent } from '../library/SourceContent';
-import { SourceSticker, Playbook } from '../library/Candy';
-import { Runner } from '../library/Runner';
+import { SourceSticker, MemoryIconSettings } from '../library/Candy';
+import { GraphPeek } from '../goals/GraphPeek';
+import { useWorkflow } from '../goals/useWorkflow';
+import { verifierFor, type DocumentKind } from '../goals/writes';
+import type { Summary } from '../goals/goalNavigation';
 import { QuickCreate } from '../library/QuickCreate';
 import { facets, facetToken } from '../library/projection';
 import { mergeSearch } from '../library/search';
@@ -28,6 +31,7 @@ import { KeymapEditor, EnableWorkspace } from '../keys/KeymapEditor';
 import { activeMap } from '../workspace/documents';
 import './canvas.css';
 
+const WorkflowCanvas = lazy(() => import('../goals/WorkflowCanvas'));
 function position(p: LayoutPlacement): CSSProperties {
   return { transform: `translate3d(${p.x}px, ${p.y}px, 0)`, width: p.width, height: p.height, zIndex: p.z };
 }
@@ -43,7 +47,9 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const { mode, query, focusIds, activeId } = state;
   const [selected, select] = useState<string>();
   const [facet, setFacet] = useState('');
-  const [opening, openAfterSync] = useState<string>();
+  const [opening, openAfterSync] = useState<{
+    id: string; kind: Summary['kind']; goalId?: string; partition?: string;
+  }>();
   const [overlay, show] = useState<Overlay>(null);
   const [actionQuery, setActionQuery] = useState('');
   const [actionId, selectAction] = useState<string>();
@@ -52,6 +58,23 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const [copyStatus, report] = useState('');
   const theme = useSyncExternalStore(subscribeTheme, getTheme);
   const peeks = usePeeks();
+  const flow = useWorkflow(library, masked, peeks);
+  const view = flow.frame && !masked ? 'workflow' : 'spatial';
+  const graphOpen = view === 'workflow';
+  const searchQuery = graphOpen ? flow.goal ? flow.query : '' : query;
+  const chosen = graphOpen ? flow.selected : selected;
+  const selectResult = graphOpen ? flow.select : select;
+  const [creating, createKind] = useState<DocumentKind>();
+  const origin = useRef<HTMLElement | null>(null);
+  const lastView = useRef(view);
+  useLayoutEffect(() => {
+    function remember(e: FocusEvent) {
+      if (!graphOpen && e.target instanceof HTMLElement && e.target.closest('.canvas-stage,.palette-entry'))
+        origin.current = e.target;
+    }
+    document.addEventListener('focusin', remember);
+    return () => document.removeEventListener('focusin', remember);
+  }, [graphOpen]);
   const [nowMs] = useState(Date.now);
   const [history, setHistory] = useState<CoOpenAffinity[]>();
   const [historyWrites, setHistoryWrites] = useState(0);
@@ -68,9 +91,44 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
 
   const [viewport, resize] = useState({ width: 0, height: 0, chPx: 9 });
   const [scroll, setScroll] = useState({ x: 0, y: 0 });
+  const beforeSearch = useRef<{ query: string; facet: string; selected?: string; x: number; y: number }>(undefined);
+  const restoreScroll = useRef<{ x: number; y: number }>(undefined);
   const stage = useRef<HTMLDivElement>(null);
   const ruler = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (!graphOpen && lastView.current === 'workflow') {
+      const target = origin.current;
+      (target?.isConnected && !target.closest('[hidden],[inert]') ? target : trigger.current)?.focus({ preventScroll: true });
+      origin.current = null;
+    }
+    lastView.current = view;
+  }, [view]);
+  useLayoutEffect(() => {
+    if (masked || graphOpen || !overlay) beforeSearch.current = undefined;
+    else if (overlay === 'Search' && !beforeSearch.current)
+      beforeSearch.current = { query, facet, selected, ...scroll };
+  }, [overlay, masked, graphOpen]);
+  function openGoal(id: string) {
+    const prior = beforeSearch.current;
+    if (!graphOpen && prior) {
+      dispatch({ type: 'query', value: prior.query });
+      select(prior.selected);
+      setFacet(prior.facet);
+      restoreScroll.current = prior;
+    }
+    flow.enter(id);
+  }
+  function beginPicker(from?: string) {
+    if (!flow.writable) return;
+    flow.reset();
+    flow.pick({ from });
+    show('Search');
+  }
+  function create(kind?: DocumentKind) {
+    createKind(kind);
+    show('Quick Create');
+  }
   const offsets = useRef(new Map<string, number>());
   const previous = useRef<LayoutResult | null>(null);
   useLayoutEffect(() => {
@@ -88,6 +146,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   }, [library.history, masked]);
 
   function switchMode(next: 'Search' | 'Actions') {
+    flow.pick(undefined);
     if (next === 'Actions') setReturnSearch(overlay === 'Search');
     show(next);
   }
@@ -102,6 +161,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     if (overlay === 'Status') document.querySelector<HTMLElement>('.status-pill')?.focus();
     show(null);
     setFiles([]);
+    flow.pick(undefined);
   }
   function closeCard(id: string) {
     dispatch({ type: 'close', id });
@@ -109,6 +169,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   }
   function promote(id: string, alongside = false) {
     if (library.refreshing || !byId.has(id)) return;
+    if (graphOpen) flow.spatial();
     const action = { type: alongside ? 'alongside' : 'promote', id } as const;
     const next = navigate(state, action);
     if (next === state) return;
@@ -136,6 +197,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       peeks.move('promote');
       closeOverlay();
       openAfterSync(undefined);
+      flow.spatial();
       setPendingHistory(undefined);
       setFacet('');
       select(undefined);
@@ -146,6 +208,12 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     setStorageError(!saved);
   }
   function filter(value: string, fromFacet = true) {
+    if (graphOpen) {
+      flow.search(value);
+      flow.select(undefined);
+      if (fromFacet) { peeks.move('promote'); show('Search'); }
+      return;
+    }
     setFacet(fromFacet ? value : '');
     if (fromFacet) { peeks.move('promote'); show('Search'); }
     select(undefined);
@@ -154,20 +222,32 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   useLayoutEffect(() => {
     if (library.refreshing) return;
     if (!library.workspace && (overlay === 'Keyboard Shortcuts' || overlay === 'Enable synced workspace')) closeOverlay();
-    if (facet && facet === query && !items.some(item => item.traits.includes(facet.slice(1)))) filter('', false);
-    peeks.move({ allowed: id => byId.has(id) });
-    if (selected && !byId.has(selected)) select(undefined);
+    if (!graphOpen && facet && facet === query && !items.some(item => item.traits.includes(facet.slice(1)))) filter('', false);
+    peeks.move({ allowed: id => !narrow && flow.rows.has(id) });
+    if (selected && !flow.rows.has(selected)) select(undefined);
+    if (flow.selected && !flow.rows.has(flow.selected)) flow.select(undefined);
     if (focusIds.some(id => !byId.has(id))) {
       dispatch({ type: 'restrict', allowed: [...byId.keys()] });
       if (document.activeElement === document.body) trigger.current?.focus({ preventScroll: true });
     }
-    if (opening && byId.has(opening)) {
-      promote(opening);
-      openAfterSync(undefined);
+    // A sync hint can publish an intermediate, still untyped entity between
+    // entity_create and trait_put. Wait for the authorized receipt's kind.
+    if (opening && !flow.busy) {
+      const { id, kind, goalId, partition } = opening;
+      if (masked || partition !== library.workspace?.partition || (goalId && flow.frame?.goalId !== goalId))
+        openAfterSync(undefined);
+      else if (flow.rows.get(id)?.kind === kind) {
+        if (goalId) flow.attach(id);
+        else if (kind === 'goal') flow.enter(id);
+        else if (kind === 'source') promote(id);
+        else peeks.open(id);
+        openAfterSync(undefined);
+      }
     }
-    if ((overlay === 'Runner' && !library.actions.includes('playbook_preview')) ||
-        (overlay === 'Memory Icon settings' && !library.actions.includes('candy_status'))) closeOverlay();
-  }, [library, opening, narrow]);
+    if (flow.picker && (!flow.goal || !library.online ||
+        (flow.picker.from && !flow.memberIds.has(flow.picker.from)))) closeOverlay();
+    if (overlay === 'Memory Icon settings' && !library.actions.includes('candy_status')) closeOverlay();
+  }, [library, opening, narrow, flow.frame?.goalId, flow.busy]);
 
   useLayoutEffect(() => {
     if (library.refreshing) return;
@@ -180,7 +260,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     }
   }, [library.refreshing, focusIds, byId, mode]);
 
-  const matches = useMatches(library, masked, query, activeId ?? undefined);
+  const matches = useMatches(library, masked || graphOpen, query, activeId ?? undefined);
   const ranking = useMemo(() => {
     const similarity = new Map(matches.map(hit => [hit.entity_id, hit.similarity]));
     return rankCandidates({
@@ -195,6 +275,25 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     const { clusters } = mergeSearch(candidates, query, matches.map(hit => hit.entity_id), offline);
     return { clusters, rows: clusters.flatMap(group => group.entityIds.map(id => byId.get(id)!)) };
   }, [candidates, query, matches, offline, byId]);
+  const searchRows = useMemo(() => {
+    const term = searchQuery.trim().toLowerCase();
+    const goals: Summary[] = [], other: Summary[] = [];
+    for (const row of flow.rows.values()) {
+      if (masked || row.kind === 'source') continue;
+      const text = '#' + row.kind + ' ' + row.title.toLowerCase();
+      if (term.split(/\s+/).every(token => text.includes(token)))
+        (row.kind === 'goal' ? goals : other).push(row);
+    }
+    const sources = graphOpen ? mergeSearch(items, searchQuery, []).hits : results.rows;
+    for (const card of sources) {
+      const row = flow.rows.get(card.entityId);
+      if (row?.kind === 'source') other.push(row);
+    }
+    const picker = flow.picker;
+    return [...goals, ...other].filter(({ entityId: id }) => !picker || (picker.from
+      ? id !== picker.from && flow.memberIds.has(id)
+      : id !== flow.frame?.goalId && !flow.memberIds.has(id)));
+  }, [searchQuery, masked, graphOpen, flow.rows, flow.picker, flow.memberIds, flow.frame?.goalId, items, results]);
   const { layout, layoutMs } = useMemo(() => {
     const start = performance.now();
     const layout = centerOriginLayoutEngine({
@@ -210,11 +309,18 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const active = mode === 'focus' ? undefined : placements.find(p => p.entityId === selected);
   useLayoutEffect(() => { stage.current?.scrollTo(0, 0); }, [mode, query]);
   useLayoutEffect(() => {
-    if (!active) return;
+    if (graphOpen || !active) return;
     const el = stage.current!;
     if (active.y < el.scrollTop || active.y + active.height > el.scrollTop + el.clientHeight)
       el.scrollTop = active.y - 40;
   }, [active]);
+  useLayoutEffect(() => {
+    if (!graphOpen && restoreScroll.current) {
+      const { x, y } = restoreScroll.current;
+      if (!masked) stage.current?.scrollTo(x, y);
+      restoreScroll.current = undefined;
+    }
+  }, [graphOpen]);
   // Mount at the measured position so the close target never slides in from (0, 0).
   const centers = viewport.width === 0 ? [] : (mode === 'focus' ? placements : previous.current?.placements ?? [])
     .filter(p => p.slot === 'center' && byId.has(p.entityId));
@@ -225,10 +331,12 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const extent = placements.reduce((end, p) => Math.max(end, p.y + p.height + 16), 0);
 
   useCanvasPresence({
-    state, masked, peek: peeks.path.at(-1), graph: byId,
+    state: graphOpen ? initialState : state, masked, peek: graphOpen ? undefined : peeks.path.at(-1),
+    graph: graphOpen ? new Map() : byId, workflow: graphOpen,
     enabled: library.actions.includes('read_skill'),
     visible: [...(mode === 'focus' ? centers : []), ...visible].map(p => p.entityId),
     focus(ids) {
+      if (graphOpen) return;
       document.getSelection()?.removeAllRanges();
       peeks.move('promote');
       select(undefined);
@@ -237,7 +345,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     },
   });
 
-  const alongside = (id: string) => focusIds.length === 1 && !focusIds.includes(id) && byId.has(id);
+  const alongside = (id: string) => !graphOpen && flow.rows.get(id)?.kind === 'source' && focusIds.length === 1 && !focusIds.includes(id) && byId.has(id);
   const online = library.online && !library.refreshing;
   const registry = useActions();
   function add(id: string, label: string, group: string, run: () => void, options: Partial<Action> = {}) {
@@ -257,11 +365,15 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const config = library.draft?.config ?? activeMap(library.workspace).config;
   const keysFor = (action: string) => config.bindings.filter(row => row.action === action)
     .map(row => row.keys.map(key => key.replace(/^Mod\+/, modifier() + '+')).join(' '));
-  add('create.open', 'Quick Create', 'Canvas', () => show('Quick Create'),
+  add('create.open', 'Quick Create', 'Canvas', () => create(),
     { defaultKeys: keysFor('create.open'), aliases: ['import', 'new note'], when: () => !masked });
+  const canCreateGoal = online && !masked && library.actions.includes('entity_create') && !!verifierFor(library.workspace, '#goal');
+  add('goal.create', 'Create Goal', 'Workflow', () => create('#goal'), { when: () => canCreateGoal });
+  add('goal.add', 'Add to Workflow', 'Workflow', () => beginPicker(), { when: () => flow.writable });
+  add('goal.back', 'Back', 'Workflow', () => { closeOverlay(); flow.leave(); }, { when: () => graphOpen });
   add('alongside', 'Open alongside', 'Canvas', () => { closeOverlay(); promote(selected!, true); },
     { defaultKeys: keysFor('result.alongside'), when: () => !!selected && alongside(selected) });
-  add('details', 'Details', 'Canvas', details, { when: () => mode === 'focus' && !!activeId && byId.has(activeId) });
+  add('details', 'Details', 'Canvas', details, { when: () => !graphOpen && mode === 'focus' && !!activeId && byId.has(activeId) });
   add('streamer', 'Streamer Mode', 'Privacy', () => changePrivacy('streamer'), { checked: streamer });
   add('narrow', 'Narrow access', 'Privacy', () => changePrivacy('narrow'), { checked: narrow });
   add('offline', 'Offline related matches', 'Search', () => library.setOfflineSearch(!library.offline), {
@@ -274,10 +386,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   add('refresh', 'Refresh library', 'Session', () => { closeOverlay(); library.refresh(); }, { canRun: () => online });
   add('logout', 'Sign out', 'Session', library.logout);
   add('icon', 'Memory Icon settings', 'Advanced', () => show('Memory Icon settings'), {
-    aliases: ['Candy', 'Playbook'], when: () => !masked && online && library.actions.includes('candy_status'),
+    when: () => !masked && online && library.actions.includes('candy_status'),
   });
-  add('runner', 'Runner', 'Advanced', () => show('Runner'),
-    { when: () => !masked && online && library.actions.includes('playbook_preview') });
   const keyboard = { when: () => !masked && !library.refreshing };
   add('keys.edit', 'Keyboard Shortcuts', 'Keyboard', () => show('Keyboard Shortcuts'),
     { ...keyboard, aliases: ['keymap'], hint: library.draft?.memoryOnly ? 'Memory only' :
@@ -288,7 +398,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     const search = returnSearch;
     show(search ? 'Search' : null);
     keys.help({ ...contextFor(search ? 'Search' : null, card, !!peeks.path.length,
-      results.rows.length, query, online, masked), editorFocused: search });
+      searchRows.length, searchQuery, online, masked, graphOpen), editorFocused: search });
   }, { ...keyboard, defaultKeys: keysFor('keys.help') });
   add('workspace.enable', 'Enable synced workspace', 'Workspace', () => show('Enable synced workspace'),
     { when: () => !masked && online && library.actions.includes('workspace_list') });
@@ -310,29 +420,34 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
 
   const actionsMode = overlay === 'Actions';
   const ids = actionsMode ? registry.match(actionQuery).map(row => row.id) :
-    overlay === 'Search' ? results.rows.map(row => row.entityId) : [];
-  const index = Math.max(0, ids.indexOf((actionsMode ? actionId : selected) ?? ''));
+    overlay === 'Search' ? searchRows.map(row => row.entityId) : [];
+  const index = Math.max(0, ids.indexOf((actionsMode ? actionId : chosen) ?? ''));
   const current = ids[index];
-  const card = mode === 'focus' && !!activeId && byId.has(activeId);
+  const card = !graphOpen && mode === 'focus' && !!activeId && byId.has(activeId);
   function choose(id: string, how: 'promote' | 'peek' | 'alongside') {
-    if (!byId.has(id)) return;
+    const row = flow.rows.get(id);
+    if (!row) return;
     closeOverlay();
-    if (how === 'peek') peeks.open(id);
+    if (flow.picker?.from) flow.connect(flow.picker.from, id);
+    else if (flow.picker) flow.attach(id);
+    else if (row.kind === 'goal') openGoal(id);
+    else if (how === 'peek' || row.kind !== 'source') peeks.open(id);
     else promote(id, how === 'alongside');
   }
   const layer = escapeLayer(state, !!overlay, peeks.path.length);
   const context = contextFor(overlay, card, !!peeks.path.length, ids.length,
-    actionsMode ? actionQuery : query, online, masked);
+    actionsMode ? actionQuery : searchQuery, online, masked, graphOpen);
   const commands = keyCommands({
     switchMode, card, count: ids.length, alongside: !actionsMode && !!current && alongside(current),
-    move: step => (actionsMode ? selectAction : select)(ids[(index + step + ids.length) % ids.length]),
+    move: step => (actionsMode ? selectAction : selectResult)(ids[(index + step + ids.length) % ids.length]),
     choose: how => { if (actionsMode) registry.dispatch(current); else choose(current, how); },
     edit: () => show('Keyboard Shortcuts'), debug: () => keys.toggleDebug(),
     help: () => keys.help(context), status: () => show('Status'),
     close: () => closeCard(activeId!), create: () => registry.dispatch('create.open'),
-    canCreate: online && library.actions.some(name => ['import_text', 'import_chat', 'media_stage'].includes(name)),
-    dismissible: layer === 'center' ? card : !!layer,
+    canCreate: canCreateGoal || online && library.actions.some(name => ['import_text', 'import_chat', 'media_stage'].includes(name)),
+    dismissible: graphOpen || (layer === 'center' ? card : !!layer),
     dismiss() {
+      if (!overlay && graphOpen) return flow.dismiss();
       switch (layer) {
         case 'overlay': closeOverlay(); break;
         case 'peek': peeks.move('escape'); break;
@@ -341,7 +456,14 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       }
     },
   });
-  const keys = useKeymap(context, overlay, config, commands, library.workspace?.partition);
+  commands['goal.back'] = { canRun: () => graphOpen, run: () => flow.leave() };
+  commands['goal.open'] = { canRun: () => !masked && !!library.workspace, run: () => {
+    const id = peeks.path.at(-1) ?? flow.frame?.selectedId;
+    if (id && flow.rows.get(id)?.kind === 'goal') flow.enter(id, id);
+    else filter('#goal');
+  } };
+  commands['goal.create'] = { canRun: () => canCreateGoal, run: () => create('#goal') };
+  const keys = useKeymap(context, flow.dialog ? 'Workflow dialog' : overlay, config, commands, library.workspace?.partition);
   const hints = keys.hints && <WhichKey options={keys.hints} hide={keys.hide} />;
 
   function sticker(item: AuthorizedCanvasItem) {
@@ -353,17 +475,20 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   }
 
   return <>
-    <div className="palette-entry">
+    <div className="palette-entry" data-workflow={graphOpen}>
       <button ref={trigger} className="palette-trigger" aria-label="Search or run an action" aria-haspopup="dialog"
         onClick={() => show('Search')}>
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/>
         </svg>
-        <span>{query || 'Search or run an action'}</span>{keysFor('palette.search').map(key => <kbd key={key}>{key}</kbd>)}
+        <span>{searchQuery || 'Search or run an action'}</span>{keysFor('palette.search').map(key => <kbd key={key}>{key}</kbd>)}
       </button>
       <span role="tooltip">Actions {keysFor('palette.actions').map(key => <kbd key={key}>{key}</kbd>)}</span>
     </div>
-    <div className="canvas-stage" ref={stage} data-mode={mode} data-ready={!!history && viewport.width > 0}
+    {graphOpen && flow.goal && <Suspense fallback={<p role="status">Opening Workflow…</p>}>
+      <WorkflowCanvas key={flow.goal.entityId} flow={flow} library={library} picker={beginPicker} peek={peeks.open} />
+    </Suspense>}
+    <div className="canvas-stage" inert={graphOpen} ref={stage} data-mode={mode} data-ready={!!history && viewport.width > 0}
       data-viewport-width={viewport.width} data-viewport-height={viewport.height}
       data-history-pending={!history || historyWrites > 0 || !!pendingHistory}
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
@@ -407,8 +532,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
             data-slot={p.slot} data-lod={p.lod} data-entity={item.entityId}>
             {group && <h2>#{group.key} · {group.entityIds.length}</h2>}
             <button data-active={active === p} title={p.lod === 'candy' ? item.title : undefined}
-              onClick={() => promote(p.entityId)}
-              onContextMenu={e => { e.preventDefault(); peeks.open(item.entityId); }}>
+              onClick={() => choose(p.entityId, 'promote')}
+              onContextMenu={e => { e.preventDefault(); choose(item.entityId, 'peek'); }}>
               {p.lod === 'candy' ? <>
                 {sticker(item)}
                 <span className="sr-only">{item.title}</span>
@@ -423,8 +548,9 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         })}
       </div>
     </div>
-    <PeekStack peeks={peeks} items={peeks.path.flatMap(id => byId.get(id) ?? [])} promote={promote}>
-      {content}
+    <PeekStack peeks={peeks} items={peeks.path.flatMap(id => !narrow && flow.rows.has(id) ? [flow.rows.get(id)!] : [])}
+      promote={id => flow.rows.get(id)?.kind === 'goal' ? flow.enter(id, id) : promote(id)}>
+      {row => row.kind === 'source' ? content(row.card) : <GraphPeek row={row} library={library} />}
     </PeekStack>
     <StatusPill library={library} privacy={privacy} open={overlay === 'Status'}
       toggle={() => show(overlay === 'Status' ? null : 'Status')} />
@@ -434,8 +560,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     {(overlay === 'Search' || overlay === 'Actions') && <CommandPalette mode={overlay} switchMode={switchMode}
       draft={actionQuery} setDraft={setActionQuery} hints={hints} keysFor={keysFor}
       help={!masked && !actionsMode ? () => keys.help({ ...context, editorFocused: true }) : undefined}
-      query={query} change={value => filter(value, false)} results={results.rows}
-      selected={actionsMode ? actionId : selected} select={actionsMode ? selectAction : select}
+      picker={flow.picker && (flow.picker.from ? 'Connect to…' : 'Add to Workflow')}
+      create={flow.picker && !flow.picker.from ? () => create() : undefined}
+      query={searchQuery} change={value => filter(value, false)} results={searchRows}
+      selected={actionsMode ? actionId : chosen} select={actionsMode ? selectAction : selectResult}
       registry={registry} alongside={alongside} close={closeOverlay} choose={choose} />}
     {overlay && !['Status', 'Search', 'Actions'].includes(overlay) &&
       <Modal name={overlay} close={closeOverlay}>
@@ -445,11 +573,13 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         {overlay === 'Enable synced workspace' && !masked && library.workspace &&
           <EnableWorkspace library={library} close={closeOverlay} />}
         {overlay === 'Quick Create' && !masked && <QuickCreate library={library} files={files}
-          done={id => { closeOverlay(); openAfterSync(id); }} />}
-        {overlay === 'Runner' && !masked && library.actions.includes('playbook_preview') &&
-          <Runner key={library.actions.join()} library={library} />}
+          initialKind={creating} member={!!flow.picker} done={(id, kind) => {
+            closeOverlay();
+            openAfterSync({ id, kind: kind === '#goal' ? 'goal' : kind ? 'condition' : 'source',
+              goalId: flow.picker ? flow.frame?.goalId : undefined, partition: library.workspace?.partition });
+          }} />}
         {overlay === 'Memory Icon settings' && !masked && online && library.actions.includes('candy_status') &&
-          <Playbook library={library} />}
+          <MemoryIconSettings library={library} />}
         {overlay === 'Diagnostics' && <>
           <p>{mode} · {focusIds.length} open · {items.length} candidates · {Math.round(layoutMs)} ms</p>
           <button onClick={() => registry.dispatch('copy')}>Copy debug snapshot</button>
