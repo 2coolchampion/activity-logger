@@ -25,3 +25,8 @@ it('fuses eligible offline rankings by reciprocal rank with stable ties and grou
   const tie = mergeSearch(items, '#blue čamac', [], ['similar']);
   expect(tie.clusters).toEqual([{ key: 'blue', entityIds: ['exact', 'similar'] }]);
 });
+
+it('ignores the retired pin filter locally and in remote terms', () => {
+  expect(splitQuery('is:pinned boat')).toEqual({ filters: '', terms: 'boat' });
+  expect(mergeSearch(items, 'boat IS:PINNED', [])).toEqual(searchCanvas(items, 'boat'));
+});

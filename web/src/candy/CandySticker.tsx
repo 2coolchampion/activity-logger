@@ -7,7 +7,7 @@ export interface StickerProps {
   candy?: CandyTrait;
   masked?: boolean;
   // Packaged assets only. Graph Traits cannot choose raster URLs.
-  asset?: '/journal.svg' | `data:image/png;base64,${string}`;
+  asset?: '/icons/favicon-48.png' | `data:image/png;base64,${string}`;
 }
 
 function move({ currentTarget: el, clientX, clientY }: PointerEvent<HTMLElement>) {
@@ -27,7 +27,7 @@ function release({ currentTarget: el }: PointerEvent<HTMLElement>) {
 export default function CandySticker({ traits, candy, masked, asset }: StickerProps) {
   const image = preview(traits, candy, masked);
   if (!image) return null;
-  const src = asset && (asset === '/journal.svg' || /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(asset))
+  const src = asset && (asset === '/icons/favicon-48.png' || /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(asset))
     ? asset : image.src;
   return <i className="candy-sticker" aria-hidden="true" data-material={image.material}
     onPointerMove={move} onPointerDown={move} onPointerUp={release} onPointerLeave={release} onPointerCancel={release}>

@@ -6,15 +6,16 @@ import { searchCanvas, type AuthorizedCanvasItem } from '@activity-logger/core/l
 export function splitQuery(query: string) {
   const filters: string[] = [], terms: string[] = [];
   for (const token of query.trim().split(/\s+/)) {
-    (/^(?:#|trait:|kind:|is:pinned$)/i.test(token) ? filters : terms).push(token);
+    if (/^is:pinned$/i.test(token)) continue;
+    (/^(?:#|trait:|kind:)/i.test(token) ? filters : terms).push(token);
   }
   return { filters: filters.join(' '), terms: terms.join(' ') };
 }
 
 export function mergeSearch(items: readonly AuthorizedCanvasItem[], query: string, remote: readonly string[],
   offline: readonly string[] = []) {
-  const local = searchCanvas(items, query);
   const { filters, terms } = splitQuery(query);
+  const local = searchCanvas(items, filters + ' ' + terms);
   if (!terms || (!remote.length && !offline.length)) return local;
   const eligible = searchCanvas(items, filters);
   const byId = new Map(eligible.hits.map(item => [item.entityId, item]));

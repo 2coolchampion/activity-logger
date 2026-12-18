@@ -21,8 +21,12 @@ export function usePeeks() {
       origins.current.push(document.activeElement instanceof HTMLElement ? document.activeElement : document.body);
     } else {
       const [origin] = origins.current.splice(next.length);
-      const restricted = typeof action === 'object' && 'allowed' in action;
-      if (!restricted && action !== 'promote' && origin?.isConnected) origin.focus();
+      if (action !== 'promote') {
+        const restricted = typeof action === 'object' && 'allowed' in action;
+        const target = !restricted && origin?.isConnected && !origin.closest('[hidden]') && origin !== document.body
+          ? origin : document.querySelector<HTMLElement>('.palette-trigger');
+        target?.focus({ preventScroll: true });
+      }
     }
     setPath(next);
   }
@@ -42,9 +46,9 @@ export function PeekStack({ peeks, items, promote, children }: {
   }, [depth]);
   if (!depth) return null;
   return <div ref={stack} data-peek-stack="">
-    {items.map((item, index) => <section key={index + item.entityId} className="peek" tabIndex={-1}
+    {items.map((item, index) => <section key={index + item.entityId} className="peek squircle-lg" tabIndex={-1}
       data-peek-depth={index + 1} data-peek-entity={item.entityId}
-      style={{ zIndex: 100 + index, right: 18 + Math.min(index, 4) * 8 }}>
+      style={{ zIndex: 100 + index, right: 12 + Math.min(index, 4) * 4 }}>
       <header>
         <div aria-label="Peek breadcrumbs">{items.slice(0, index + 1).map((crumb, i) =>
           <button key={i} onClick={() => peeks.move({ depth: i + 1 })}>{crumb.title}</button>)}</div>

@@ -74,7 +74,11 @@ describe('Canvas library', () => {
     const put_url = 'https://' + 'a'.repeat(32) + '.r2.cloudflarestorage.com/stage';
     const api = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
       upload_id: id, headers: { 'Content-Type': 'image/png' }, put_url, expires_at: new Date(Date.now() + 60000).toISOString(),
-    })).mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce(Response.json({
+    })).mockImplementationOnce(async () => {
+      // Even if the stage expires while awaiting the result, replay the same finalize.
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120000);
+      throw Error('offline');
+    }).mockResolvedValueOnce(Response.json({
       entity_id: image.entity_id, revision: 1, status: 'pending',
     }));
     const put = vi.fn<typeof fetch>().mockResolvedValue(new Response());
@@ -91,7 +95,7 @@ describe('Canvas library', () => {
       expect(JSON.parse(String(api.mock.calls[0][1]?.body)).sha256)
         .toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
       expect(api.mock.calls[1][1]?.body).toBe(api.mock.calls[2][1]?.body);
-    } finally { vi.unstubAllGlobals(); }
+    } finally { vi.restoreAllMocks(); vi.unstubAllGlobals(); }
   });
 });
 

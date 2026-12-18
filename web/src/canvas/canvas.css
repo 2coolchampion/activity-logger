@@ -1,111 +1,106 @@
 .canvas-shell {
-  max-width: none;
-  height: 100dvh;
-  padding: 0;
   display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  background: #fffef9;
+  height: 100dvh;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
 }
-.canvas-shell .brand { margin: 14px 24px; }
-.canvas-shell nav { padding: 12px 18px; }
-.canvas-shell nav input {
-  flex: 1;
-  min-width: 130px;
-  font: inherit;
-  border: 1px solid #cad9d2;
-  border-radius: 8px;
-  padding: 5px 12px;
-}
-.canvas-shell kbd { margin-left: 8px; opacity: .75; }
-.canvas-shell footer { grid-column: 1 / -1; margin: 0; padding: 8px 20px; }
 .canvas-stage {
-  grid-column: 1 / -1;
-  background: radial-gradient(#c4d4c9 1px, transparent 1px) 0 0 / 20px 20px #ecf1ea;
-  border-block: 1px solid #cad9d2;
+  background: radial-gradient(var(--dot-grid) .8px, transparent 1px) center / 20px 20px;
   overflow: auto;
   position: relative;
   overflow-anchor: none;
 }
-.canvas-ruler, .canvas-shell .protected { font: 18px/1.65 Georgia, serif; }
+.canvas-ruler, .protected { font: 16px/1.55 var(--font-sans); }
 .canvas-ruler { position: absolute; width: 10ch; visibility: hidden; }
 .canvas-plane { position: relative; }
-.canvas-plane > p { text-align: center; margin: 0; padding: 32px; }
+.canvas-plane > p { text-align: center; color: var(--text-secondary); margin: 0; padding: 32px; }
 .canvas-tile {
   position: absolute;
   inset: 0 auto auto 0;
-  transition: transform 320ms cubic-bezier(.2,.9,.25,1.06);
+  transition: transform var(--dur-slow) var(--ease-out-expo);
   overflow-wrap: anywhere;
 }
-.canvas-tile.center {
+.center, .peek {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+}
+.center { overflow: hidden; }
+.center[data-active=true], .canvas-tile > button[data-active=true] {
+  outline: 1px solid var(--accent-focus);
+  box-shadow: 0 0 0 3px var(--accent-focus-ring);
+}
+.card-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
-  padding: clamp(10px, 2vw, 22px);
-  overflow: auto;
-  box-shadow: 0 8px 28px #25413912;
+  height: 100%;
+  padding: clamp(12px, 2vw, 24px);
 }
-.canvas-tile.center h2 { font: 2rem/1.15 Georgia, serif; margin: 18px 0; }
-.canvas-shell .protected { white-space: pre-wrap; }
-.canvas-tile small { font: 600 .78rem system-ui; color: #327766; }
-.canvas-tile:is([data-slot="cluster"], [data-slot="list"]) > h2 { position: absolute; transform: translate3d(0, -34px, 0); white-space: nowrap; }
-.canvas-tile > button {
+.card-scroll > * { flex: none; }
+.card-scroll h2 { margin: 0 24px 16px 0; }
+.protected { white-space: pre-wrap; margin: 0 0 16px; }
+.card-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: auto; font-size: 12px; color: var(--text-secondary); }
+.card-meta .candy-sticker, .card-sticker .candy-sticker { width: 30px; }
+.card-close {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  font: 20px/1 var(--font-sans);
+  color: var(--text-secondary);
+  opacity: 0;
+  pointer-events: none;
+}
+.card-close[data-reveal], .card-close:focus-visible {
+  opacity: 1;
+  transition: opacity var(--dur-fast) var(--ease-out-expo);
+}
+.card-close[data-reveal] { pointer-events: auto; }
+.card-close:focus-visible + .card-scroll { margin-top: 38px; height: calc(100% - 38px); }
+.touch-close { display: none; }
+@media (any-pointer: coarse), (hover: none) { .touch-close { display: block; } }
+.canvas-tile[data-slot=cluster] > h2 { position: absolute; transform: translateY(-30px); font-size: 14px; }
+.canvas-tile:not(.center) > button {
   display: flex;
   flex-direction: column;
   align-items: start;
   text-align: left;
-  background: #fffef9;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
   width: 100%;
   height: 100%;
   padding: 14px;
-  gap: 7px;
-  border-radius: 13px;
+  gap: 5px;
+  border-radius: var(--radius-lg);
   overflow: hidden;
-  box-shadow: 0 3px 8px #25413909;
 }
-.canvas-tile > button:hover small { color: inherit; }
-.canvas-tile strong { font-size: 1rem; }
-.canvas-tile > button span {
-  font: .94rem/1.35 Georgia, serif;
+.canvas-tile:not(.center) > button:hover { background: var(--bg-subtle); border-color: var(--border-strong); }
+.canvas-tile:not(.center) > button:active { background: var(--bg-active); }
+.canvas-tile strong { font-size: 15px; }
+.canvas-tile:not(.center) > button :is(span,strong) {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.canvas-tile.candy > button {
-  justify-content: center;
-  align-items: center;
-  text-align: center;
-  font-size: .73rem;
-  border-radius: 20px;
-  padding: 4px;
-  background: #ffe7ba;
-  border-color: #ebc98e;
+.canvas-tile:not(.center) > button span { color: var(--text-secondary); }
+.canvas-tile.candy > button { justify-content: center; align-items: center; padding: 4px; }
+.card-sticker { position: absolute; top: 4px; right: 6px; pointer-events: none; }
+.peek {
+  position: fixed;
+  width: min(420px, 100vw - 40px);
+  bottom: 54px;
+  max-height: 78dvh;
+  padding: 18px;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow: var(--shadow-floating);
 }
-.canvas-tile.candy:nth-child(even) > button { background: #d8e6ff; border-color: #afc8dc; }
-.canvas-tile.candy > button:enabled:hover { background: #124c43; }
-.canvas-tile[data-slot=list] > button { flex-direction: row; align-items: center; gap: 18px; }
-@media (max-width: 920px) {
-  .canvas-shell { grid-template-columns: 1fr; }
-  .canvas-shell .brand { display: none; }
-  .canvas-shell nav { padding: 8px; gap: 4px; }
-  .canvas-shell nav button { padding: 7px; }
-  .canvas-shell footer { font-size: .7rem; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .canvas-tile { transition: none; }
-}
-
-[data-peek-stack] button { padding: 6px 9px; }
-[data-peek-stack] .peek { overflow-wrap: anywhere; overscroll-behavior: contain; }
-[data-peek-stack] .peek { bottom: 54px; max-height: 78vh; }
-[data-peek-stack] h2 { margin: 14px 0; }
-
-.canvas-tile.candy > button { gap: 0; }
-.canvas-tile.candy .candy-title {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  clip-path: inset(50%);
-}
-.card-sticker { position: absolute; top: 0; right: 6px; pointer-events: none; }
-.card-sticker .candy-sticker { width: 32px; }
+.peek header, .workspace-dialog header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.peek header > div { overflow: auto; white-space: nowrap; color: var(--text-secondary); }
+.peek h2 { margin: 14px 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (prefers-reduced-motion: reduce) { .canvas-tile { transition: none; } }

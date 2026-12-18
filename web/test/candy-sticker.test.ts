@@ -49,7 +49,7 @@ test('invalid cached Traits fall back to catalog, privacy precedes reading SVG',
 
 test('packaged logos and transparent PNGs use their own masks and reject arbitrary asset URLs', () => {
   const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNgYAAAAAMAASsJTYQAAAAASUVORK5CYII=';
-  for (const asset of ['/journal.svg', png] as const) {
+  for (const asset of ['/icons/favicon-48.png', png] as const) {
     const html = renderToStaticMarkup(createElement(CandySticker, { traits: [], asset }));
     expect(html).toContain('src="' + asset + '"');
     expect(html).toContain('mask-image:url(&quot;' + asset + '&quot;)');

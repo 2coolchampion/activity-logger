@@ -3,9 +3,25 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#124c43">
+    <meta name="theme-color" content="#ffffff">
+    <script>
+      (() => {
+        let choice;
+        try { choice = localStorage.getItem('activity.theme.v1'); } catch {}
+        const root = document.documentElement;
+        if (choice === 'light' || choice === 'dark') root.dataset.theme = choice;
+        else delete root.dataset.theme;
+        const dark = root.dataset.theme === 'dark' ||
+          (!root.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+        document.querySelector('meta[name="theme-color"]').content = dark ? '#171717' : '#ffffff';
+      })();
+    </script>
     <link rel="manifest" href="/manifest.webmanifest">
-    <link rel="icon" href="/journal.svg">
+    <link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" type="image/png" sizes="16x16" href="/icons/favicon-16.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="48x48" href="/icons/favicon-48.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon-180.png">
     <title>Activity Logger</title>
   </head>
   <body>

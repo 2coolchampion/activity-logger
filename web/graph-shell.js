@@ -7,7 +7,7 @@ self.addEventListener('install', (event) => {
     (async () => {
       const cache = await caches.open(version);
       await Promise.all([shell, ...assets].map(async (url) => {
-        const response = await fetch(url, { redirect: 'error' });
+        const response = await fetch(url, { redirect: 'error', cache: 'reload' });
         if (!response.ok || response.redirected) throw new Error('Invalid shell response for ' + url);
         await cache.put(url, response);
       }));

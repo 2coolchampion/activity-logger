@@ -1,30 +1,40 @@
 import { expect, test } from 'vitest';
 import { prepareAuthorizedCanvasItems } from '@activity-logger/core/layout';
 import { readPrivacy, togglePrivacy } from '../src/canvas/privacy';
-import { initialState as empty, navigate } from '../src/canvas/navigation';
+import { initialState as empty, navigate, escapeLayer } from '../src/canvas/navigation';
 import { peekPath } from '../src/canvas/PeekStack';
 
-const initialState = { ...empty, focusIds: ['field'] };
+const initialState = navigate(empty, { type: 'promote', id: 'field' });
 
-test('Cmd+K and compact mode retain the focus pair until explicit promotion', () => {
-  const pair = navigate(initialState, { type: 'promote', id: 'route' });
-  const search = navigate(pair, { type: 'query', value: '#journal' });
-  expect(search.mode).toBe('search-cluster');
-  expect(navigate(search, { type: 'query', value: '' })).toEqual(pair);
-  const compact = navigate(search, { type: 'toggle' });
-  expect(compact.mode).toBe('compact-list');
-  const edited = navigate(compact, { type: 'query', value: '#journal ferry' });
-  expect(edited).toEqual({ ...compact, query: '#journal ferry' });
-  expect(navigate(edited, { type: 'query', value: '' })).toEqual(pair);
-  expect(navigate(compact, { type: 'escape' })).toEqual(pair);
-  expect(navigate(compact, { type: 'promote', id: 'counter' }).focusIds).toEqual(['route', 'counter']);
+test('promotion replaces only the active center, alongside needs space', () => {
+  expect(navigate(initialState, { type: 'promote', id: 'map' }).focusIds).toEqual(['map']);
+  const pair = navigate(initialState, { type: 'alongside', id: 'route' });
+  expect(pair.focusIds).toEqual(['field', 'route']);
+  expect(navigate(pair, { type: 'alongside', id: 'third' })).toEqual(pair);
+  const left = navigate(pair, { type: 'activate', id: 'field' });
+  const next = navigate(left, { type: 'promote', id: 'map' });
+  expect(next.focusIds).toEqual(['map', 'route']);
+  const right = navigate(next, { type: 'promote', id: 'route' });
+  expect(navigate(right, { type: 'promote', id: 'counter' }).focusIds).toEqual(['map', 'counter']);
+  expect(navigate(empty, { type: 'remote', ids: ['map', 'route'] })).toEqual(right);
 });
 
-test('restricting access removes focused private and excluded entities even during search', () => {
-  const pair = { focusIds: ['private', 'map'], mode: 'search-cluster' as const, query: 'AmberVault' };
-  const restricted = navigate(pair, { type: 'privacy', allowed: ['field', 'route'] });
-  expect(restricted).toEqual(initialState);
-  expect(navigate(restricted, { type: 'escape' })).toEqual(initialState);
+test('withdrawal and refresh never refill closed slots', () => {
+  const pair = navigate(initialState, { type: 'alongside', id: 'route' });
+  const remaining = navigate(pair, { type: 'privacy', allowed: ['field'] });
+  expect(remaining).toEqual(initialState);
+  const closed = navigate(remaining, { type: 'close', id: 'field' });
+  expect(navigate(closed, { type: 'privacy', allowed: ['field'] })).toEqual(empty);
+});
+
+test('Escape only closes the top layer and skips hidden centers during search', () => {
+  const search = navigate(initialState, { type: 'query', value: '#journal' });
+  expect(escapeLayer(search, true, 2)).toBe('overlay');
+  expect(escapeLayer(search, false, 1)).toBe('peek');
+  expect(escapeLayer(search, false, 0)).toBe('query');
+  expect(navigate(search, { type: 'escape' })).toEqual(initialState);
+  expect(escapeLayer(initialState, false, 0)).toBe('center');
+  expect(escapeLayer(empty, false, 0)).toBeNull();
 });
 
 test('recursive Peek path, breadcrumbs, eviction and promotion', () => {
@@ -33,7 +43,7 @@ test('recursive Peek path, breadcrumbs, eviction and promotion', () => {
   expect(peekPath(path, { depth: 1 })).toEqual(['field']);
   expect(peekPath(path, { allowed: id => id !== 'private' })).toEqual(['field', 'route']);
   const pair = navigate(initialState, { type: 'promote', id: 'light' });
-  expect(navigate(pair, { type: 'promote', id: path.at(-1)! }).focusIds).toEqual(['light', 'counter']);
+  expect(navigate(pair, { type: 'promote', id: path.at(-1)! }).focusIds).toEqual(['counter']);
   expect(peekPath(path, 'promote')).toEqual([]);
 });
 

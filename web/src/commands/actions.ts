@@ -1,0 +1,76 @@
+import { useSyncExternalStore } from 'react';
+import type { CanvasState } from '../canvas/navigation';
+
+export type Action = {
+  id: string;
+  label: string;
+  group: string;
+  aliases?: string[];
+  defaultKeys: string[];
+  checked?: boolean;
+  hint?: string;
+  when: () => boolean;
+  canRun: () => boolean;
+  run: () => void;
+};
+
+// Code-owned diagnostic extensions live only for the lifetime of their caller.
+// The disposer also invalidates commands held by an already-open palette.
+const subscribers = new Set<() => void>();
+let extensions: readonly Action[] = [];
+const current = () => extensions;
+function subscribe(listener: () => void) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+export function registerAction(action: Action) {
+  const id = 'diagnostics.' + action.id;
+  if (extensions.some(entry => entry.id === id)) throw Error('Duplicate diagnostic');
+  let live = true;
+  const entry = { ...action, id, when: () => live && action.when() };
+  extensions = [...extensions, entry];
+  subscribers.forEach(listener => listener());
+  return () => {
+    live = false;
+    extensions = extensions.filter(value => value !== entry);
+    subscribers.forEach(listener => listener());
+  };
+}
+
+export function useActions() {
+  const diagnostics = useSyncExternalStore(subscribe, current);
+  return actionRegistry(diagnostics);
+}
+
+export function actionRegistry(diagnostics = current()) {
+  const entries = new Map(diagnostics.map(command => [command.id, command]));
+  const eligible = (action: Action) => action.when() && action.canRun();
+  return {
+    registerAction(action: Action) {
+      if (entries.has(action.id)) throw Error('Duplicate command');
+      entries.set(action.id, action);
+      return () => { if (entries.get(action.id) === action) entries.delete(action.id); };
+    },
+    match(query: string) {
+      const term = query.trim().toLowerCase();
+      return [...entries.values()].filter(action => eligible(action) &&
+        [action.group + ' ' + action.label, ...action.aliases ?? []].some(name => name.toLowerCase().includes(term)));
+    },
+    dispatch(id: string) {
+      const action = entries.get(id);
+      if (!action || !eligible(action)) return false;
+      action.run();
+      return true;
+    },
+  };
+}
+
+// Only aggregate data crosses the clipboard boundary. Never spread a projection or state.
+export function debugSnapshot({ mode, focusIds }: CanvasState, candidates: number, masked: boolean,
+  online: boolean, layoutMs: number, topScore: number) {
+  return JSON.stringify({ mode, centers: focusIds.length, candidates, masked, online,
+    layoutMs: Math.round(layoutMs), topScore: masked ? 0 : Math.round(topScore * 100) / 100 });
+}
+
+export type Panel = 'Quick Create' | 'Memory Icon settings' | 'Runner' | 'Diagnostics';
+export type Overlay = Panel | 'Search' | 'Actions' | 'Status' | null;

@@ -12,7 +12,7 @@ export function facetToken(value: string) {
 
 export function title(item: Phase2Item) {
   const first = item.text.trim().split('\n', 1)[0]?.slice(0, 90);
-  return item.role ? item.role + ' · ' + first : item.source_id || first || item.kind;
+  return item.role ? item.role + ' · ' + first : (item.source_id?.startsWith('quick-') ? '' : item.source_id) || first || item.kind;
 }
 
 export function projectLibrary(items: Phase2Item[]) {
