@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useEffect, useState } from 'react';
 import type { Phase2Item } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
@@ -34,7 +35,7 @@ export function SourceContent({ library, item, masked, open, filter }: Props & {
       {sources.map(source => <button key={source.entity_id} onClick={() => open(source.entity_id)}>
         {source.kind} · {title(source)}</button>)}
     </div>}
-    <details className="source-details">
+    <details ref={componentRef('source.details')} className="source-details">
       <summary>Details</summary>
       <small>{item.status} · Revision {item.revision} {item.source_version && '· Version ' + item.source_version}
         {item.captured_at && ' · ' + new Date(item.captured_at).toLocaleString()} {item.language}</small>

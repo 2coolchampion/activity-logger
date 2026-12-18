@@ -1,0 +1,135 @@
+import { expect, test, type Page } from '@playwright/test';
+import { learningWorkspace, library } from './learning';
+import { action, searchFor } from './palette';
+const start = learningWorkspace();
+async function snapshot(page: Page) {
+  return page.evaluate(async () => {
+    const cache = await new Promise<unknown>((resolve, reject) => {
+      const open = indexedDB.open('activity-graph');
+      open.onsuccess = () => {
+        const req = open.result.transaction('session').objectStore('session').getAll();
+        req.onsuccess = () => {
+          resolve(req.result);
+          open.result.close();
+        };
+        req.onerror = () => reject(req.error);
+      };
+    });
+    return {
+      cache,
+      local: { ...localStorage },
+      session: { ...sessionStorage },
+      theme: document.documentElement.dataset.theme,
+      query: document.querySelector('.palette-trigger span')?.textContent,
+      scroll: document.querySelector('.canvas-stage')?.scrollTop,
+      slots: [...document.querySelectorAll<HTMLElement>('.center,.peek')].map((el) => ({
+        ...el.dataset,
+        scroll: el.scrollTop,
+      })),
+    };
+  });
+}
+test('directory groups, live shortcut filtering, reduced motion Watch and exact rewind', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => Object.defineProperty(window, 'speechSynthesis', { value: undefined }));
+  await start(page);
+  await searchFor(page, 'Forest');
+  await page.keyboard.press('Shift+Enter');
+  await expect(page.locator('.peek')).toBeVisible();
+  const before = await snapshot(page);
+  await action(page, 'Feature List / Changelog');
+  await expect(page.getByRole('heading', { name: 'Search Bar' })).toBeVisible();
+  await page.getByRole('button', { name: 'By user flow' }).click();
+  await expect(page.getByText('Start (Saves Changes)')).toHaveCount(2);
+  await page.getByLabel('Find a lesson').fill('Shift+Enter');
+  await expect(page.getByText('Mouseless navigation', { exact: true })).toBeVisible();
+  await page.getByLabel('Find a lesson').fill('Bilingual');
+  await page.getByText('Watch (Passive)').click();
+  const host = page.locator('.demo-host');
+  await expect(host.locator('.ghost-cursor')).toHaveCSS('animation-name', 'none');
+  await host.getByText('Voice tutor').click();
+  await expect(host).toContainText('Voice unavailable');
+  await host.getByText('Pause').click();
+  await host.getByText('Resume').click();
+  await host.getByText('Skip').click();
+  await expect(host.getByRole('combobox')).toHaveValue('#voice boat');
+  await expect(host).toHaveCount(0);
+  expect(await snapshot(page)).toEqual(before);
+});
+test('only trusted target fills the sample, Escape restores the live view', async ({ page }) => {
+  await start(page);
+  const before = await snapshot(page);
+  const row = await library(page, 'Quick Create a note');
+  await row.getByText('Practice (Active)').click();
+  const host = page.locator('.demo-host');
+  await host.locator('.status-pill').click();
+  await expect(host.getByLabel('Source text')).toHaveValue('');
+  await host.getByLabel('Source text').click();
+  await expect(host.getByLabel('Source text')).toHaveValue('Pack a jacket');
+  await page.keyboard.press('Escape');
+  await expect(host).toHaveCount(0);
+  expect(await snapshot(page)).toEqual(before);
+});
+test('guided keys, recall, no storage writes or requests, always possible to stop', async ({ page }) => {
+  await start(page);
+  const row = await library(page, 'Mouseless navigation');
+  const before = await snapshot(page);
+  const requests: string[] = [];
+  page.on('request', (req) => requests.push(req.url()));
+  await page.evaluate(() => {
+    for (const obj of [Storage.prototype, IDBObjectStore.prototype, Clipboard.prototype]) {
+      for (const k of ['setItem', 'removeItem', 'clear', 'put', 'add', 'delete', 'write', 'writeText']) {
+        if (k in obj) Object.defineProperty(obj, k, { value: () => console.error('unexpected write ' + k) });
+      }
+    }
+  });
+  const errors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+  await row.getByText('Practice (Active)').click();
+  const host = page.locator('.demo-host');
+  await page.keyboard.press('Enter');
+  await expect(host.locator('kbd')).toHaveText(['Shift+Enter', 'Esc', 'Esc']);
+  for (let i = 0; i < 2; i++) {
+    await expect(host.getByRole('combobox')).toHaveValue('#voice boat');
+    if (i) {
+      await expect(host).toHaveAttribute('data-phase', 'retrieval');
+      await expect(host.locator('kbd,.ghost-cursor,.inspection-box')).toHaveCount(0);
+    }
+    await page.keyboard.press('Shift+Enter');
+    await expect(host.getByLabel('Close Peek')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(host.getByLabel('Close Peek')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  }
+  await expect(host).toHaveCount(0);
+  expect(await snapshot(page)).toEqual(before);
+  expect(requests).toEqual([]);
+  expect(errors).toEqual([]);
+  await (await library(page, 'Mouseless navigation')).getByText('Practice (Active)').click();
+  await page.keyboard.press('Shift+Enter');
+  await page.keyboard.press('Shift+Escape');
+  await expect(host).toHaveCount(0);
+});
+test('revocation while practicing withdraws all live and synthetic content', async ({ page }) => {
+  const revoke = await start(page);
+  await (await library(page, 'Mouseless navigation')).getByText('Practice (Active)').click();
+  revoke();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.getByLabel('Owner code')).toBeVisible();
+  await expect(page.locator('.demo-host,.canvas-stage')).toHaveCount(0);
+});
+
+test('a stricter tab mask supersedes the practice snapshot', async ({ page }) => {
+  await start(page);
+  await searchFor(page, 'River');
+  await page.keyboard.press('Shift+Enter');
+  await (await library(page, 'Mouseless navigation')).getByText('Practice (Active)').click();
+  await page.evaluate(() => {
+    sessionStorage.setItem('canvas-narrow', '1');
+    window.dispatchEvent(new StorageEvent('storage', { key: 'canvas-narrow', newValue: '1' }));
+  });
+  await expect(page.locator('.demo-host,.peek,.center')).toHaveCount(0);
+  await expect(page.locator('.status-pill')).toHaveAccessibleName(/Narrow access/);
+});

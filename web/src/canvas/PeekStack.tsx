@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Summary } from '../goals/goalNavigation';
 
@@ -46,7 +47,7 @@ export function PeekStack({ peeks, items, promote, children }: {
   }, [depth]);
   if (!depth) return null;
   return <div ref={stack} data-peek-stack="">
-    {items.map((item, index) => <section key={index + item.entityId} className="peek squircle-lg" tabIndex={-1}
+    {items.map((item, index) => <section ref={componentRef('peek.panel')} key={index + item.entityId} className="peek squircle-lg" tabIndex={-1}
       data-peek-depth={index + 1} data-peek-entity={item.entityId}
       style={{ zIndex: 100 + index, right: 12 + Math.min(index, 4) * 4 }}>
       <header>

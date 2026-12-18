@@ -1,3 +1,11 @@
+import { rehearsal, type Rehearsal } from '../workspace/runtime';
+import { directory } from '../learn/seeds';
+import { FeatureList, type Learning } from '../learn/FeatureList';
+import { Inspector } from '../learn/Inspector';
+import { DemoHost, DemoBoundary } from '../learn/DemoHost';
+import { useOnboarding, Banner } from '../learn/Onboarding';
+import '../learn/learn.css';
+import { componentRef } from '../learn/registry';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
   type CSSProperties } from 'react';
 import { centerOriginLayoutEngine, rankCandidates,
@@ -51,8 +59,26 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     id: string; kind: Summary['kind']; goalId?: string; partition?: string;
   }>();
   const [overlay, show] = useState<Overlay>(null);
+  const [inspect, inspecting] = useState(false);
+  const [bubbles, bubble] = useState(false);
+  const [demo, play] = useState<{ runtime: Rehearsal; mode: 'active' | 'passive'; partition?: string }>();
+  const partition = library.workspace?.partition;
+  const onboarding = useOnboarding(partition);
+  const permitted = !masked && !library.refreshing;
+  const training = permitted && demo?.partition === partition ? demo : undefined;
+  const catalog = useMemo(() => directory(masked ? undefined : library.workspace), [library.workspace, masked]);
+  useLayoutEffect(() => {
+    if (!permitted || demo && demo.partition !== partition) {
+      play(undefined);
+      inspecting(false);
+      bubble(false);
+      if (overlay === 'Feature List / Changelog') show(null);
+    }
+    if (masked || (!library.refreshing && library.online && !partition)) onboarding.stop();
+  }, [permitted, partition, masked, library.online]);
   const [actionQuery, setActionQuery] = useState('');
   const [actionId, selectAction] = useState<string>();
+  const resumeSearch = useRef(false);
   const [returnSearch, setReturnSearch] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [copyStatus, report] = useState('');
@@ -188,22 +214,41 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       if (!document.querySelector('dialog[open]')) trigger.current?.focus({ preventScroll: true });
     });
   }
+  function applyPrivacy(next: CanvasPrivacy) {
+    generation.current++;
+    previous.current = null;
+    offsets.current.clear();
+    document.getSelection()?.removeAllRanges();
+    peeks.move('promote');
+    closeOverlay();
+    openAfterSync(undefined);
+    flow.spatial();
+    setPendingHistory(undefined);
+    setFacet('');
+    select(undefined);
+    setPrivacy(next);
+    dispatch({ type: 'privacy', allowed: next.narrow ? [] : library.cards.map(item => item.entityId) });
+  }
+  // A protection enabled by another view of this tab also ends a rehearsal.
+  useLayoutEffect(() => {
+    if (!training) return;
+    function check() {
+      const next = readPrivacy();
+      if (next.streamer || next.narrow) {
+        applyPrivacy(next);
+        library.privacyChanged(true);
+      }
+    }
+    check();
+    window.addEventListener('storage', check);
+    window.addEventListener('focus', check);
+    return () => {
+      window.removeEventListener('storage', check);
+      window.removeEventListener('focus', check);
+    };
+  }, [training, library]);
   function changePrivacy(key: keyof CanvasPrivacy) {
-    const saved = togglePrivacy(privacy, key, next => {
-      generation.current++;
-      previous.current = null;
-      offsets.current.clear();
-      document.getSelection()?.removeAllRanges();
-      peeks.move('promote');
-      closeOverlay();
-      openAfterSync(undefined);
-      flow.spatial();
-      setPendingHistory(undefined);
-      setFacet('');
-      select(undefined);
-      setPrivacy(next);
-      dispatch({ type: 'privacy', allowed: next.narrow ? [] : library.cards.map(item => item.entityId) });
-    });
+    const saved = togglePrivacy(privacy, key, applyPrivacy);
     library.privacyChanged(key === 'streamer' ? !streamer || narrow : !narrow || streamer);
     setStorageError(!saved);
   }
@@ -260,7 +305,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     }
   }, [library.refreshing, focusIds, byId, mode]);
 
-  const matches = useMatches(library, masked || graphOpen, query, activeId ?? undefined);
+  const matches = useMatches(library, masked || graphOpen, query, activeId ?? undefined, !!training);
   const ranking = useMemo(() => {
     const similarity = new Map(matches.map(hit => [hit.entity_id, hit.similarity]));
     return rankCandidates({
@@ -333,10 +378,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   useCanvasPresence({
     state: graphOpen ? initialState : state, masked, peek: graphOpen ? undefined : peeks.path.at(-1),
     graph: graphOpen ? new Map() : byId, workflow: graphOpen,
-    enabled: library.actions.includes('read_skill'),
+    enabled: !training && library.actions.includes('read_skill'),
     visible: [...(mode === 'focus' ? centers : []), ...visible].map(p => p.entityId),
     focus(ids) {
-      if (graphOpen) return;
+      if (graphOpen || training || inspect) return;
       document.getSelection()?.removeAllRanges();
       peeks.move('promote');
       select(undefined);
@@ -363,7 +408,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     });
   }
   const config = library.draft?.config ?? activeMap(library.workspace).config;
-  const keysFor = (action: string) => config.bindings.filter(row => row.action === action)
+  const keysFor = (action: string) => action === 'layer.dismiss' ? ['Esc'] : config.bindings.filter(row => row.action === action)
     .map(row => row.keys.map(key => key.replace(/^Mod\+/, modifier() + '+')).join(' '));
   add('create.open', 'Quick Create', 'Canvas', () => create(),
     { defaultKeys: keysFor('create.open'), aliases: ['import', 'new note'], when: () => !masked });
@@ -382,13 +427,44 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       : 'Save a local index for this session. Privacy modes clear it.',
   });
   for (const value of themes) add('theme.' + value, value[0].toUpperCase() + value.slice(1), 'Theme',
-    () => setTheme(value), { checked: theme === value });
+    () => {
+      setTheme(value);
+      onboarding.live?.confirm('theme.choose', 'theme.changed');
+    }, { checked: theme === value });
   add('refresh', 'Refresh library', 'Session', () => { closeOverlay(); library.refresh(); }, { canRun: () => online });
   add('logout', 'Sign out', 'Session', library.logout);
   add('icon', 'Memory Icon settings', 'Advanced', () => show('Memory Icon settings'), {
     when: () => !masked && online && library.actions.includes('candy_status'),
   });
   const keyboard = { when: () => !masked && !library.refreshing };
+  const list = 'Feature List / Changelog';
+  function inspectUI() {
+    if (overlay === 'Actions') show(returnSearch ? 'Search' : null);
+    inspecting(true);
+  }
+  function showList() {
+    resumeSearch.current = returnSearch;
+    show(list);
+  }
+  add('lessons.open', list, 'Help', showList, { ...keyboard, defaultKeys: keysFor('lessons.open'), aliases: ['lessons', 'onboarding', 'practice'] });
+  add('inspector.open', 'Inspect UI Element / Contextual Help', 'Help', inspectUI, { ...keyboard, defaultKeys: keysFor('inspector.open') });
+  add('help.bubbles', 'Contextual Help Bubbles', 'Help', () => {
+    bubble(!bubbles);
+    show(returnSearch ? 'Search' : null);
+  }, { ...keyboard, checked: bubbles });
+  const learn: Learning = {
+    directory: catalog, keysFor,
+    liveReady: !onboarding.live && canCreateGoal && library.actions.includes('import_text') &&
+      !!verifierFor(library.workspace, '#condition'),
+    launch(row, mode) {
+      if (!permitted) return;
+      inspecting(false);
+      if (overlay === list) show(resumeSearch.current && row.kind === 'demo' ? 'Search' : null);
+      if (row.kind === 'onboarding') {
+        if (learn.liveReady) onboarding.start(row, flow);
+      } else play({ runtime: rehearsal(row, config), mode, partition });
+    },
+  };
   add('keys.edit', 'Keyboard Shortcuts', 'Keyboard', () => show('Keyboard Shortcuts'),
     { ...keyboard, aliases: ['keymap'], hint: library.draft?.memoryOnly ? 'Memory only' :
       library.draft ? 'Device draft · Compare and publish' : undefined });
@@ -463,6 +539,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     else filter('#goal');
   } };
   commands['goal.create'] = { canRun: () => canCreateGoal, run: () => create('#goal') };
+  context.inspectorActive = inspect;
+  context.demoActive = !!training;
+  commands['lessons.open'] = { canRun: () => permitted, run: showList };
+  commands['inspector.open'] = { canRun: () => permitted, run: inspectUI };
   const keys = useKeymap(context, flow.dialog ? 'Workflow dialog' : overlay, config, commands, library.workspace?.partition);
   const hints = keys.hints && <WhichKey options={keys.hints} hide={keys.hide} />;
 
@@ -476,7 +556,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
 
   return <>
     <div className="palette-entry" data-workflow={graphOpen}>
-      <button ref={trigger} className="palette-trigger" aria-label="Search or run an action" aria-haspopup="dialog"
+      <button ref={el => {
+        trigger.current = el;
+        return componentRef('palette.trigger', searchQuery ? 'filtered' : 'ready')(el);
+      }} className="palette-trigger" aria-label="Search or run an action" aria-haspopup="dialog"
         onClick={() => show('Search')}>
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
           <circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/>
@@ -488,7 +571,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     {graphOpen && flow.goal && <Suspense fallback={<p role="status">Opening Workflow…</p>}>
       <WorkflowCanvas key={flow.goal.entityId} flow={flow} library={library} picker={beginPicker} peek={peeks.open} />
     </Suspense>}
-    <div className="canvas-stage" inert={graphOpen} ref={stage} data-mode={mode} data-ready={!!history && viewport.width > 0}
+    <div className="canvas-stage" inert={graphOpen} ref={el => {
+      stage.current = el;
+      return componentRef('canvas', query ? 'search' : activeId ? 'focused' : 'empty')(el);
+    }} data-mode={mode} data-ready={!!history && viewport.width > 0}
       data-viewport-width={viewport.width} data-viewport-height={viewport.height}
       data-history-pending={!history || historyWrites > 0 || !!pendingHistory}
       onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); }}
@@ -508,7 +594,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
             const item = byId.get(p.entityId)!;
             const activate = () => dispatch({ type: 'activate', id: p.entityId });
             const close = () => closeCard(p.entityId);
-            return <section key={p.entityId} data-entity={p.entityId} data-slot="center" data-active={activeId === p.entityId}
+            return <section ref={componentRef('canvas.card', activeId === p.entityId ? 'active' : 'focused')} key={p.entityId} data-entity={p.entityId} data-slot="center" data-active={activeId === p.entityId}
               className="canvas-tile center squircle-lg" style={position(p)} onPointerDownCapture={activate} onFocusCapture={activate}>
               <CardClose title={item.title} close={close} />
               <div className="card-scroll" onScroll={e => offsets.current.set(p.entityId, e.currentTarget.scrollTop)}>
@@ -567,6 +653,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       registry={registry} alongside={alongside} close={closeOverlay} choose={choose} />}
     {overlay && !['Status', 'Search', 'Actions'].includes(overlay) &&
       <Modal name={overlay} close={closeOverlay}>
+        {overlay === list && permitted && <FeatureList learn={learn} />}
         {overlay === 'Keyboard Shortcuts' && !library.workspace && <p>Refresh the library to edit shortcuts.</p>}
         {overlay === 'Keyboard Shortcuts' && !masked && library.workspace &&
           <KeymapEditor key={library.workspace.partition} library={library} close={closeOverlay} />}
@@ -574,6 +661,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
           <EnableWorkspace library={library} close={closeOverlay} />}
         {overlay === 'Quick Create' && !masked && <QuickCreate library={library} files={files}
           initialKind={creating} member={!!flow.picker} done={(id, kind) => {
+            onboarding.live?.created(id, kind);
             closeOverlay();
             openAfterSync({ id, kind: kind === '#goal' ? 'goal' : kind ? 'condition' : 'source',
               goalId: flow.picker ? flow.frame?.goalId : undefined, partition: library.workspace?.partition });
@@ -586,5 +674,20 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
           <p role="status">{copyStatus}</p>
         </>}
       </Modal>}
+    {permitted && !training && (inspect || bubbles) &&
+      <Inspector learn={learn} active={inspect} bubbles={bubbles} inspect={() => inspecting(true)}
+        close={() => inspecting(false)} opened={id => {
+          if (id === 'status.pill') onboarding.live?.confirm('status.inspect', 'status.inspected');
+        }} />}
+    {training && <DemoBoundary cancel={() => play(undefined)}>
+      <DemoHost key={training.runtime.lesson.slug} runtime={training.runtime} mode={training.mode}
+        exit={finished => {
+          play(undefined);
+          if (finished && training.runtime.lesson.slug === 'status')
+            onboarding.live?.confirm('lesson.watch', 'demo.finished');
+        }} />
+    </DemoBoundary>}
+    {onboarding.live && !masked && !training && <Banner live={onboarding.live} stop={onboarding.stop}
+      view={{ flow, canvas: state, peek: peeks.path.at(-1), overlay, help: !!keys.hints, debug: !!keys.events, online }} />}
   </>;
 }

@@ -1,3 +1,4 @@
+import { docs, lessons } from '../learn/seeds';
 import { ActionError } from '@activity-logger/core';
 import {
   verifyWorkspaceRecord, workspaceSchemas, type Diagnostic, type KeymapConfig,
@@ -85,6 +86,15 @@ export function validateDocuments(partition: string, rows: Document[]): Workspac
     const prior = specsByTarget.get(row.data.target);
     if (prior) return ambiguous(partition, verifier, row.data.target, [prior, row]);
     specsByTarget.set(row.data.target, row);
+  }
+  const identities = new Set<string>();
+  for (const { data } of rows) {
+    if (!data || typeof data !== 'object') continue;
+    const key = 'slug' in data ? 'lesson:' + data.slug : 'componentId' in data ? 'doc:' + data.componentId : undefined;
+    if (!key) continue;
+    if (identities.has(key)) return invalid(partition, [{ path: '$', code: 'DUPLICATE_DOCUMENT',
+      message: 'Resolve duplicate lesson or component documents.' }]);
+    identities.add(key);
   }
   const profiles = rows.filter(row => row.trait_name === keymap);
   if (profiles.length > 1) return ambiguous(partition, keymap, keymap, profiles);
@@ -225,7 +235,7 @@ export async function provision(api: Client, partition: string, operations: Map<
   }
   const existing = await loadWorkspace(api, partition, actions);
   if (existing.status === 'invalid' || existing.status === 'unavailable') throw new WorkspaceConflict();
-  let target_id: string | undefined;
+  const targets = new Map<WorkspaceTrait, string>();
   for (const data of Object.values(specs)) {
     const found = existing.records.find(r => r.trait_name === verifier && r.data &&
       'target' in r.data && r.data.target === data.target);
@@ -236,8 +246,28 @@ export async function provision(api: Client, partition: string, operations: Map<
         entity_id, trait_name: verifier, data, base_revision: 0 });
       if (put.status !== 'set') throw new WorkspaceConflict();
     }
-    if (data.target === keymap) target_id = entity_id;
+    targets.set(data.target, entity_id);
   }
+  // Insert absent identities only. Never overwrite an owner's revision on upgrade.
+  for (const [trait_name, seeds] of [['#component-doc', docs], ['#feature-lesson', lessons]] as const) {
+    const target_id = targets.get(trait_name)!;
+    const spec = existing.records.find(row => row.entity_id === target_id)?.data;
+    for (const data of seeds) {
+      const id = 'slug' in data ? data.slug : data.componentId;
+      if (existing.records.some(row => row.trait_name === trait_name && row.data &&
+          ('slug' in row.data ? row.data.slug === id : 'componentId' in row.data && row.data.componentId === id))) continue;
+      if (!verifyWorkspaceRecord(trait_name, data, spec).valid) throw new WorkspaceConflict();
+      const name = trait_name + ':' + id;
+      const { entity_id } = await api.invoke('entity_create', operation(name));
+      const link = await api.invoke('edge_create', { ...operation('link:' + name + target_id), source_id: entity_id,
+        target_id, relation_type: 'verified_by', props: { contract: 1 }, base_revision: 0 });
+      if (link.status !== 'upserted') throw new WorkspaceConflict();
+      const put = await api.invoke('trait_put', { ...operation('put:' + name), entity_id, trait_name,
+        data, base_revision: 0 });
+      if (put.status !== 'set') throw new WorkspaceConflict();
+    }
+  }
+  const target_id = targets.get(keymap);
   if (existing.status === 'empty' && target_id) {
     const { entity_id } = await api.invoke('entity_create', operation('profile'));
     const link = await api.invoke('edge_create', { ...operation('link:' + target_id), source_id: entity_id,

@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useEffect, useRef, type PointerEvent } from 'react';
 import type { GoalMember } from '@activity-logger/core/workspace';
 import CandySticker from '../candy/CandySticker';
@@ -18,7 +19,7 @@ export function GoalNode({ row, library, member, selected, writable, peek, drill
   useEffect(() => () => clearTimeout(timer.current), []);
   const { x, y } = member.props;
   const goal = row.kind === 'goal';
-  return <article className="goal-node squircle-xl" aria-label={row.title} data-member={row.entityId}
+  return <article ref={componentRef('goal.node', selected ? 'selected' : 'idle')} className="goal-node squircle-xl" aria-label={row.title} data-member={row.entityId}
     data-selected={selected} style={{ left: x, top: y }}>
     <button className="node-open" aria-pressed={selected} aria-label={'Peek ' + row.title} onClick={event => {
       clearTimeout(timer.current);

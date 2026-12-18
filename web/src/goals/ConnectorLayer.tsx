@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import type { GoalLink, GoalMember } from '@activity-logger/core/workspace';
 import { height, width, type Point } from './geometry';
 
@@ -34,7 +35,7 @@ export function ConnectorLayer({ members, links, preview, edit, writable }: {
     </svg>
     {paths.map(({ x, y, edge }) => {
       const { label, condition } = edge.props;
-      return <button className="goal-label" key={edge.edge_id} style={{ left: x, top: y }}
+      return <button ref={componentRef('goal.connector', 'idle')} className="goal-label"  key={edge.edge_id} style={{ left: x, top: y }}
         title={[label, condition].filter(Boolean).join(' · ')} disabled={!writable} onClick={() => edit(edge)}>
         <strong>{label}</strong>{condition && <small>{condition}</small>}
       </button>;

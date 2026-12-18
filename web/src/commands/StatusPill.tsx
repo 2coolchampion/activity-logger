@@ -1,3 +1,4 @@
+import { useComponentRef } from '../learn/registry';
 import { useContext, useEffect, useRef } from 'react';
 import type { CanvasPrivacy } from '../canvas/privacy';
 import { PullStatusContext, type Library } from '../library/LibraryGate';
@@ -19,8 +20,10 @@ export function StatusPill({ library, privacy, open, toggle }: {
     document.addEventListener('pointerdown', outside);
     return () => document.removeEventListener('pointerdown', outside);
   }, [open, toggle]);
+  const pill = useComponentRef('status.pill', privacy.streamer || privacy.narrow ? 'masked' :
+    checking ? 'checking' : online && !failed ? 'online' : 'offline');
   return <div className="status-corner" ref={ref}>
-    <button className="status-pill" aria-expanded={open} aria-label={label} onClick={toggle}>
+    <button ref={pill} className="status-pill" aria-expanded={open} aria-label={label} onClick={toggle}>
       <span className="dot" data-state={checking ? 'checking' : online && !failed ? 'ok' : 'offline'} />
       {(privacy.streamer || privacy.narrow) && <svg width="14" height="16" viewBox="0 0 16 18" aria-hidden="true">
         <path fill="none" stroke="currentColor" strokeWidth="1.5" d="M8 1L15 4V8Q15 13 8 17Q1 13 1 8V4Z" />

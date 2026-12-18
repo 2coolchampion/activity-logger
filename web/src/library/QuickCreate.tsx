@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ActionConflictError } from '@activity-logger/core';
 import { prepareDocument, verifierFor, type DocumentKind } from '../goals/writes';
@@ -44,7 +45,7 @@ export function QuickCreate(props: Props) {
           choose(value); setTitle(''); report(''); pending.current = undefined;
         }}>{value === '#goal' ? 'Goal' : value ? 'Condition' : 'Text Note'}</button>)}
     </div>}
-    {!kind ? <SourceForm {...props} /> : <form className="library-form" onSubmit={async e => {
+    {!kind ? <SourceForm {...props} /> : <form ref={componentRef('goal.dialog')} className="library-form" onSubmit={async e => {
       e.preventDefault();
       if (!available || !verifier || !library.workspace || busy || !title.trim()) return;
       saving(true);
@@ -112,7 +113,7 @@ function SourceForm({ library, files = [], done, member }: Props) {
     setFile(error ? undefined : list[0]);
     if (!error) setKind('media');
   }
-  return <form className="library-form quick-create" autoComplete="off"
+  return <form ref={componentRef('quick.create', body || file ? 'draft' : 'open')} className="library-form quick-create" autoComplete="off"
     onDragOver={e => e.preventDefault()}
     onDrop={e => { e.preventDefault(); attach(Array.from(e.dataTransfer.files)); }}
     onPaste={e => {

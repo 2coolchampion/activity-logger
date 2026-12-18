@@ -1,0 +1,324 @@
+.workspace-dialog[aria-label='Feature List / Changelog'] {
+  width: min(760px, 96vw);
+  height: 84dvh;
+  max-height: 90dvh;
+}
+.lesson-filter,
+.component-card header,
+.live-guide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lesson-filter {
+  position: sticky;
+  top: -20px;
+  background: var(--bg-elevated);
+  padding: 14px 0;
+  flex-wrap: wrap;
+  z-index: 1;
+}
+.lesson-filter .mode-switch {
+  grid-template-columns: repeat(2, 136px);
+}
+.lesson-filter .mode-switch::before {
+  width: 136px;
+}
+.lesson-filter input,
+.fixture-panel input {
+  min-width: 0;
+  flex: 1;
+  padding: 10px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+.lesson-list h3,
+.component-card h3 {
+  margin: 24px 0 8px;
+  color: var(--accent-focus);
+}
+.lesson-list h4 {
+  font-size: 17px;
+  margin: 4px 0;
+}
+.lesson-list article,
+.lesson-list details,
+.component-card article {
+  padding: 16px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+}
+.lesson-list p,
+.component-card p,
+.live-guide p,
+.demo-controls p {
+  margin: 4px 0 10px;
+}
+.lesson-list .actions,
+.component-card .actions {
+  gap: 10px;
+  margin-top: 8px;
+}
+.lesson-list time {
+  font-variant-numeric: tabular-nums;
+}
+.inspect-tools,
+.component-card,
+.demo-controls,
+.live-guide,
+.fixture-panel,
+.fixture-feedback {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-floating);
+  padding: 16px;
+  position: fixed;
+  z-index: 510;
+}
+.inspect-tools,
+.demo-controls,
+.live-guide {
+  width: max-content;
+  max-width: calc(100vw - 36px);
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.inspect-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 6px;
+}
+.inspect-tools button + button:not(:last-child) {
+  color: var(--accent-focus);
+}
+.component-card {
+  width: min(420px, 94vw);
+  right: 3vw;
+  top: 5dvh;
+  max-height: 74dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: 520;
+}
+.component-card dl div {
+  display: grid;
+  grid-template-columns: 7em 1fr;
+  gap: 8px;
+  border-top: 1px solid var(--border-hairline);
+  padding: 8px 0;
+}
+.component-card dt {
+  font-weight: 600;
+}
+.component-card dd {
+  margin: 0;
+}
+.inspection-box {
+  position: fixed;
+  z-index: 505;
+  outline: 2px solid var(--accent-focus);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 6px var(--accent-focus-ring);
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+}
+.lesson-count {
+  position: fixed;
+  z-index: 506;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--accent-focus);
+  color: white;
+  padding: 0;
+  font-size: 12px;
+  opacity: 0.86;
+  box-shadow: var(--shadow-floating);
+}
+.lesson-count:enabled:hover {
+  background: var(--accent-focus);
+  opacity: 1;
+}
+.live-guide {
+  width: min(620px, 85vw);
+  border-left: 4px solid var(--accent-focus);
+  padding: 10px 16px;
+  bottom: 8px;
+  z-index: 540;
+}
+.live-guide p {
+  margin: 2px 0;
+  font-size: 13px;
+}
+.live-guide button {
+  flex: none;
+}
+.demo-host {
+  position: fixed;
+  inset: 0;
+  padding: 0;
+  border: none;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+.demo-host::backdrop {
+  background: var(--bg-canvas);
+}
+.practice-workspace {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100%;
+  background: radial-gradient(var(--dot-grid) 1px, transparent 1px) center/20px 20px;
+}
+.fixture-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 14px 12px min(28dvh, 190px);
+  overflow: auto;
+}
+.fixture-panel,
+.fixture-feedback {
+  position: relative;
+  z-index: auto;
+  width: min(540px, 95%);
+  max-height: 50dvh;
+  overflow: auto;
+}
+.fixture-panel.workspace-dialog {
+  display: flex;
+  flex-direction: column;
+  animation: none;
+}
+.fixture-panel input {
+  width: 100%;
+}
+.fixture-panel > button:not(.card-close) {
+  display: block;
+  margin: 8px 0;
+  text-align: left;
+}
+.fixture-nodes {
+  display: flex;
+  gap: 20px;
+  width: min(760px, 96%);
+  justify-content: center;
+}
+.fixture-nodes strong {
+  padding: 16px;
+  background: var(--bg-active);
+  border-radius: var(--radius-md);
+}
+.fixture-nodes .center {
+  min-height: 150px;
+}
+.fixture-feedback {
+  border-left: 4px solid var(--status-ok);
+}
+.demo-controls {
+  width: min(520px, 82vw);
+  max-height: 38dvh;
+  overflow: auto;
+}
+.demo-controls[data-quiet='true'] {
+  left: auto;
+  right: 14px;
+  transform: none;
+  padding: 4px;
+  width: auto;
+}
+.demo-controls kbd {
+  font-size: 16px;
+  padding: 6px 12px;
+}
+.demo-controls .actions {
+  margin-top: 8px;
+}
+.ghost-cursor {
+  pointer-events: none;
+  z-index: 509;
+  position: fixed;
+  top: 0;
+  left: 0;
+  filter: drop-shadow(0 2px 4px #0005);
+  transition: transform 0.65s var(--ease-out-expo);
+  animation: arrive 0.65s var(--ease-out-expo);
+}
+@keyframes arrive {
+  from {
+    translate: 64px 74px;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ghost-cursor {
+    transition: none;
+    animation: none;
+  }
+}
+@media (max-width: 640px) {
+  .lesson-filter input {
+    flex-basis: 100%;
+  }
+  .demo-controls,
+  .live-guide {
+    right: 6px;
+    left: auto;
+    transform: none;
+    max-width: calc(100vw - 66px);
+    padding: 9px;
+  }
+  .live-guide {
+    align-items: start;
+    gap: 4px;
+  }
+  .live-guide button {
+    max-width: 90px;
+  }
+}
+.practice-keys {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.practice-keys > span {
+  opacity: 0.65;
+}
+.practice-keys > span[aria-current] {
+  opacity: 1;
+  color: var(--accent-focus);
+}
+.practice-keys > span + span::before {
+  content: '→';
+  margin-right: 8px;
+}
+@media (max-width: 1240px) {
+  body:has(.workflow) .live-guide {
+    bottom: 74px;
+  }
+}
+
+body.inspecting :not([data-inspector] *, .live-guide *) {
+  cursor: crosshair;
+}
+body.inspecting [data-inspector] button {
+  cursor: pointer;
+}
