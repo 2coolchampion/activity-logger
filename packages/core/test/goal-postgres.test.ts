@@ -61,3 +61,41 @@ test('shared members retain independent scope, position, connectors and privacy 
     expect(visible.flatMap(m => m.links)).toEqual([]);
   }
 }, 60000);
+
+test('unlink checks the membership and every incident connector before deleting either direction', async ctx => {
+  const { call, create, document } = await workspaceFixture(ctx);
+  const { entity_id: goal } = await document('#goal', { v: 1, title: 'Trip', icon: 'project' });
+  const scope = 'entity:' + goal;
+  const left = await create(), center = await create(), right = await create();
+  const member = { scope, source_id: goal, target_id: center, relation_type: 'goal_member' };
+  for (const target_id of [left, center, right])
+    await call('edge_create', { ...op(), ...member, target_id, props: { v: 1, x: 0, y: 0 } });
+  const connect = (source_id: string, target_id: string) => ({
+    scope, source_id, target_id, relation_type: 'goal_link', props: { v: 1, label: 'Next', condition: null },
+  });
+  const incoming = await call('edge_create', { ...op(), ...connect(left, center) });
+  const outgoing = await call('edge_create', { ...op(), ...connect(center, right) });
+  const links = [incoming, outgoing].map(({ edge_id, revision }) => ({ edge_id, revision }));
+  const list = () => call('workspace_list', { kind: 'goal-members', goal_id: goal, limit: 25 });
+  const unlink = (base_revision: number, incident_links = links) =>
+    call('edge_delete', { ...op(), ...member, base_revision, incident_links });
+
+  await call('edge_update', { ...op(), ...member, base_revision: 1, props: { v: 1, x: 10, y: 5 } });
+  const moved = await list();
+  await expect(unlink(1)).rejects.toMatchObject({ status: 409 });
+  expect(await list()).toEqual(moved);
+  await expect(unlink(2, links.slice(1))).rejects.toMatchObject({ status: 409 });
+  expect(await list()).toEqual(moved);
+
+  await call('edge_update', { ...op(), ...connect(center, right), base_revision: 1, sort_order: 3 });
+  const edited = await list();
+  await expect(unlink(2)).rejects.toMatchObject({ status: 409 });
+  expect(await list()).toEqual(edited);
+  await expect(unlink(2, [links[0]!, { ...links[1]!, revision: 2 }])).resolves.toMatchObject({ status: 'deleted' });
+  const after = await list();
+  expect(after.records).toMatchObject([{ links: [] }, { links: [] }]);
+  expect(Number(after.seq)).toBe(Number(edited.seq) + 3);
+  for (const { source_id, target_id, relation_type } of [connect(left, center), connect(center, right)])
+    await expect(call('edge_delete', { ...op(), scope, source_id, target_id, relation_type, base_revision: 1 }))
+      .rejects.toMatchObject({ status: 404 });
+}, 30000);

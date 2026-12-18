@@ -1,4 +1,4 @@
-import { GoalRecord, ConditionRecord, type GoalEdge } from '@activity-logger/core/workspace';
+import { GoalRecord, ConditionRecord, type GoalLink, type GoalEdge } from '@activity-logger/core/workspace';
 import type { Client } from '../library/client';
 import { WorkspaceConflict, type Workspace } from '../workspace/documents';
 
@@ -32,12 +32,17 @@ export async function rename(api: Client, entity_id: string, base_revision: numb
   if (receipt.status !== 'set') throw new WorkspaceConflict();
 }
 
-export async function writeEdge(api: Client, edge: GoalEdge, remove = false) {
+export async function writeEdge(api: Client, edge: GoalEdge, remove = false, links: GoalLink[] = []) {
   const { source_id, target_id, scope, relation_type, revision, sort_order, props } = edge;
   const key = { ...operation(), source_id, target_id, scope, relation_type };
   if (remove) {
     if (!revision) throw new WorkspaceConflict();
-    return api.invoke('edge_delete', { ...key, base_revision: revision });
+    const incident_links = links.map(({ edge_id, revision }) => {
+      if (!edge_id || !revision) throw new WorkspaceConflict();
+      return { edge_id, revision };
+    });
+    return api.invoke('edge_delete', { ...key, base_revision: revision,
+      ...(relation_type === 'goal_member' && { incident_links }) });
   }
   const input = { ...key, sort_order, props };
   const result = revision

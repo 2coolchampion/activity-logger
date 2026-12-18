@@ -114,6 +114,10 @@ it('replays creation receipts and uses only strict scoped revisions when moving 
   await writeEdge(client, link, true);
   expect(invoke.mock.calls[6]).toEqual(['edge_update', expect.objectContaining({ base_revision: 1, scope })]);
   expect(invoke.mock.calls[7]).toEqual(['edge_delete', expect.objectContaining({ base_revision: 1, scope })]);
+  await writeEdge(client, last, true, [link]);
+  expect(invoke.mock.calls.slice(8)).toEqual([['edge_delete', expect.objectContaining({
+    relation_type: 'goal_member', base_revision: 1, scope, incident_links: [{ edge_id: link.edge_id, revision: 1 }],
+  })]]);
 });
 
 it('renders the cached graph read-only with escaped labels and keyboard drill access', async () => {

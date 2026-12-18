@@ -114,10 +114,7 @@ export function useWorkflow(library: Library, masked: boolean, peeks: ReturnType
       scope: 'entity:' + goalId, sort_order: graph.links.length, props: { v: 1, label: '', condition: null } } });
   }
   function unlink(member: GoalMember, links: GoalLink[]) {
-    void save(async api => {
-      for (const link of links) await writeEdge(api, link, true);
-      await writeEdge(api, member, true);
-    });
+    void save(api => writeEdge(api, member, true, links));
   }
   function remove(member: GoalMember) {
     const links = graph.links.filter(l => l.source_id === member.target_id || l.target_id === member.target_id);

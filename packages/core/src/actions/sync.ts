@@ -41,6 +41,16 @@ function remove<
   });
 }
 
+const deleteEdgeInput = z.strictObject({
+  ...common,
+  source_id: z.uuid(),
+  target_id: z.uuid(),
+  relation_type: edge.inputSchema.shape.relation_type,
+  scope,
+});
+export const legacyEdgeDelete = remove('edge_delete', deleteEdgeInput);
+export const incidentLinks = z.array(z.strictObject({ edge_id: z.uuid(), revision }));
+
 // Keep the original discovery and MCP receipts stable for T2/T3 clients.
 export const syncActions = [
   { ...update, strictRevision: true },
@@ -61,12 +71,7 @@ export const syncActions = [
   remove('trait_delete', z.strictObject({ ...common, entity_id: z.uuid(), trait_name: traitName, scope })),
   remove(
     'edge_delete',
-    z.strictObject({
-      ...common,
-      source_id: z.uuid(),
-      target_id: z.uuid(),
-      relation_type: edge.inputSchema.shape.relation_type,
-      scope,
-    }),
+    deleteEdgeInput.extend({ incident_links: incidentLinks.optional() })
+      .refine(input => input.incident_links === undefined || input.relation_type === 'goal_member'),
   ),
 ] as const;

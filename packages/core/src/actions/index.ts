@@ -7,6 +7,7 @@ export * from './presence.ts';
 import { viewActionModule } from './views.ts';
 import { containerActionModule } from './containers.ts';
 import { textActionModule } from './text-streams.ts';
+export { legacyEdgeDelete } from './sync.ts';
 import { syncActions } from './sync.ts';
 import { entityActionModule } from './entities.ts';
 import { schemaActionModule } from './schemas.ts';
