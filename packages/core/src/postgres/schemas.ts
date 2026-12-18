@@ -1,3 +1,4 @@
+import { workspaceVisibility, visibleTrait } from './workspace-visibility.ts';
 import { traitVisibility, traitEntities, protectedData, permissions } from './visibility.ts';
 import type { Client } from 'pg';
 import { ActionConflictError, recordKey, satisfiesScopes, ActionValidationError, type SchemaActionStore } from '../index.ts';
@@ -8,9 +9,9 @@ export function schemaStore(db: Client, registeringAndroid = false): Schemas {
     // Replay only needs current visibility. Never put payloads in schema receipts.
     async candidates(auth, name, includeData) {
       const { rows } = await db.query(
-        `SELECT t.entity_id,t.scope_key AS scope,t.schema_version,
+        `${workspaceVisibility} SELECT t.entity_id,t.scope_key AS scope,t.schema_version,
          ${protectedData} AS is_secret,CASE WHEN $5::boolean THEN t.data_jsonb END AS data
-         FROM traits t ${traitEntities} WHERE ${traitVisibility} AND t.trait_name=$4
+         FROM traits t ${traitEntities} WHERE ${traitVisibility} AND ${visibleTrait} AND t.trait_name=$4
          ORDER BY t.entity_id,t.scope_key LIMIT 501`,
         [...permissions(auth), name, includeData],
       );

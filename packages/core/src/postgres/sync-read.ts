@@ -1,3 +1,4 @@
+import { workspaceVisibility, workspaceNames, workspaceRelations, syncVisible } from './workspace-visibility.ts';
 import { projections, projectionPending, ready } from './text-streams.ts';
 import type { Client } from 'pg';
 import {
@@ -31,7 +32,7 @@ export async function partition(auth: ActionAuthContext) {
   };
 }
 
-const authorized = `tenant_id=$1 AND NOT (deps && $2::uuid[]) AND ($3 OR NOT is_secret)
+const authorized = `${syncVisible} AND tenant_id=$1 AND NOT (deps && $2::uuid[]) AND ($3 OR NOT is_secret)
  AND NOT EXISTS (SELECT 1 FROM android_hidden_entities h WHERE h.tenant_id=$1 AND h.entity_id=ANY(deps))`;
 const projection = `CASE WHEN kind='trait' AND policy='lazy' AND NOT $5::boolean
  THEN payload-'data' ELSE payload END`;
@@ -42,7 +43,7 @@ export async function lazy(
   names?: string[],
 ): Promise<SyncTrait[]> {
   const { rows } = await db.query(
-    `SELECT payload FROM graph_sync_records WHERE ${authorized}
+    `${workspaceVisibility} SELECT payload FROM graph_sync_records r WHERE ${authorized}
  AND entity_id=$4 AND kind='trait' AND policy='lazy' AND ($5::text[] IS NULL OR payload->>'trait_name'=ANY($5)) ORDER BY key`,
     [...permissions(auth), id, names],
   );
@@ -86,7 +87,7 @@ export async function pull(
       lazyTraitsByEntity: {},
     };
     const { rows } = await db.query(
-      `SELECT kind,${projection} AS payload FROM graph_sync_records WHERE ${authorized}
+      `${workspaceVisibility} SELECT kind,${projection} AS payload FROM graph_sync_records r WHERE ${authorized}
      AND ($4::uuid[] IS NULL OR entity_id=ANY($4) OR kind='schema') ORDER BY key`,
       args,
     );
@@ -96,7 +97,8 @@ export async function pull(
       if (kind === 'edge') snapshot.edges.push(payload);
       if (kind === 'schema') snapshot.schemas.push(payload);
     }
-    const streams = await projections(db, auth, entityIds);
+    const visibleIds = new Set(snapshot.entities.map(row => row.entity_id));
+    const streams = (await projections(db, auth, entityIds)).filter(row => visibleIds.has(row.entity_id));
     if (streams.length) snapshot.textStreams = streams;
     snapshot.lazyTraitsByEntity = lazyIndex(snapshot.traits);
     return { ...common, mode: 'snapshot', snapshotSeq: latestSeq, snapshot };
@@ -105,14 +107,31 @@ export async function pull(
   // Bound the raw page before redaction. nextSeq includes invisible changes,
   // while latestSeq can be arbitrarily far beyond this page.
   const { rows } = await db.query(
-    `WITH page AS (
+    `${workspaceVisibility}, workspace_deps(id) AS (
+   (SELECT entity_id FROM traits WHERE tenant_id=$1 AND trait_name IN (${workspaceNames})
+    UNION SELECT unnest(ARRAY[source_id,target_id,scope_entity_id]) FROM edges
+          WHERE tenant_id=$1 AND relation_type IN (${workspaceRelations}))
+   UNION SELECT parent FROM dependencies JOIN workspace_deps ON child=id
+ ), page AS (
    SELECT * FROM sync_log WHERE tenant_id=$1 AND seq>$6 ORDER BY seq LIMIT $7
  ) SELECT l.seq,l.record_key,l.record_kind,l.op_kind,l.revision,l.refresh_snapshot,
+   -- A changed dependency can hide a document without writing its own key.
+   -- A replacement avoids sending a tombstone containing protected UUIDs.
+   ((l.op_kind='delete' AND (
+       (l.record_kind='edge' AND split_part(l.record_key,'/',3) IN (${workspaceRelations}))
+       OR (l.record_kind='trait' AND split_part(l.record_key,'/',2) IN (${workspaceNames}))))
+    OR ((l.op_kind='delete' OR l.is_secret OR l.refresh_snapshot
+         OR l.record_kind='text_stream'
+         OR (l.record_kind='edge' AND coalesce(l.payload_jsonb->>'relation_type','') NOT IN (${workspaceRelations}))
+         OR (l.record_kind='trait' AND (l.payload_jsonb->>'trait_name'='#secret'
+           OR l.payload_jsonb->>'scope'<>'global' OR (NOT l.was_public AND l.revision>1))))
+       AND l.dependency_ids && ARRAY(SELECT id FROM workspace_deps)))
+     AS workspace_refresh,
    l.dependency_ids && $2::uuid[] AS excluded,
    ($4::uuid[] IS NULL OR l.entity_id=ANY($4) OR l.record_kind='schema') AS selected,
    ($3 OR NOT l.is_secret) AS readable, l.was_public,
    NOT EXISTS (SELECT 1 FROM android_hidden_entities h WHERE h.tenant_id=l.tenant_id AND h.entity_id=ANY(r.deps))
-   AND r.key IS NOT NULL AND ($3 OR NOT r.is_secret) AND NOT (r.deps && $2)
+   AND ${syncVisible} AND r.key IS NOT NULL AND ($3 OR NOT r.is_secret) AND NOT (r.deps && $2)
    -- The log captured the dependencies of this exact payload. A resolver
    -- slot can now point elsewhere even though its record key is unchanged.
    AND NOT EXISTS (
@@ -126,7 +145,7 @@ export async function pull(
    ORDER BY l.seq`,
     [...args, afterSeq, limit],
   );
-  if (rows.some((r) => r.record_kind === 'tombstone' && r.refresh_snapshot)) return bootstrap();
+  if (rows.some((r) => r.workspace_refresh || (r.record_kind === 'tombstone' && r.refresh_snapshot))) return bootstrap();
   const textIds = rows
     .filter((r) => r.record_kind === 'text_stream' && r.selected && r.visible && r.readable)
     .map((r) => r.record_key.slice(5));

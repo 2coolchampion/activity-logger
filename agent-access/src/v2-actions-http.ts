@@ -7,7 +7,6 @@ import {
   ActionForbiddenError,
   ActionValidationError,
   assertSafeJsonInput,
-  listAuthorizedActions,
   type ActionAuthContext,
 } from '@activity-logger/core';
 import { z } from 'zod';
@@ -49,11 +48,8 @@ export async function handleActions(
     auth = { ...auth, scopes: auth.scopes.filter(scope => scope !== 'graph:read-secret') };
   const operations = await graphActions(env, db, auth, ctx, searchParams.get('sync') === '1', streamer);
   if (pathname.startsWith('/v2/media/')) return operations.download(request);
-  const { registry } = operations;
   if (pathname === '/v2/actions' && request.method === 'GET') {
-    const actions = listAuthorizedActions(registry, auth.scopes)
-      .filter((a) => env.UI_PRESENCE || !isPresence(a.name))
-      .filter((a) => env.TEXT_STREAMS || !a.name.startsWith('text_'))
+    const actions = operations.discover()
       .map(
         ({
           name,

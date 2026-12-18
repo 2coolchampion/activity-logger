@@ -94,6 +94,7 @@ async function canReplay(
   ctx: ActionContext,
   meta?: ReplayMeta | null,
 ) {
+  if ('source_id' in receipt) await ctx.store.checkWorkspaceReplay?.(ctx.auth, receipt);
   const ids = meta?.entityIds ?? [];
   if ('container_id' in receipt && (!ids.length || meta?.slotKey !== receipt.slot_key)) return false;
   if (receipt.status === 'not_found')
@@ -113,6 +114,7 @@ async function upsert(input: LinkInput, ctx: ActionContext) {
       current_revision: current.revision,
       ...((input.is_secret || current.is_secret) && { is_secret: true as const }),
     };
+  if ('source_id' in input) await ctx.store.validateWorkspaceWrite?.(ctx.auth, input, !!current);
   const is_secret = input.is_secret ?? current?.is_secret ?? false;
   const record = await ctx.store.edges.save(ctx.auth.tenantId, input, is_secret);
   return { status: 'upserted' as const, is_secret, ...record };
@@ -187,7 +189,7 @@ const slotList = defineAction({
     .meta({ type: 'object' }),
   async handler(input, { auth, store }) {
     const { container_id } = input;
-    if (!visible(auth, await store.findEntity(auth.tenantId, container_id, false)))
+    if (!visible(auth, await store.findEntity(auth.tenantId, container_id, false, auth)))
       return { status: 'not_found' as const, container_id };
     return {
       status: 'found' as const,
@@ -222,7 +224,7 @@ const traverse = defineAction({
     { entity_id, direction, relation_types, scopes = ['global'], max_depth, limit },
     { auth, store },
   ) {
-    if (!visible(auth, await store.findEntity(auth.tenantId, entity_id, false)))
+    if (!visible(auth, await store.findEntity(auth.tenantId, entity_id, false, auth)))
       return { status: 'not_found' as const, entity_id };
     const edges: (z.output<typeof edge> & { depth: number })[] = [];
     let frontier = [entity_id.toLowerCase()];

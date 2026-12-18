@@ -1,3 +1,4 @@
+import { workspaceVisibility, visibleEdge } from './workspace-visibility.ts';
 import type { Client } from 'pg';
 import {
   ActionConflictError,
@@ -85,16 +86,17 @@ export async function references(
   const targets = [id, ...owned.map((o) => o.entity_id)];
   // Filter by target inside each branch to use edges_reverse_lookup and slots_by_target.
   const { rows: refs } = await db.query<Reference>(
-    `WITH incoming AS (
- SELECT source_id consumer_id,target_id,relation_type,scope_id AS scope,scope_entity_id,edge_id,NULL::text slot_key,is_secret,revision
- FROM edges WHERE tenant_id=$1 AND target_id=ANY($5::uuid[]) AND source_id<>$4 ${lock ? 'FOR UPDATE' : ''}
+    `${workspaceVisibility}, incoming AS (
+ SELECT source_id consumer_id,target_id,relation_type,scope_id AS scope,scope_entity_id,edge_id,NULL::text slot_key,is_secret,revision,
+ (${visibleEdge}) AS permitted_link
+ FROM edges l WHERE tenant_id=$1 AND target_id=ANY($5::uuid[]) AND source_id<>$4 ${lock ? 'FOR UPDATE' : ''}
  ), slots AS (
- SELECT container_id,target_entity_id,'resolver_slot',scope_id,scope_entity_id,NULL::uuid,slot_key,is_secret,revision
+ SELECT container_id,target_entity_id,'resolver_slot',scope_id,scope_entity_id,NULL::uuid,slot_key,is_secret,revision,true AS permitted_link
  FROM resolver_slots WHERE tenant_id=$1 AND target_entity_id=ANY($5::uuid[]) AND container_id<>$4 ${lock ? 'FOR UPDATE' : ''}
  )
  SELECT r.consumer_id,r.target_id,r.relation_type,r.scope,r.edge_id,r.slot_key,r.revision,
  (r.is_secret OR e.is_secret OR t.is_secret OR coalesce(c.is_secret,false)) AS is_secret,
- (${readable('e')} AND ${readable('t')} AND ($3 OR NOT r.is_secret) AND (r.scope_entity_id IS NULL OR ${readable('c')})) visible
+ (r.permitted_link AND ${readable('e')} AND ${readable('t')} AND ($3 OR NOT r.is_secret) AND (r.scope_entity_id IS NULL OR ${readable('c')})) visible
  FROM (SELECT * FROM incoming UNION ALL SELECT * FROM slots) r
  JOIN entities e ON e.tenant_id=$1 AND e.entity_id=r.consumer_id
  JOIN entities t ON t.tenant_id=$1 AND t.entity_id=r.target_id

@@ -26,12 +26,14 @@ function remove<
     async canReplay(_receipt, { auth, store }, meta) {
       if (!meta?.entityIds?.length || (meta.sawSecret && !canReadSecrets(auth.scopes))) return false;
       const ids = meta.entityIds;
+      if (meta.workspace) await store.checkWorkspaceReplay?.(auth, {}, ids);
       if (auth.excludedEntityIds.some((id) => ids.includes(id.toLowerCase()))) return false;
       return name === 'entity_delete' || lockVisible(auth, store, 'global', ...ids);
     },
     async handler(input, ctx) {
       const { store, auth } = ctx;
       if (!store.deleteRecord) throw new ActionForbiddenError();
+      await store.validateWorkspaceWrite?.(auth, input, true, true);
       const { revision, meta } = await store.deleteRecord(auth.tenantId, name, input, auth);
       ctx.replayMeta = meta;
       return { status: 'deleted' as const, revision };

@@ -29,7 +29,7 @@ export function visibility(backfill = false, nativeStreams = false) {
  ${
    nativeStreams
      ? `UNION SELECT span_entity_id,entity_id FROM entity_text_spans WHERE tenant_id=$1
- UNION SELECT target_id,source_id FROM edges WHERE tenant_id=$1 AND relation_type IN ('derived_from','includes','contains_span')`
+ UNION SELECT target_id,source_id FROM edges WHERE tenant_id=$1 AND relation_type IN ('derived_from','includes','contains_span','verified_by')`
      : ''
  }
  UNION SELECT parent_id,entity_id FROM source_documents WHERE tenant_id=$1
@@ -50,6 +50,8 @@ export function visibility(backfill = false, nativeStreams = false) {
  UNION SELECT m.entity_id FROM entity_text_spans m WHERE m.tenant_id=$1 AND
  (${nativeStreams ? "m.is_secret OR m.label='#secret' OR" : ''} m.span_entity_id=ANY($2::uuid[]) OR EXISTS (SELECT 1 FROM traits t WHERE t.tenant_id=m.tenant_id
     AND t.entity_id=m.span_entity_id AND (t.trait_name='#secret' OR t.is_secret)))
+ ${nativeStreams ? `UNION SELECT span_entity_id FROM entity_text_spans WHERE tenant_id=$1
+ AND (is_secret OR label='#secret')` : ''}
  UNION SELECT d.entity_id FROM source_documents d WHERE d.tenant_id=$1 AND stream_revision IS NOT NULL
  AND NOT EXISTS (SELECT 1 FROM text_projection_state s WHERE s.tenant_id=d.tenant_id AND s.entity_id=d.entity_id)
  UNION SELECT d.entity_id FROM source_documents d WHERE d.tenant_id=$1 AND d.candy_asset ? 'source'

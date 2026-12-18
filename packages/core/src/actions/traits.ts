@@ -106,6 +106,7 @@ const set = defineAction({
     ])
     .meta({ type: 'object' }),
   async canReplay(receipt, { auth, store }) {
+    await store.checkWorkspaceReplay?.(auth, receipt);
     if (receipt.status === 'not_found') return true;
     if (!(await lockVisible(auth, store, receipt.scope, receipt.entity_id))) return false;
     const current = await store.traits.current(auth.tenantId, receipt);
@@ -128,6 +129,7 @@ const set = defineAction({
         current_revision: current.revision,
         ...((input.is_secret || current.is_secret) && { is_secret: true as const }),
       };
+    await store.validateWorkspaceWrite?.(auth, input, !!current);
     const active = await store.traits.active(auth.tenantId, trait_name);
     if (!active || !validateAgainstJsonSchema(active.schema, input.data).valid)
       throw new ActionValidationError();
@@ -159,7 +161,7 @@ const list = defineAction({
     .meta({ type: 'object' }),
   async handler(input, { auth, store }) {
     const { entity_id, trait_names, include_lazy } = input;
-    if (!visible(auth, await store.findEntity(auth.tenantId, entity_id, false)))
+    if (!visible(auth, await store.findEntity(auth.tenantId, entity_id, false, auth)))
       return { status: 'not_found' as const, entity_id };
     const rows = await store.traits.read(auth, {
       entity_ids: [entity_id],
