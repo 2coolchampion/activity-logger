@@ -80,7 +80,7 @@ export class PostgresActionStore implements ActionStore {
   async checkWorkspaceReplay(auth: ActionAuthContext, key: Record<string, unknown>, ids?: string[]) {
     if (!ids && !isWorkspaceTrait(key.trait_name) && !isWorkspaceEdge(key.relation_type)) return;
     await lockSequence(this.db, auth.tenantId);
-    await checkWorkspaceAccess(this.db, auth, key, ids);
+    await checkWorkspaceAccess(this.db, auth, key, { deletedIds: ids });
   }
   validateWorkspaceWrite(auth: ActionAuthContext, input: Record<string, unknown>, existing: boolean, deleting = false) {
     return validateWorkspaceWrite(this.db, auth, input, existing, deleting);

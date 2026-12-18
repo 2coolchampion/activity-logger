@@ -89,7 +89,7 @@ export class SyncWriter {
     // Serialize before taking any endpoint locks. The counter and receipt
     // become visible together only when the surrounding transaction commits.
     await lockSequence(this.db, auth.tenantId);
-    await checkWorkspaceAccess(this.db, auth, input);
+    await checkWorkspaceAccess(this.db, auth, input, { strict });
     const key = identity(input);
     // Check before constructing a conflict response containing a server snapshot.
     if (

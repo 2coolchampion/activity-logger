@@ -242,16 +242,18 @@ export async function checkWorkspaceAccess(
   db: Client,
   auth: ActionAuthContext,
   key: Record<string, unknown>,
-  deletedIds?: string[],
+  { strict, deletedIds }: { strict?: boolean; deletedIds?: string[] },
 ) {
   const trait = key.entity_id && isWorkspaceTrait(key.trait_name);
   if (!deletedIds && !trait && !isWorkspaceEdge(key.relation_type)) {
-    // Entity edits and deletes have their own revision conflicts. A denied
-    // document must not be identifiable through that route either.
-    if (key.entity_id && !key.trait_name && key.base_revision !== undefined) {
+    // Non-strict handlers return their normal missing receipt via findEntity.
+    // Strict writes must mask hidden documents before any revision snapshot.
+    if (strict && key.entity_id) {
+      const ids = [key.entity_id];
+      if (typeof key.scope === 'string' && key.scope.startsWith('entity:')) ids.push(key.scope.slice(7));
       const hidden = await db.query(
-        `${workspaceVisibility} SELECT FROM hidden_documents WHERE entity_id=$3`,
-        [auth.tenantId, auth.excludedEntityIds, key.entity_id],
+        `${workspaceVisibility} SELECT FROM hidden_documents WHERE entity_id=ANY($3::uuid[])`,
+        [auth.tenantId, auth.excludedEntityIds, ids],
       );
       if (hidden.rowCount) throw new ActionNotFoundError();
     }

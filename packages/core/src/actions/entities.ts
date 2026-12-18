@@ -129,7 +129,7 @@ const update = defineAction({
   async handler(input, { auth, store }) {
     if (input.is_secret && !canReadSecrets(auth.scopes)) throw new ActionForbiddenError();
     const { entity_id, base_revision } = input;
-    const current = await store.findEntity(auth.tenantId, entity_id, true);
+    const current = await store.findEntity(auth.tenantId, entity_id, true, auth);
     if (!visible(auth, current)) return { status: 'not_found' as const, entity_id };
     if (current.revision !== base_revision) {
       return { status: 'conflict' as const, entity_id, current_revision: current.revision };

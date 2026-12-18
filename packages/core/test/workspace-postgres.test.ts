@@ -1,6 +1,7 @@
 import { Client } from 'pg';
 import { beforeEach, describe, expect, test } from 'vitest';
 import {
+  actionRegistry,
   listAuthorizedActions,
   phase2ActionModule,
   syncActionRegistry,
@@ -90,7 +91,7 @@ describe('workspace graph', () => {
       connection: { id: 'test', clientName: 'UI', label: 'test', ownerLabel: null },
     };
     await store.upsertConnectionPolicy(auth);
-    for (const [trait_name, schema] of Object.entries({ ...workspaceSchemas, '#secret': {} }))
+    for (const [trait_name, schema] of Object.entries({ ...workspaceSchemas, '#secret': {}, '#tag': {} }))
       await call('schema_apply', { ...op(), trait_name, schema, base_version: 0, sync_policy: 'eager' });
     for (const data of Object.values(defaultVerifierSpecs)) {
       const entity_id = await create();
@@ -291,6 +292,36 @@ describe('workspace graph', () => {
     expect(await call('workspace_list', listing)).toMatchObject({
       records: [{ target_id: child, links: [] }],
     });
+  });
+
+  test('ordinary traits treat documents behind an excluded verifier as missing', async () => {
+    const { entity_id } = await document(keymap, defaultKeymapConfig);
+    const excluded = { ...auth, excludedEntityIds: [verifiers.get(keymap)!] };
+    const tag = { trait_name: '#tag', data: {} };
+    for (const id of [crypto.randomUUID(), entity_id]) {
+      expect(await call('trait_set', { ...op(), entity_id: id, ...tag }, excluded)).toEqual({
+        status: 'not_found', entity_id: id, trait_name: '#tag', scope: 'global',
+      });
+      await expect(call('trait_put', { ...op(), entity_id: id, ...tag }, excluded)).rejects.toMatchObject({
+        status: 404, message: 'Not found.',
+      });
+    }
+    const input = { entity_id, ...tag };
+    expect(await call('trait_put', { ...op(), ...input })).toMatchObject({ revision: 1 });
+    await expect(call('trait_put', { ...op(), ...input }, excluded)).rejects.toMatchObject({
+      status: 404, message: 'Not found.',
+    });
+  });
+
+  test('non-strict entity_update returns the missing receipt for a hidden document', async () => {
+    const { entity_id } = await document(keymap, defaultKeymapConfig);
+    const excluded = { ...auth, excludedEntityIds: [verifiers.get(keymap)!] };
+    for (const id of [crypto.randomUUID(), entity_id]) {
+      const input = { ...op(), entity_id: id, base_revision: 1, sync_policy: 'lazy' };
+      expect(await executeAction(actionRegistry, 'entity_update', input, excluded, store)).toEqual({
+        status: 'not_found', entity_id: id,
+      });
+    }
   });
 
   test('a hidden verifier masks its dependents before reads, retries and conflicts', async () => {
