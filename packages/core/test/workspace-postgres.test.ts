@@ -105,6 +105,9 @@ describe('workspace graph', () => {
         seq: expect.any(Number),
       });
     }
+    for (const kind of ['#component-doc', '#feature-lesson'] as const) {
+      await expect(document(kind, docs[kind])).rejects.toThrow('DUPLICATE_DOCUMENT');
+    }
     const other = { ...auth, ...(await store.ensureTenantForOwner('other')) };
     await store.upsertConnectionPolicy(other);
     expect(await call('workspace_list', { kind: keymap }, other)).toMatchObject({ records: [], seq: 0 });

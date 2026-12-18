@@ -63,6 +63,26 @@ changed, choose the synced version or review and reapply the entire draft
 before publishing. Privacy modes, changes in access, expiry and sign-out
 clear the local copy.
 
+## Learn the workspace
+
+In **Actions → Feature List / Changelog**, browse by component or user flow.
+Search for a feature or a current shortcut. **Watch** uses sample data and
+optional voice narration for shipped text. **Practice** waits for your click
+or shortcut. Keyboard lessons repeat without hints. Stop with **Shift+Esc**
+even when the lesson expects **Esc**. Both modes return to your live view.
+
+Use **Inspect UI Element / Contextual Help** (default **Alt+I** outside an
+editor) or toggle **Contextual Help Bubbles**. Point or Tab to a control,
+use left and right to move between parent and child, then press Enter.
+The card explains its state and lists only local lessons.
+
+**Enable synced workspace** also installs missing component docs and lessons,
+preserving existing revisions. Older Workers use the bundled library.
+Under **By user flow**, **Start (Saves Changes)** begins Owner Feature
+Onboarding or New User Onboarding. Work online and confirm each save in the
+usual form. Stopping keeps saved changes. Starting again in the same tab
+resumes from the last confirmed step when the referenced items remain visible.
+
 ## Offline related matches
 
 In **Actions**, enable **Offline related matches** and wait for **Offline search

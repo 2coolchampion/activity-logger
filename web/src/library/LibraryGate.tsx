@@ -9,7 +9,7 @@ import {
 } from './cache';
 import { libraryClient, listSources, type Client } from './client';
 import { projectLibrary } from './projection';
-import { loadWorkspace, provision, validDraft, workspacePartition, type Draft } from '../workspace/documents';
+import { lessonVersion, loadWorkspace, provision, validDraft, workspacePartition, type Draft } from '../workspace/documents';
 import './library.css';
 
 const key = 'canvas-library-session';
@@ -19,6 +19,8 @@ type PullStatus = 'checking' | 'failed' | 'ready';
 export const PullStatusContext = createContext<PullStatus>('ready');
 export type Library = State & ReturnType<typeof projectLibrary> & {
   client: Client;
+  beginPractice: (slug: string, cancel: () => void) => () => void;
+  canRestore: (partition?: string) => boolean;
   workspaceClient: (partition: string) => Client;
   enableWorkspace: (partition: string) => Promise<void>;
   saveDraft: (partition: string, draft?: Draft) => Promise<void>;
@@ -66,6 +68,29 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   let generation = 0;
   let authorizedEpoch = 0;
   let authorizedPartition: string | undefined;
+  let persistence = new AbortController();
+  let practice: { slug: string; cancel: () => void; deferred: boolean } | undefined;
+  function canRestore(partition?: string) {
+    return !stopped && !privacyBlocked && unmasked() && !!current && !current.refreshing &&
+      current.expires > Date.now() && current.workspace?.partition === partition &&
+      sessionStorage.getItem(key) === current.session;
+  }
+  function beginPractice(slug: string, cancel: () => void) {
+    const run = { slug, cancel, deferred: false };
+    practice = run;
+    persistence.abort();
+    indexing?.abort();
+    return () => {
+      if (practice !== run) return;
+      practice = undefined;
+      persistence = new AbortController();
+      queueMicrotask(() => {
+        if (practice || !current?.online || !canRestore(current.workspace?.partition)) return;
+        if (run.deferred && !request) void pull(true);
+        else if (current.offline && !current.offline.index) void populate(current);
+      });
+    };
+  }
   let writing = false;
   const operations = new Map<string, string>();
   let writes = new AbortController();
@@ -110,6 +135,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   function forget(message = 'Sign in to open your workspace.', purge = true) {
     if (stopped) return;
     stop();
+    practice?.cancel();
     sessionStorage.removeItem(key);
     publish();
     notice(message);
@@ -124,7 +150,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     }
   }
   function setOfflineSearch(enabled: boolean) {
-    if (stopped) return;
+    if (stopped || practice) return;
     if (!enabled) {
       clearMatches();
       void discardIndex(db).catch(() => forget('Unable to clear offline storage.'));
@@ -140,6 +166,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     if (current) {
       statusChanged('ready');
       show({ ...current, workspace: undefined, draft: undefined });
+      practice?.cancel();
     }
   }
   function privacyChanged(masked: boolean) {
@@ -165,7 +192,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     else forget(undefined, false);
   };
   function authorized(partition: string, token: number) {
-    if (stopped || privacyBlocked || !unmasked() || generation !== token || !current ||
+    if (stopped || practice || privacyBlocked || !unmasked() || generation !== token || !current ||
         current.expires <= Date.now() || current.workspace?.partition !== partition ||
         sessionStorage.getItem(key) !== current.session) throw new PartitionChanged();
     return current;
@@ -184,6 +211,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     });
   }
   async function enableWorkspace(partition: string) {
+    if (practice) throw new PartitionChanged();
     if (writing) throw Error('Provisioning already in progress.');
     writing = true;
     try { await provision(workspaceClient(partition), partition, operations); }
@@ -196,7 +224,10 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     const token = generation;
     const state = authorized(partition, token);
     if (draft && !validDraft(draft, state.workspace)) throw new PartitionChanged();
-    try { await writeDraft(db, authorizedEpoch, state.session, partition, draft); }
+    try {
+      if (!await writeDraft(db, authorizedEpoch, state.session, partition, draft, persistence.signal))
+        throw new PartitionChanged();
+    }
     catch (error) {
       if (!draft || error instanceof PartitionChanged) throw error;
       draft = { ...draft, memoryOnly: true };
@@ -241,13 +272,13 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   }
   async function populate(state: State) {
     const consent = state.offline;
-    if (!consent || !unmasked() || state.expires <= Date.now()) return;
+    if (practice || !consent || !unmasked() || state.expires <= Date.now()) return;
     const controller = indexing = new AbortController();
     const active = () => !controller.signal.aborted && current === state && state.expires > Date.now() && unmasked();
     try {
       const index = await buildIndex(state.items, consent.partition, consent.generation, controller.signal);
       if (!active()) return;
-      const saved = await attachIndex(db, index);
+      const saved = await attachIndex(db, index, controller.signal);
       if (active()) show({ ...state, offline: saved?.offline?.index === index ? saved.offline : undefined });
     } catch {
       // Encoder and quota failures leave the lexical replica intact.
@@ -256,8 +287,9 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   }
   function withdraw() {
     indexing?.abort();
-    sessionStorage.removeItem(key);
     hideContent();
+    practice?.cancel();
+    sessionStorage.removeItem(key);
   }
   function hideContent() {
     if (current) {
@@ -268,6 +300,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   function refresh() {
     if (stopped) return;
     leavingOffline = false;
+    if (practice && current?.online && navigator.onLine && !reconnectPending) return pull(true);
     // A surviving page must revalidate even if it went offline again.
     if (reconnectPending) sessionStorage.removeItem(key);
     reconnectPending = false;
@@ -375,12 +408,22 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
         return forget('Session changed. Sign in again.');
       authorizedEpoch = epoch;
       authorizedPartition = policy;
-      if (unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions) &&
-          JSON.stringify(current?.workspace) === JSON.stringify(workspace)) {
+      const sameWorkspace = unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions) &&
+        JSON.stringify(current?.workspace) === JSON.stringify(workspace);
+      if (sameWorkspace || (unchanged && practice)) {
         if (await libraryEpoch(db) !== epoch) throw new PartitionChanged();
-        if (!signal.aborted) statusChanged('ready');
-        return;
+        if (signal.aborted) return;
+        // Revalidate normally during practice. Defer unrelated updates, but
+        // retire a changed lesson before caching its replacement.
+        const run = practice;
+        if (sameWorkspace || (run && lessonVersion(current?.workspace, run.slug) === lessonVersion(workspace, run.slug))) {
+          if (run && !sameWorkspace) run.deferred = true;
+          statusChanged('ready');
+          return;
+        }
+        run?.cancel();
       }
+      const pending = persistence.signal;
       const snapshot = await libraryTransaction(db, old => {
         if (signal.aborted || expires <= Date.now()) throw new PartitionChanged();
         if (old && old.session !== session && current) throw new PartitionChanged();
@@ -391,9 +434,17 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
           (requested === searchPartition || old?.offline?.partition === searchPartition))
           return { ...next, offline: { partition: searchPartition, generation: crypto.randomUUID() } };
         return next;
-      }, epoch);
-      if (signal.aborted || !snapshot) return;
-      sessionStorage.setItem(key, session);
+      }, epoch, false, pending);
+      if (signal.aborted) return;
+      if (!snapshot) {
+        // Practice began while the transaction was queued.
+        if (practice && lessonVersion(current?.workspace, practice.slug) !== lessonVersion(workspace, practice.slug))
+          practice.cancel();
+        if (practice) practice.deferred = true;
+        else if (pending.aborted) void pull(true);
+        return;
+      }
+      if (sessionStorage.getItem(key) !== session) sessionStorage.setItem(key, session);
       requested = undefined;
       const state = { ...snapshot, searchPartition, actions, online: true, refreshing: false };
       statusChanged('ready');
@@ -462,9 +513,9 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   }, { signal: lifetime.signal });
   void refresh();
   return {
-    stop, refresh, client, logout, setOfflineSearch,
+    stop, refresh, client, logout, setOfflineSearch, beginPractice, canRestore,
     privacyChanged, workspaceClient, enableWorkspace, saveDraft, reloadWorkspace: () => pull(true),
-    pair: (a: string, b: string) => recordPair(db, current!.session, a, b),
+    pair: (a: string, b: string) => practice ? Promise.resolve([]) : recordPair(db, current!.session, a, b, persistence.signal),
   };
 }
 

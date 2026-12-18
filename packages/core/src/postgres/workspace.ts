@@ -20,6 +20,8 @@ import {
   type Verification,
   type WorkspaceTrait,
   type VerifierSpec,
+  type ComponentDoc,
+  type FeatureLesson,
 } from '../workspace/index.ts';
 import { validateAgainstJsonSchema } from '../schema-validator.ts';
 import {
@@ -307,7 +309,14 @@ async function validateTrait(
   }
   const data = input.data as Input<'workspace_validate'>['data'];
   requireValid(await workspaceValidate(db, auth, { entity_id, trait_name: kind, data }));
-  const target = kind === verifierName ? (data as VerifierSpec).target : null;
+  const target =
+    kind === verifierName
+      ? (data as VerifierSpec).target
+      : kind === '#component-doc'
+        ? (data as ComponentDoc).componentId
+        : kind === '#feature-lesson'
+          ? (data as FeatureLesson).slug
+          : null;
   // The sequence lock serializes first publication too. Do not return the
   // conflicting document's identity, revision, or any part of its data.
   const collision = await db.query(
@@ -316,7 +325,9 @@ async function validateTrait(
        AND ((t.entity_id=$2 AND (t.trait_name<>$3 OR
             ($3='#verifier-spec' AND t.data_jsonb->>'target' IS DISTINCT FROM $4::text)))
          OR (t.entity_id<>$2 AND t.trait_name=$3 AND ($3='#keymap-config'
-            OR ($3='#verifier-spec' AND t.data_jsonb->>'target'=$4))))
+            OR ($3='#verifier-spec' AND t.data_jsonb->>'target'=$4)
+            OR ($3='#component-doc' AND t.data_jsonb->>'componentId'=$4)
+            OR ($3='#feature-lesson' AND t.data_jsonb->>'slug'=$4))))
      LIMIT 1`,
     [auth.tenantId, entity_id, kind, target],
   );

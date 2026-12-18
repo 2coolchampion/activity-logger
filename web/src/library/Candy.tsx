@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useEffect, useState } from 'react';
 import { ActionError, type Phase2Item } from '@activity-logger/core';
 import CandySticker from '../candy/CandySticker';
@@ -38,7 +39,7 @@ export function MemoryIconEditor({ library, item }: Props) {
     run(() => library.client.invoke('candy_set', { ...target(), ...change }));
   const images = library.items.filter(source => source.kind === 'image' && source.entity_id !== item.entity_id);
   const [svg, setSvg] = useState('');
-  return <details className="library-form">
+  return <details ref={componentRef('memory.icon', item.candy?.locked ? 'locked' : 'unlocked')} className="library-form">
     <summary>Customize Memory Icon · {item.candy?.locked ? 'Locked' : 'Unlocked'}</summary>
     <fieldset disabled={busy || !library.online || !library.actions.includes('candy_set')}>
       <label>Material<select value={item.candy?.material ?? ''} onChange={e => edit({ material: e.target.value })}>

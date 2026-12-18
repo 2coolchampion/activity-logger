@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef } from 'react';
 
 const interactive = 'a,button,input,select,textarea,summary,[contenteditable],[role=button],[tabindex],audio,video,img,canvas,svg,iframe';
@@ -98,6 +99,9 @@ export function CardClose({ title, close }: { title: string; close: () => void }
     mutation.observe(scroller, { subtree: true, attributes: true, characterData: true, childList: true });
     return () => { controller.abort(); resize.disconnect(); mutation.disconnect(); };
   }, []);
-  return <button ref={ref} className="card-close squircle-sm" aria-label={'Close ' + title}
+  return <button ref={el => {
+    ref.current = el;
+    return componentRef('canvas.close', button => button.hasAttribute('data-reveal') ? 'visible' : 'hidden')(el);
+  }} className="card-close squircle-sm" aria-label={'Close ' + title}
     onClick={event => { if (!event.detail) close(); }}>×</button>;
 }

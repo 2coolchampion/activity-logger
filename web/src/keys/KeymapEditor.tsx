@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   actionCatalog, eventChord, lookupAction, prefixTimeoutMs, verifyWorkspaceRecord,
@@ -36,7 +37,7 @@ export function EnableWorkspace({ library, close: onClose }: Props) {
     }
   }
   return <>
-    <p>Create missing workspace schemas, their verifiers and the default keymap in this journal?
+    <p>Create missing workspace schemas, their verifiers, the default keymap and missing lesson and component documents in this journal?
       Device drafts stay local until you publish them.</p>
     {error && <p role="alert">{error}</p>}
     <button className="primary" disabled={busy} onClick={enable}>{busy ? 'Enabling…' : 'Enable sync'}</button>
@@ -75,8 +76,7 @@ function DuplicateRepair({ library, close }: Props) {
   </div>;
 }
 
-const editable = actionCatalog.filter(a => !a.reserved &&
-  a.category !== 'Help');
+const editable = actionCatalog.filter(a => !a.reserved);
 const categories = ['All', ...new Set(editable.map(a => a.category))];
 
 function Recorder({ label, keys, change }: { label: string; keys: string[]; change: (keys: string[]) => void }) {
@@ -193,7 +193,8 @@ export function KeymapEditor({ library, close: onClose }: Props) {
     requestAnimationFrame(() => document.getElementById('binding-' + index)?.focus());
   }
   const source = draft ? draft.memoryOnly ? 'Memory only' : 'Device' : ref ? 'Synced' : 'Default';
-  return <div className="key-editor">
+  return <div ref={componentRef('keys.editor', el => el.querySelector('.recorder[aria-pressed=true]') ? 'recording' :
+    stale || errors.length ? 'conflict' : 'ready')} className="key-editor">
     <input data-initial="" aria-label="Filter shortcuts" placeholder="Search actions, keys or conditions"
       value={filter} onChange={e => setFilter(e.target.value)} />
     <div className="key-tabs">

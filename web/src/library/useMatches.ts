@@ -1,6 +1,6 @@
 import { searchCanvas, type AuthorizedCanvasItem } from '@activity-logger/core/layout';
 import { related } from './offline-search';
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Phase2Hit, Phase2Item } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { facetToken, facets } from './projection';
@@ -17,7 +17,11 @@ export function currentHits(hits: Phase2Hit[], items: Map<string, Phase2Item>) {
   });
 }
 
-export function useMatches(library: Library, masked: boolean, query: string, focus?: string) {
+export function useMatches(library: Library, masked: boolean, query: string, focus?: string, suspended = false) {
+  // Suppress a pending live debounce without discarding the previous matches
+  // or triggering a new search on return from a rehearsal.
+  const paused = useRef(suspended);
+  useLayoutEffect(() => { paused.current = suspended; }, [suspended]);
   const { terms, filters } = splitQuery(query);
   const [result, setResult] = useState<{ key: string; snapshot: Library; hits: Phase2Hit[] }>();
   const key = JSON.stringify([query, focus]);
@@ -26,6 +30,7 @@ export function useMatches(library: Library, masked: boolean, query: string, foc
     if (!library.online || masked || (query ? !terms || terms.length > 512 : !focus || !library.byId.has(focus))) return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
+      if (paused.current) return;
       const api = libraryClient(controller.signal, library.refresh);
       try {
         const names = filters.toLowerCase().split(' ').map(value => value.replace(/^(#|trait:)/, ''));

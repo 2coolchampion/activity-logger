@@ -1,0 +1,459 @@
+import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  availableBindings,
+  eventChord,
+  lookupAction,
+  resolveKey,
+  type FeatureLesson,
+  type KeyPrefix,
+  type LessonStep,
+} from '@activity-logger/core/workspace';
+import { mac, modifier } from '../commands/CommandPalette';
+import { Keycaps } from '../keys/WhichKey';
+import { snapshot, type Rehearsal } from '../workspace/runtime';
+import { componentRef, resolveTarget, mounted } from './registry';
+import { createEngine } from './engine';
+import { practice, keyContext, sampleGoal, type Scene } from './sandbox';
+import { browserVoice, tutor } from './speech';
+
+type Props = {
+  runtime: Rehearsal;
+  mode: FeatureLesson['defaultMode'];
+  exit: (complete: boolean) => void;
+  canRestore: () => boolean;
+};
+export class DemoBoundary extends Component<{ children: ReactNode; cancel: () => void }> {
+  state = { failed: false };
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+  componentDidCatch() {
+    this.props.cancel();
+  }
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
+  const row = runtime.lesson;
+  const [{ run, adapter, voice, plan }] = useState(() => {
+    const adapter = practice(row);
+    const preview = practice(row);
+    const plan = row.steps.map((step) => {
+      const available = availableBindings({
+        bindings: runtime.config.bindings,
+        platform: mac() ? 'mac' : 'other',
+        context: keyContext(preview.read()),
+      });
+      const keys = available
+        .find((b) => b.action === step.action)
+        ?.keys.map((key) => key.replace(/^Mod\+/, modifier() + '+'));
+      preview.execute(step);
+      return step.input === 'key' ? keys : undefined;
+    });
+    return { run: createEngine(row, mode, adapter), adapter, voice: tutor(browserVoice()), plan };
+  });
+  const frame = useSyncExternalStore(run.subscribe, run.read);
+  const { index, phase, paused, retrieval } = frame;
+  const step = row.steps[index];
+  const passive = mode === 'passive';
+  const scene = adapter.read();
+  const options = {
+    bindings: runtime.config.bindings,
+    platform: mac() ? ('mac' as const) : ('other' as const),
+    context: keyContext(scene),
+    trainingAction: lookupAction(step.action)?.id,
+  };
+  const keys = plan[index];
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [rect, move] = useState<DOMRect>();
+  const [missing, report] = useState('');
+  const [narrate, toggle] = useState(false);
+  const [silent, fallback] = useState(false);
+
+  useLayoutEffect(() => {
+    const el = dialog.current!;
+    const restore = snapshot(document.body);
+    // React unmounts failed children before componentDidCatch. Check live
+    // authorization here so errors and normal exits share the same rewind.
+    function cleanup() {
+      try {
+        run.dispose();
+        voice.stop();
+        el.close();
+      } finally {
+        if (canRestore()) restore();
+      }
+    }
+    try {
+      el.showModal();
+      run.start();
+      return cleanup;
+    } catch (error) {
+      cleanup();
+      throw error;
+    }
+  }, []);
+  useLayoutEffect(() => {
+    if (phase === 'complete' || phase === 'cancelled') {
+      exit(phase === 'complete');
+      return;
+    }
+    if (phase !== 'awaitingInput' || paused) {
+      move(undefined);
+      return;
+    }
+    const el = dialog.current!;
+    const locate = () => mounted(el).find((t) => t.id === step.target && t.actions.includes(step.action));
+    function measure() {
+      const target = locate();
+      if (!target || !target.element.getClientRects().length || (!passive && step.input === 'key' && !keys)) {
+        report(!target ? 'Target unavailable.' : 'Check your shortcut for this context.');
+        run.pause();
+        return;
+      }
+      if (!retrieval) move(target.element.getBoundingClientRect());
+    }
+    measure();
+    const observer = new MutationObserver(measure);
+    observer.observe(el.querySelector('.practice-workspace')!, { childList: true, subtree: true });
+    window.addEventListener('resize', measure);
+    window.addEventListener('scroll', measure, true);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+      window.removeEventListener('scroll', measure, true);
+    };
+  }, [frame]);
+  useLayoutEffect(() => {
+    if (!passive || !narrate || paused || phase !== 'awaitingInput') return;
+    const play = () => fallback(!voice.play(row, index, () => fallback(true)));
+    play();
+    window.speechSynthesis?.addEventListener?.('voiceschanged', play);
+    return () => {
+      window.speechSynthesis?.removeEventListener?.('voiceschanged', play);
+      voice.stop();
+    };
+  }, [frame, narrate]);
+  useLayoutEffect(() => {
+    let prefix: KeyPrefix | null = null;
+    function key(e: KeyboardEvent) {
+      const escape = e.key === 'Escape';
+      if (
+        !escape &&
+        (e.key === 'Tab' ||
+          (e.target instanceof Element &&
+            e.target.closest('.demo-controls') &&
+            ['Enter', ' '].includes(e.key)))
+      )
+        return;
+      if (!escape && step.input !== 'key' && ['Enter', ' '].includes(e.key)) {
+        if (e.target instanceof HTMLButtonElement) return;
+        if (
+          e.isTrusted &&
+          !passive &&
+          !e.repeat &&
+          e.target instanceof HTMLInputElement &&
+          resolveTarget([e.target])?.id === step.target
+        ) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          run.input(frame, step.action);
+          return;
+        }
+      }
+      // resolveKey rejects defaultPrevented events. Resolve before swallowing
+      // the native stroke so neither the live keymap nor the browser sees it.
+      const eligible = e.isTrusted && !e.repeat && !e.isComposing;
+      const result =
+        eligible && !passive && step.input === 'key' && eventChord(e)
+          ? resolveKey(e, { ...options, prefix })
+          : undefined;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!eligible) return;
+      if (
+        escape &&
+        (e.shiftKey || passive || paused || step.input !== 'key' || step.action !== 'layer.dismiss')
+      )
+        return run.cancel();
+      if (!result) return;
+      prefix = result.prefix;
+      if (result.action) run.input(frame, result.action);
+    }
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [frame]);
+  return (
+    <dialog
+      ref={dialog}
+      className="demo-host"
+      aria-label={row.title}
+      data-phase={retrieval ? 'retrieval' : phase}
+      onCancel={(e) => e.preventDefault()}
+      onDrop={(e) => e.preventDefault()}
+      onDragOver={(e) => e.preventDefault()}
+      onCopy={(e) => e.preventDefault()}
+      onCut={(e) => e.preventDefault()}
+    >
+      <div
+        className="practice-workspace"
+        key={String(retrieval)}
+        onClickCapture={(e) => {
+          e.preventDefault();
+          if (passive || !e.isTrusted || step.input === 'key') return;
+          const target = resolveTarget(e.nativeEvent.composedPath());
+          if (
+            target?.actions.includes(step.action) &&
+            target === mounted(e.currentTarget).find((t) => t.id === step.target)
+          )
+            run.input(frame, step.action);
+        }}
+      >
+        <Fixture step={step} scene={scene} />
+      </div>
+      {!retrieval && rect && (
+        <>
+          <div
+            className="inspection-box"
+            style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+          />
+          {passive && (
+            <svg
+              className="ghost-cursor"
+              width="30"
+              height="36"
+              aria-hidden="true"
+              style={{
+                transform:
+                  'translate(' + (rect.left + rect.width / 2) + 'px,' + (rect.top + rect.height / 2) + 'px)',
+              }}
+            >
+              <path d="M2 2L26 20L15 21L10 32Z" fill="var(--accent-focus)" stroke="white" strokeWidth="2" />
+            </svg>
+          )}
+        </>
+      )}
+      <aside className="demo-controls" data-quiet={retrieval && !missing}>
+        {!retrieval && (
+          <div aria-live="polite">
+            <small>
+              {passive ? 'Watch' : 'Practice'} · {index + 1} / {row.steps.length} · {row.title}
+            </small>
+            <p>{step.prompt}</p>
+            {step.input === 'key' && (
+              <div className="practice-keys">
+                {plan.map(
+                  (sequence, i) =>
+                    sequence && (
+                      <span key={i} aria-current={i === index ? 'step' : undefined}>
+                        <Keycaps keys={sequence} />
+                      </span>
+                    ),
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {missing && (
+          <span role="alert">
+            {missing}{' '}
+            <button
+              onClick={() => {
+                report('');
+                run.resume();
+              }}
+            >
+              Retry
+            </button>
+          </span>
+        )}
+        <div className="actions">
+          {passive && (
+            <>
+              <button onClick={() => (paused ? run.resume() : run.pause())}>
+                {paused ? 'Resume' : 'Pause'}
+              </button>
+              <button onClick={() => run.replay()}>Replay</button>
+              <button onClick={() => run.skip()}>Skip</button>
+              <button aria-pressed={narrate} onClick={() => toggle(!narrate)}>
+                Voice tutor
+              </button>
+              {narrate && silent && <small>Voice unavailable · follow the text</small>}
+            </>
+          )}
+          <button onClick={run.cancel}>{passive ? 'Exit' : 'Stop'}</button>
+          {!passive && !retrieval && <small>Shift+Esc to stop</small>}
+        </div>
+      </aside>
+    </dialog>
+  );
+}
+
+// No live components with effects mount here. The reducer drives the same
+// fixture for Watch and Practice. Only registered controls accept input.
+function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
+  const { canvas, palette, peek } = s;
+  const searching = palette === 'search';
+  const result =
+    step.action === 'result.alongside' ? 'Open alongside' : step.action === 'result.peek' ? 'Peek' : 'Open';
+  const field = step.action === 'create.fill' || step.action === 'goal.fill';
+  const menu: Partial<Record<string, string>> = {
+    'keys.help': 'Keybinding Help (which-key)',
+    'keys.edit': 'Keyboard Shortcuts',
+    'keys.debug': 'Context & Key Debugger',
+    'lessons.open': 'Feature List / Changelog',
+    'inspector.open': 'Inspect UI Element / Contextual Help',
+    'icon.edit': 'Project · Lock Memory Icon',
+  };
+  const rows =
+    step.action === 'query.fill' && !canvas.query
+      ? ['Itinerary', 'Lake map']
+      : ['Čamac na jezeru', 'Boat checklist'];
+  return (
+    <>
+      <button className="palette-trigger" ref={componentRef('palette.trigger')}>
+        {canvas.query || 'Search or run an action'}
+      </button>
+      <div className="fixture-stage">
+        {searching || palette === 'actions' ? (
+          <section className="fixture-panel workspace-dialog">
+            <div className="mode-switch" data-mode={searching ? 'Search' : 'Actions'}>
+              <button aria-pressed={searching}>Search</button>
+              <button
+                aria-pressed={!searching}
+                ref={step.action === 'palette.actions' ? componentRef('palette.actions') : undefined}
+              >
+                Actions
+              </button>
+            </div>
+            {searching ? (
+              <>
+                <input
+                  aria-label="Search canvas"
+                  role="combobox"
+                  aria-expanded="true"
+                  readOnly
+                  ref={componentRef('palette.search')}
+                  value={canvas.query}
+                  placeholder="Search notes, #traits or visual facets"
+                />
+                <div role="listbox" ref={componentRef('search.results')}>
+                  {rows.map((name, i) => (
+                    <div role="option" key={name} aria-selected={s.selection === i}>
+                      <div className="option-text">
+                        {name}
+                        <small>{!canvas.query ? '#text' : !i ? '#voice · Related' : '#voice'}</small>
+                      </div>
+                      <button ref={s.selection === i ? componentRef('search.result') : undefined}>
+                        {result}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <p>Quick Create　 ·　 Keyboard Shortcuts　 ·　 Create Goal</p>
+            )}
+          </section>
+        ) : peek ? (
+          <section className="fixture-panel">
+            <button ref={componentRef('peek.panel')} aria-label="Close Peek">
+              ×
+            </button>
+            <h2>Peek · {rows[s.selection]}</h2>
+            <p>Jutros smo iznajmili čamac.</p>
+          </section>
+        ) : field ? (
+          <section className="fixture-panel">
+            <h2>Quick Create</h2>
+            <p>{step.action === 'goal.fill' ? 'Goal title' : 'Source text'}</p>
+            <input
+              readOnly
+              ref={componentRef(step.action === 'goal.fill' ? 'goal.dialog' : 'quick.create')}
+              aria-label={step.action === 'goal.fill' ? 'Goal title' : 'Source text'}
+              value={s.field}
+            />
+          </section>
+        ) : s.depth ? (
+          <section className="fixture-panel">
+            <h2>{s.depth === 1 ? sampleGoal : 'Packing list'}</h2>
+            <button ref={step.action === 'goal.back' ? componentRef('goal.canvas') : undefined}>Back</button>
+            {s.depth === 1 && (
+              <>
+                <div className="fixture-nodes">
+                  {s.members.map((m) => (
+                    <strong key={m}>{m}</strong>
+                  ))}
+                </div>
+                {step.action === 'goal.attach' && (
+                  <button ref={componentRef('goal.canvas')}>Add to Workflow · Pack a jacket</button>
+                )}
+                {step.action === 'goal.open' && (
+                  <button ref={componentRef('goal.node')}>Drill into Packing list</button>
+                )}
+                {step.action === 'connector.save' && (
+                  <button ref={componentRef('goal.connector')}>
+                    {s.connector || 'Connect to… → Pack a jacket'}
+                  </button>
+                )}
+              </>
+            )}
+          </section>
+        ) : Object.hasOwn(menu, step.action) ? (
+          <section className="fixture-panel">
+            <small>Actions</small>
+            <button ref={componentRef(lookupComponent(step))}>{menu[step.action]}</button>
+          </section>
+        ) : canvas.query ? (
+          <button className="fixture-panel" ref={componentRef('canvas')}>
+            #voice · {rows[0]}
+          </button>
+        ) : (
+          <div className="fixture-nodes">
+            {canvas.focusIds.map((name, i) => (
+              <section key={name} className="fixture-panel center" data-active={canvas.activeId === name}>
+                <button ref={i === 0 ? componentRef('canvas.card') : undefined}>{name}</button>
+                <button
+                  className="card-close"
+                  data-reveal=""
+                  aria-label="Close card"
+                  ref={componentRef('canvas.close')}
+                >
+                  ×
+                </button>
+                <p>Saturday · Walk to the lake</p>
+              </section>
+            ))}
+          </div>
+        )}
+        {s.panel && (
+          <p className="fixture-feedback" role="status">
+            {s.panel}
+          </p>
+        )}
+      </div>
+      <div className="status-corner">
+        <button className="status-pill" aria-label="Connection status" ref={componentRef('status.pill')}>
+          <span className="dot" data-state="ok" />
+        </button>
+      </div>
+    </>
+  );
+}
+function lookupComponent(step: LessonStep) {
+  switch (step.action) {
+    case 'keys.edit':
+    case 'keys.debug':
+      return step.action === 'keys.edit' ? 'keys.editor' : 'keys.debugger';
+    case 'keys.help':
+      return 'keys.help';
+    case 'icon.edit':
+      return 'memory.icon';
+    case 'lessons.open':
+      return 'learn.list';
+    default:
+      return 'learn.inspector';
+  }
+}

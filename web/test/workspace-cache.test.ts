@@ -1,3 +1,4 @@
+import {docs,lessons} from '../src/learn/seeds';
 import 'fake-indexeddb/auto';
 import { expect, it, vi } from 'vitest';
 import { ActionError } from '@activity-logger/core';
@@ -99,7 +100,7 @@ it('checks schemas before writing, provisions verifiers before linking a profile
   await provision(api, partition, new Map());
   expect(writes.slice(0, 6)).toEqual(Array(6).fill('schema_apply'));
   expect(writes.slice(-3)).toEqual(['entity_create', 'edge_create', 'trait_put']);
-  expect(records).toHaveLength(6);
+  expect(records).toHaveLength(6 + docs.length + lessons.length);
   expect(records.at(-1)).toMatchObject({ trait_name: keymap, base_revision: 0 });
 });
 

@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { GoalLinkProps, type GoalMember } from '@activity-logger/core/workspace';
 import { Modal } from '../commands/CommandPalette';
@@ -132,7 +133,7 @@ export default function WorkflowCanvas({ flow, library, picker, peek }: {
     const active = drag.current;
     if (active && active.type !== 'pan' && (readOnly || !flow.memberIds.has(active.member.target_id))) finish(true);
   }, [readOnly, flow.memberIds]);
-  return <section className="workflow" aria-label="Workflow Graph Canvas">
+  return <section ref={componentRef('goal.canvas', members.length ? 'selected' : 'empty')} className="workflow" aria-label="Workflow Graph Canvas">
     <div className="workflow-surface" ref={surface} tabIndex={-1}
       style={{ backgroundSize: 20 * zoom + 'px ' + 20 * zoom + 'px', backgroundPosition: panX + 'px ' + panY + 'px' }}
       onPointerDown={e => { if (e.target === e.currentTarget) start(e, { type: 'pan' }); }}

@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useState } from 'react';
 import type { KeyContext } from '@activity-logger/core/workspace';
 import type { Trace } from './context';
@@ -13,7 +14,7 @@ export function KeyDebugger({ context, events, close }: {
       setMessage('Summary copied');
     } catch { setMessage('Clipboard unavailable'); }
   }
-  return <aside className="key-debugger squircle-lg" aria-label="Context & Key Debugger">
+  return <aside ref={componentRef('keys.debugger')} className="key-debugger squircle-lg" aria-label="Context & Key Debugger">
     <header><h3>Context &amp; Key Debugger</h3><button aria-label="Close debugger" onClick={close}>×</button></header>
     <div>{Object.entries(context).map(([key, value]) =>
       <code key={key} data-active={!!value}>{key} = {String(value)}</code>)}</div>

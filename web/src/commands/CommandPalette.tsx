@@ -1,3 +1,4 @@
+import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { badge, type Summary } from '../goals/goalNavigation';
 import type { actionRegistry } from './actions';
@@ -88,7 +89,7 @@ export function CommandPalette(props: Props) {
     const label = search ? item.title : action.label;
     const hint = search ? item.kind === 'source' ? '#' + item.card.traits[0] : badge(item)
       : action.hint ?? action.group;
-    return <div key={id} role="option" id={rowId(i)} aria-selected={active === id}
+    return <div key={id} ref={search ? componentRef('search.result', active === id ? 'selected' : 'idle') : undefined} role="option" id={rowId(i)} aria-selected={active === id}
       aria-label={label} aria-checked={action?.checked} data-checked={action?.checked}
       onClick={() => search ? choose(id, 'promote') : registry.dispatch(id)}
       onContextMenu={e => { if (search && !props.picker) { e.preventDefault(); choose(id, 'peek'); } }}>
@@ -115,7 +116,10 @@ export function CommandPalette(props: Props) {
       {props.help && <button style={{ marginLeft: 'auto' }} onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help">?</button>}
       <button onClick={props.close} aria-label="Close palette"><kbd>Esc</kbd></button>
     </div>
-    <input ref={input} data-initial="" role="combobox" aria-label={search ? 'Search canvas' : 'Filter actions'}
+    <input ref={el => {
+      input.current = el;
+      return componentRef(search ? 'palette.search' : 'palette.actions', search ? active ? 'results' : 'empty' : 'open')(el);
+    }} data-initial="" role="combobox" aria-label={search ? 'Search canvas' : 'Filter actions'}
       aria-autocomplete="list" aria-expanded="true" aria-controls="command-options"
       aria-activedescendant={active ? rowId(index) : undefined}
       autoComplete="off" spellCheck={false} value={search ? query : draft}
@@ -125,7 +129,7 @@ export function CommandPalette(props: Props) {
         if (search) props.change(event.target.value);
         else setDraft(event.target.value);
       }} />
-    <div role="listbox" id="command-options" aria-label={mode}>
+    <div ref={search ? componentRef('search.results', active ? 'selected' : 'empty') : undefined} role="listbox" id="command-options" aria-label={mode}>
       {goalCount > 0 && <div role="group" aria-label="Goals">
         <h3 className="result-group">Goals</h3>
         {options.slice(0, goalCount)}

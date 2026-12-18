@@ -51,6 +51,7 @@ export function useKeymap(base: KeyContext, overlay: Overlay, config: KeymapConf
   function hide() { freeze(undefined); setPrefix(null); }
   useLayoutEffect(() => {
     function keydown(event: KeyboardEvent) {
+      if (base.demoActive || base.inspectorActive) return;
       if (event.keyCode === 229 || event.isComposing || event.defaultPrevented) return;
       if (!eventChord(event)) {
         if (event.key === 'Dead' || event.getModifierState('AltGraph')) setPrefix(null);

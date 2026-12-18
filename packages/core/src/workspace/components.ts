@@ -19,8 +19,33 @@ const searchActions = {
   'result.alongside': { expect: 'result.alongside' },
   'result.prev': { expect: 'result.selected' },
   'result.next': { expect: 'result.selected' },
-};
+} as const;
 export const componentCatalog = {
+  'palette.trigger': {
+    states: ['ready', 'filtered'],
+    actions: {
+      'palette.search': { expect: 'palette.opened' },
+      'palette.actions': { expect: 'palette.opened' },
+    },
+  },
+  'quick.create': {
+    states: ['open', 'draft'],
+    actions: {
+      'create.open': { expect: 'create.opened' },
+      'create.fill': { expect: 'create.changed', fill: 'sampleText' },
+      'note.save': { expect: 'note.saved' },
+    },
+  },
+  'memory.icon': {
+    states: ['locked', 'unlocked'],
+    actions: { 'icon.edit': { expect: 'icon.changed' } },
+  },
+  'source.details': { states: ['ready'], actions: {} },
+  'learn.list': {
+    states: ['open'],
+    actions: { 'lessons.open': { expect: 'lessons.opened' }, 'lesson.watch': { expect: 'demo.finished' } },
+  },
+  'learn.inspector': { states: ['active'], actions: { 'inspector.open': { expect: 'inspector.opened' } } },
   'palette.search': {
     states: ['open', 'closed', 'empty', 'results'],
     actions: {
@@ -32,6 +57,7 @@ export const componentCatalog = {
   'palette.actions': {
     states: ['open', 'closed'],
     actions: {
+      'theme.choose': { expect: 'theme.changed' },
       'palette.actions': { expect: 'palette.opened' },
       'layer.dismiss': { expect: 'palette.closed' },
     },
@@ -49,7 +75,7 @@ export const componentCatalog = {
   },
   'canvas.card': {
     states: ['active', 'focused', 'idle'],
-    actions: { 'card.close': { expect: 'card.closed' } },
+    actions: { 'card.activate': { expect: 'card.active' }, 'card.close': { expect: 'card.closed' } },
     fixtures: ['canvas', 'search'],
   },
   'canvas.close': {
@@ -64,7 +90,7 @@ export const componentCatalog = {
   },
   'status.pill': {
     states: ['online', 'offline', 'checking', 'masked'],
-    actions: { 'status.open': { expect: 'status.opened' } },
+    actions: { 'status.inspect': { expect: 'status.inspected' }, 'status.open': { expect: 'status.opened' } },
   },
   'keys.help': {
     states: ['open', 'closed', 'prefix'],
@@ -87,7 +113,12 @@ export const componentCatalog = {
   },
   'goal.canvas': {
     states: ['empty', 'selected'],
-    actions: { 'goal.back': { expect: 'goal.closed' }, 'goal.create': { expect: 'goal.create.opened' } },
+    actions: {
+      'goal.attach': { expect: 'member.added' },
+      'condition.add': { expect: 'condition.added' },
+      'goal.back': { expect: 'goal.closed' },
+      'goal.create': { expect: 'goal.create.opened' },
+    },
     fixtures: ['workflow'],
   },
   'goal.node': {
@@ -95,10 +126,15 @@ export const componentCatalog = {
     actions: { 'goal.open': { expect: 'goal.opened' } },
     fixtures: ['workflow'],
   },
-  'goal.connector': { states: ['selected', 'idle'], actions: {}, fixtures: ['workflow'] },
+  'goal.connector': {
+    states: ['selected', 'idle'],
+    actions: { 'connector.save': { expect: 'connector.saved' } },
+    fixtures: ['workflow'],
+  },
   'goal.dialog': {
     states: ['open', 'closed'],
     actions: {
+      'goal.save': { expect: 'goal.saved' },
       'goal.fill': { expect: 'goal.changed', fill: 'sampleGoal' },
       'goal.create': { expect: 'goal.create.opened' },
     },
@@ -108,7 +144,13 @@ export const componentCatalog = {
     actions: { 'inspector.open': { expect: 'inspector.opened' } },
   },
   'lessons.list': { states: ['open', 'closed'], actions: { 'lessons.open': { expect: 'lessons.opened' } } },
-} satisfies Record<string, Component>;
+} as const satisfies Record<string, Component>;
+
+type Expected<T> = T extends { expect: infer E } ? E : never;
+type Catalog = typeof componentCatalog;
+export type LessonExpectation = {
+  [K in keyof Catalog]: Expected<Catalog[K]['actions'][keyof Catalog[K]['actions']]>;
+}[keyof Catalog];
 
 export type ComponentId = keyof typeof componentCatalog;
 export function component(id: string): Component | undefined {
