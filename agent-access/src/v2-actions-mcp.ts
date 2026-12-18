@@ -6,6 +6,7 @@ import {
   actionRegistry,
   assertSafeJsonInput,
   executeAction,
+  listAuthorizedActions,
   satisfiesScopes,
   type ActionAuthContext,
 } from '@activity-logger/core';
@@ -37,7 +38,7 @@ export function registerGraphTools(
       return { contents: [{ uri, mimeType, text: JSON.stringify(result) }] };
     });
   }
-  for (const action of actions.discover()) {
+  for (const action of actions.discover?.() ?? listAuthorizedActions(actions.registry, auth.scopes)) {
     server.registerTool(
       action.name,
       {

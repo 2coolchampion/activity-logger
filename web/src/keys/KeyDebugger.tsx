@@ -1,0 +1,28 @@
+import { useState } from 'react';
+import type { KeyContext } from '@activity-logger/core/workspace';
+import type { Trace } from './context';
+
+export function KeyDebugger({ context, events, close }: {
+  context: KeyContext; events: Trace[]; close: () => void;
+}) {
+  const [message, setMessage] = useState('');
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify({ context, events: events.length,
+        consumed: events.filter(e => e.consumed).length, blocked: events.filter(e => e.blocked.length).length }));
+      setMessage('Summary copied');
+    } catch { setMessage('Clipboard unavailable'); }
+  }
+  return <aside className="key-debugger squircle-lg" aria-label="Context & Key Debugger">
+    <header><h3>Context &amp; Key Debugger</h3><button aria-label="Close debugger" onClick={close}>×</button></header>
+    <div>{Object.entries(context).map(([key, value]) =>
+      <code key={key} data-active={!!value}>{key} = {String(value)}</code>)}</div>
+    <small>Recent keys · {events.length} / 100</small>
+    <ol>{events.map((event, i) => <li key={i}>
+      <kbd>{event.chord}</kbd> {event.action ?? (event.prefix ? 'Prefix' : 'Unbound')}
+      <small>{event.consumed ? 'Consumed' : 'Passed through'}</small>
+      {event.blocked.map((item, j) => <div key={j}>{item.action} blocked by {item.reason}</div>)}
+    </li>)}</ol>
+    <button onClick={copy}>Copy redacted summary</button> <small>{message}</small>
+  </aside>;
+}

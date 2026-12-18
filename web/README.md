@@ -33,6 +33,36 @@ own draft while the palette is open. Action filters run locally.
   means checking, and red means offline or a failed sync. Click it for details
   and refresh. A shield marks an active privacy setting.
 
+## Keyboard shortcuts and workspace sync
+
+Press **?** outside a text field for shortcuts available here. Search has a
+**?** button so you can type punctuation into the query. Press the first key
+of a two-stroke shortcut to see continuations. You have 900 ms for the second
+stroke. **Esc** cancels help or a pending chord.
+
+Open **Actions → Keyboard Shortcuts** to record a binding, narrow it with a
+condition such as `cardFocused && online`, or reset it. The pointer route is
+**Search or run an action → Actions**. It stays available if you rebind the
+palette. **Context & Key Debugger** shows the current flags and up to 100
+recent events outside editors. Closing the panel clears the history. Copy
+exports flags and aggregate counts only.
+
+**Enable synced workspace** asks for confirmation before creating missing
+definitions. It requires an owner session with graph read, graph write and
+schema write. Sign-in only reads documents. The v1 global eager Traits are
+`#verifier-spec`, `#keymap-config`, `#goal`, `#condition`, `#component-doc` and
+`#feature-lesson`. Each target links to its verifier via `verified_by` with
+contract 1. The default profile contains the complete binding list. An
+incompatible schema stops provisioning. Missing or invalid documents fall
+back to bundled shortcuts. Check the editor for repair diagnostics.
+
+With an older Worker, an unprovisioned journal or an offline connection,
+**Save on this device** keeps a draft for this session. Reopen Keyboard
+Shortcuts after reconnecting to compare and publish it. If the synced revision
+changed, choose the synced version or review and reapply the entire draft
+before publishing. Privacy modes, changes in access, expiry and sign-out
+clear the local copy.
+
 ## Offline related matches
 
 In **Actions**, enable **Offline related matches** and wait for **Offline search

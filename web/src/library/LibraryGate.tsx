@@ -5,10 +5,11 @@ import { readPrivacy } from '../canvas/privacy';
 import { buildIndex, validIndex } from './offline-search';
 import {
   attachIndex, clearLibrary, discardIndex, libraryEpoch, libraryTransaction, recordPair, replaceLibrary,
-  type LibrarySnapshot,
+  purgeWorkspace, restoreWorkspace, writeDraft, type LibrarySnapshot,
 } from './cache';
 import { libraryClient, listSources, type Client } from './client';
 import { projectLibrary } from './projection';
+import { loadWorkspace, provision, validDraft, workspacePartition, type Draft } from '../workspace/documents';
 import './library.css';
 
 const key = 'canvas-library-session';
@@ -18,6 +19,11 @@ type PullStatus = 'checking' | 'failed' | 'ready';
 export const PullStatusContext = createContext<PullStatus>('ready');
 export type Library = State & ReturnType<typeof projectLibrary> & {
   client: Client;
+  workspaceClient: (partition: string) => Client;
+  enableWorkspace: (partition: string) => Promise<void>;
+  saveDraft: (partition: string, draft?: Draft) => Promise<void>;
+  privacyChanged: (masked: boolean) => void;
+  reloadWorkspace: () => Promise<void>;
   refresh: () => void;
   setOfflineSearch: (enabled: boolean) => void;
   logout: () => void;
@@ -31,7 +37,7 @@ function restrictedSession(auth: Awaited<ReturnType<Client['session']>>) {
   // Owner sessions bind the actor to the tenant. Also honor explicit account
   // and policy identifiers if supplied by the session endpoint.
   const account = auth.account_id ?? auth.actor_id ?? auth.tenant_id;
-  return { session: JSON.stringify([auth.tenant_id, expires, account, auth.policy_fingerprint]), expires,
+  return { session: JSON.stringify([auth.tenant_id, expires, account, auth.policy_fingerprint, auth.session_id]), expires,
     restricted: auth.allow_secret === false };
 }
 
@@ -56,6 +62,19 @@ function matchesSession(sessionKey: string, policy: string) {
 export function connect(db: IDBDatabase, publish: (state?: State) => void, notice: (message: string) => void,
   statusChanged: (status: PullStatus) => void = () => {}) {
   let current: State | undefined;
+  let privacyBlocked = !unmasked();
+  let generation = 0;
+  let authorizedEpoch = 0;
+  let authorizedPartition: string | undefined;
+  let writing = false;
+  const operations = new Map<string, string>();
+  let writes = new AbortController();
+  function invalidate() {
+    generation++;
+    operations.clear();
+    writes.abort();
+    writes = new AbortController();
+  }
   let stopped = false;
   let requested: string | undefined;
   let indexing: AbortController | undefined;
@@ -80,6 +99,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   }
   function stop() {
     stopped = true;
+    invalidate();
     disconnect();
     lifetime.abort();
     deadline?.();
@@ -113,7 +133,76 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       void refresh();
     }
   }
-  channel.onmessage = ({ data }) => data === 'discard-index' ? clearMatches() : forget(undefined, false);
+  function clearWorkspace() {
+    invalidate();
+    request?.abort();
+    clearMatches();
+    if (current) {
+      statusChanged('ready');
+      show({ ...current, workspace: undefined, draft: undefined });
+    }
+  }
+  function privacyChanged(masked: boolean) {
+    privacyBlocked = masked;
+    clearWorkspace();
+    if (!masked) {
+      if (navigator.onLine) void pull(true);
+      return;
+    }
+    void purgeWorkspace(db).then(() => {
+      if (!stopped) channel.postMessage('discard-workspace');
+    }, () => forget('Unable to clear offline storage.'));
+  }
+  channel.onmessage = ({ data }) => {
+    if (data === 'discard-index') clearMatches();
+    else if (data === 'discard-workspace') clearWorkspace();
+    else if (data === 'partition-changed') {
+      authorizedPartition = undefined;
+      clearWorkspace();
+      if (navigator.onLine) void refresh();
+      else forget('Access changed. Connect to sign in.', false);
+    }
+    else forget(undefined, false);
+  };
+  function authorized(partition: string, token: number) {
+    if (stopped || privacyBlocked || !unmasked() || generation !== token || !current ||
+        current.expires <= Date.now() || current.workspace?.partition !== partition ||
+        sessionStorage.getItem(key) !== current.session) throw new PartitionChanged();
+    return current;
+  }
+  function workspaceClient(partition: string) {
+    const token = generation;
+    const epoch = authorizedEpoch;
+    return libraryClient(writes.signal, () => forget('Access changed. Sign in again.'), async () => {
+      const state = authorized(partition, token);
+      if (!state.online || !navigator.onLine || (await libraryEpoch(db)) !== epoch) throw new PartitionChanged();
+      if (restrictedSession(await client.session())?.session !== state.session) {
+        forget('Session changed. Sign in again.');
+        throw new PartitionChanged();
+      }
+      authorized(partition, token);
+    });
+  }
+  async function enableWorkspace(partition: string) {
+    if (writing) throw Error('Provisioning already in progress.');
+    writing = true;
+    try { await provision(workspaceClient(partition), partition, operations); }
+    finally {
+      writing = false;
+      if (!stopped && current?.workspace?.partition === partition) await pull(true);
+    }
+  }
+  async function saveDraft(partition: string, draft?: Draft) {
+    const token = generation;
+    const state = authorized(partition, token);
+    if (draft && !validDraft(draft, state.workspace)) throw new PartitionChanged();
+    try { await writeDraft(db, authorizedEpoch, state.session, partition, draft); }
+    catch (error) {
+      if (!draft || error instanceof PartitionChanged) throw error;
+      draft = { ...draft, memoryOnly: true };
+    }
+    show({ ...authorized(partition, token), draft });
+  }
   if (partitions) partitions.onmessage = ({ data }) => {
     if (data.all || (current && JSON.parse(current.session)[0] === data.tenantId)) forget(undefined, false);
   };
@@ -136,7 +225,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     // are covered, without clearing the Canvas on each failed connection attempt.
     if (reconnecting) socket.onopen = () => void refresh();
     socket.onmessage = ({ data }) => {
-      if (data !== 'pong') void refresh();
+      if (data !== 'pong' && !writing) void pull(!!current?.online);
     };
     socket.onclose = event => {
       socket = undefined;
@@ -172,7 +261,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   }
   function hideContent() {
     if (current) {
-      current = { ...current, offline: undefined, items: [], history: [], online: false, refreshing: true };
+      current = { ...current, workspace: undefined, draft: undefined, offline: undefined, items: [], history: [], online: false, refreshing: true };
       publish(current);
     }
   }
@@ -191,7 +280,10 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
     request = new AbortController();
     const { signal } = request;
     // A stalled background request must not block all future checks.
-    const api = libraryClient(background ? AbortSignal.any([signal, AbortSignal.timeout(55000)]) : signal);
+    const api = libraryClient(background ? AbortSignal.any([signal, AbortSignal.timeout(55000)]) : signal,
+      status => {
+        if (!signal.aborted) forget(status === 401 ? 'Sign in to open your workspace.' : 'Access changed. Sign in again.');
+      });
     statusChanged('checking');
     let preserveCache = background;
     let readingOffline = false;
@@ -211,6 +303,12 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
         if (!cached || cached.refreshing || cached.session !== sessionStorage.getItem(key))
           return forget('Connect to sign in.', false);
         const offline = cached.offline;
+        authorizedEpoch = await libraryEpoch(db);
+        if (signal.aborted || navigator.onLine) return;
+        const restored = privacyBlocked || !unmasked() ? {} : restoreWorkspace(cached);
+        authorizedPartition = restored.workspace?.partition;
+        cached.workspace = restored.workspace;
+        cached.draft = restored.draft;
         const state = { ...cached, offline: undefined, online: false, actions: [], refreshing: false };
         // Lexical search need not wait for integrity checks.
         statusChanged('ready');
@@ -228,7 +326,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       // Explicit invalidations and reconnects withdraw content immediately.
       // Routine checks leave the last authorized snapshot usable while offline.
       if (!background) withdraw();
-      const epoch = await libraryEpoch(db);
+      let epoch = await libraryEpoch(db);
       if (signal.aborted) return;
       const fence = () => libraryTransaction(db, old => {
         if (old?.offline) delete old.offline.index;
@@ -240,19 +338,27 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       if (!identity) return forget('Sign in to open your workspace.');
       const { session, expires } = identity;
       if (current && current.session !== session) return forget('Session changed. Sign in again.');
-      const actions = (await api.discover()).actions.map(action => action.name);
+      const actions = (await api.discover()).actions.map(action => action.name).sort();
       if (signal.aborted) return;
       if (!actions.includes('source_list')) return forget('Sync is disabled.');
       const searchPartition = identity.restricted ? partition(session, actions) : undefined;
-      const changedPolicy = background && current?.searchPartition !== searchPartition;
+      const policy = workspacePartition(session, actions);
+      const changedPolicy = (authorizedPartition !== undefined && authorizedPartition !== policy) ||
+        !!(current?.online && current.searchPartition !== searchPartition);
       if (changedPolicy) {
+        invalidate();
         preserveCache = false;
         withdraw();
-        await fence();
+        await libraryTransaction(db, old => old && { ...old, workspace: undefined, draft: undefined,
+          items: [], offline: undefined, refreshing: true }, epoch, true);
+        epoch++;
+        if (!signal.aborted) channel.postMessage('partition-changed');
         if (signal.aborted) return;
       }
       listen();
-      const items = await listSources(api);
+      const [items, workspace] = await Promise.all([
+        listSources(api), privacyBlocked || !unmasked() ? undefined : loadWorkspace(api, policy, actions),
+      ]);
       if (signal.aborted) return;
       // Protection and derived metadata can change without a source revision.
       const unchanged = background && !changedPolicy && JSON.stringify(current?.items) === JSON.stringify(items);
@@ -267,9 +373,20 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       if (signal.aborted) return;
       if (confirmed?.session !== session || confirmed.restricted !== identity.restricted || expires <= Date.now())
         return forget('Session changed. Sign in again.');
-      if (unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions)) return statusChanged('ready');
+      authorizedEpoch = epoch;
+      authorizedPartition = policy;
+      if (unchanged && JSON.stringify(current?.actions) === JSON.stringify(actions) &&
+          JSON.stringify(current?.workspace) === JSON.stringify(workspace)) {
+        if (await libraryEpoch(db) !== epoch) throw new PartitionChanged();
+        if (!signal.aborted) statusChanged('ready');
+        return;
+      }
       const snapshot = await libraryTransaction(db, old => {
-        const next = replaceLibrary(old, session, expires, items);
+        if (signal.aborted || expires <= Date.now()) throw new PartitionChanged();
+        if (old && old.session !== session && current) throw new PartitionChanged();
+        const next = replaceLibrary(old, session, expires, items, unmasked() && !privacyBlocked ? workspace : undefined);
+        if (unchanged && old?.offline && searchPartition === old.offline.partition && unmasked() && !requested)
+          return { ...next, offline: old.offline };
         if (!signal.aborted && searchPartition && unmasked() &&
           (requested === searchPartition || old?.offline?.partition === searchPartition))
           return { ...next, offline: { partition: searchPartition, generation: crypto.randomUUID() } };
@@ -281,7 +398,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
       const state = { ...snapshot, searchPartition, actions, online: true, refreshing: false };
       statusChanged('ready');
       show(state);
-      if (state.offline) void populate(state);
+      if (state.offline && !state.offline.index) void populate(state);
     } catch (error) {
       if (!signal.aborted) {
         // A read-only transaction has no epoch check. Its abort during
@@ -346,6 +463,7 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
   void refresh();
   return {
     stop, refresh, client, logout, setOfflineSearch,
+    privacyChanged, workspaceClient, enableWorkspace, saveDraft, reloadWorkspace: () => pull(true),
     pair: (a: string, b: string) => recordPair(db, current!.session, a, b),
   };
 }
