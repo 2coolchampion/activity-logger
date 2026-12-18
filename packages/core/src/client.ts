@@ -45,11 +45,13 @@ export function createUiActionClient(options: ClientOptions) {
     if (!response.ok) throw new ActionError(response.status, 'request_failed', 'Action request failed.');
     return response.json();
   }
+  const discovery = z.strictObject({ actions: z.array(z.object({ name: z.string() }).passthrough()) });
   return {
     async discover() {
-      return z
-        .strictObject({ actions: z.array(z.object({ name: z.string() }).passthrough()) })
-        .parse(await request(''));
+      return discovery.parse(await request(''));
+    },
+    async discoverSync() {
+      return discovery.parse(await request('?sync=1'));
     },
     async invoke<Name extends ActionName>(name: Name, input: Input<Name>): Promise<Output<Name>> {
       const normal = actionRegistry.get(name) ?? phase3Schemas.get(name);

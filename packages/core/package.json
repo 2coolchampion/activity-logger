@@ -10,6 +10,7 @@
     "./scopes": "./src/scopes.ts",
     "./presence": "./src/presence/index.ts",
     "./layout": "./src/layout/index.ts",
+    "./workspace": "./src/workspace/index.ts",
     "./containers": "./src/containers/index.ts",
     "./views": "./src/views/index.ts",
     "./sync": "./src/sync-protocol.ts",
