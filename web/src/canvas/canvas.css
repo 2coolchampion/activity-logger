@@ -90,17 +90,50 @@
 .canvas-tile[data-slot=list] > .tile-open strong { -webkit-line-clamp: 1; }
 .canvas-tile.candy > .tile-open { justify-content: center; align-items: center; padding: 4px; }
 .card-sticker { position: absolute; top: 4px; right: 6px; pointer-events: none; }
-.peek {
+[data-peek-stack] {
   position: fixed;
-  width: min(420px, 100vw - 40px);
+  z-index: 100;
+  right: 12px;
   bottom: calc(58px + env(safe-area-inset-bottom));
-  max-height: 78dvh;
-  padding: 18px;
-  overflow-wrap: anywhere;
-  overflow: auto;
-  overscroll-behavior: contain;
+  max-width: calc(100vw - 24px);
+  pointer-events: none;
+}
+.peek-clear {
+  display: flex;
+  margin: 0 0 8px auto;
+  pointer-events: auto;
+  background: var(--bg-elevated);
+  border-radius: var(--radius-pill);
   box-shadow: var(--shadow-floating);
 }
+.peek-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  pointer-events: auto;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+  scroll-snap-type: x proximity;
+  padding: 12px;
+  margin: -12px;
+}
+.peek {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 420px;
+  min-width: min(320px, 100vw - 24px);
+  width: min(420px, 100vw - 24px);
+  max-height: min(72dvh, 100dvh - 124px);
+  scroll-snap-align: end;
+  padding: 14px 18px 18px;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-floating);
+}
+.peek header { min-height: 42px; flex: none; }
+.peek-content { overflow: auto; overscroll-behavior: contain; }
+.peek .card-close { z-index: 2; }
 .peek header, .workspace-dialog > header, .fixture-panel header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .peek header > div { display: flex; align-items: center; padding: 2px; overflow: auto; white-space: nowrap; color: var(--text-secondary); }
 .peek header > div button { flex: none; padding: 5px 6px; }

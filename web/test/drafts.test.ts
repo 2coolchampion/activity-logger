@@ -2,7 +2,7 @@ import { restoreWorkspace } from '../src/library/cache';
 import { workspacePartition } from '../src/workspace/documents';
 import { editorCommand } from '../src/library/InlineEditor';
 import { describe, expect, it } from 'vitest';
-import { draftStore, changeDraft, moveHistory, snapshot } from '../src/library/drafts';
+import { persistEdit, draftStore, changeDraft, moveHistory, snapshot } from '../src/library/drafts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Phase2Item } from '@activity-logger/core';
@@ -143,4 +143,16 @@ it('undo separates deletions from insertions and edits at distant positions', ()
   const deleted = changeDraft(note, second, 'XA', 300);
   expect(moveHistory(deleted, 'undo').text).toBe('XAb');
   expect(moveHistory(second, 'undo').text).toBe('Ab');
+});
+
+it('undo to the saved page hides draft actions, removes storage and allows session redo', () => {
+  const disk = storage();
+  const store = draftStore('clean', note, disk);
+  const edited = changeDraft(note, undefined, 'Ab');
+  expect(persistEdit(store, note, undefined, edited)).toBe(true);
+  expect(store.read()?.text).toBe('Ab');
+  const clean = moveHistory(edited, 'undo');
+  expect(persistEdit(store, note, edited, clean)).toBe(false);
+  expect(draftStore('clean', note, disk).read()).toBeUndefined();
+  expect(moveHistory(clean, 'redo').text).toBe('Ab');
 });

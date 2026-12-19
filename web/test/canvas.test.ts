@@ -122,5 +122,10 @@ test('each nested Peek has an accessible corner close and breadcrumb trail', () 
     children: () => null, promote() {},
   }));
   expect(html.match(/class="card-close"[^>]*aria-label="Close Peek"/g)).toHaveLength(2);
+  expect(html).toContain('>Close all</button>');
+  expect(html).toContain('data-close-clip=""');
+  expect(html).toContain('class="peek-row"');
+  expect(peekPath(path, {close: 0})).toEqual(['Hill']);
+  expect(peekPath(path, {depth: 0})).toEqual([]);
   expect(html).toContain('aria-label="Peek breadcrumbs"><button>Road</button><button>Hill</button>');
 });

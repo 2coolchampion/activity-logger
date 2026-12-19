@@ -52,9 +52,10 @@ export function useKeymap(base: KeyContext, overlay: Overlay, config: KeymapConf
   useLayoutEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (base.demoActive || base.inspectorActive) return;
-      if (event.target instanceof Element && event.target.closest('.inline-editor')) return;
-      if (event.keyCode === 229 || event.isComposing || event.defaultPrevented) return;
-      if (!eventChord(event)) {
+      if (event.target instanceof Element && event.target.closest('.inline-editor textarea')) return;
+      if (event.isComposing || event.defaultPrevented) return;
+      if (event.keyCode === 229 && !(event.altKey && /^Key[A-Z]$/.test(event.code) && !editing(event.target))) return;
+      if (!eventChord(event, mac() ? 'mac' : 'other')) {
         if (event.key === 'Dead' || event.getModifierState('AltGraph')) setPrefix(null);
         return;
       }
@@ -69,6 +70,7 @@ export function useKeymap(base: KeyContext, overlay: Overlay, config: KeymapConf
       setPrefix(result.prefix);
       if (!result.consumed) return;
       event.preventDefault();
+      event.stopPropagation();
       if (result.action) {
         freeze(undefined);
         if (dismiss && (prefix || frozen)) return;

@@ -48,7 +48,12 @@
 .workspace-dialog[aria-label="Command palette"][open] {
   display: flex;
   flex-direction: column;
-  padding: 12px;
+  padding: 0;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
   width: min(var(--palette-width, 580px), calc(100vw - 32px));
   inset-block: 12dvh auto;
   margin-inline: auto;
@@ -57,23 +62,50 @@
   transition: width 220ms cubic-bezier(.2,.8,.2,1), opacity var(--dur-med) var(--ease-standard);
 }
 .workspace-dialog[data-suspended], .workspace-dialog[data-suspended]::backdrop { opacity: 0; }
+body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-trigger {
+  opacity: 0;
+  pointer-events: none;
+}
+.palette-search, .palette-head, .palette-body {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-floating);
+  border-radius: var(--radius-pill);
+}
+.palette-search {
+  display: flex;
+  align-items: center;
+  position: relative;
+  flex: 0 0 48px;
+  gap: 10px;
+  padding: 0 56px 0 16px;
+  color: var(--text-secondary);
+}
+.palette-search:focus-within { border-color: var(--border-strong); }
 .palette-body {
+  border-radius: var(--radius-xl);
   overflow-y: auto;
   overscroll-behavior: contain;
   min-height: 0;
   overflow-anchor: none;
   scroll-padding-bottom: 40px;
-  transition: height 190ms var(--ease-out-expo);
+  transition: height 190ms var(--ease-out-expo), opacity 120ms ease;
 }
-.palette-content { display: flow-root; padding: 3px; }
+.palette-body[data-empty=true] { opacity: 0; pointer-events: none; border-width: 0; }
+.palette-head [role=status] {
+  color: var(--text-secondary);
+  padding: 0 10px;
+  line-height: 1.2;
+  font-size: 12px;
+}
+.palette-content { display: flow-root; padding: 9px; }
 .palette-content .lesson-list { padding: 10px; }
 .palette-head .feature-tabs { width: min(280px, 100%); }
 .palette-head .feature-tabs button { font-size: clamp(11px, 3vw, 14px); white-space: nowrap; padding: 2px; }
 
-/* Include the input clearance in the header's measured height. */
-.palette-head { display: flex; flex: 0 0 50px; padding: 0 44px 10px 0; align-items: center; justify-content: space-between; gap: 4px; }
+.palette-head { display: flex; flex: 0 0 42px; width: fit-content; max-width: 100%; padding: 0 2px; align-items: center; justify-content: space-between; gap: 4px; }
 .palette-head > button { padding-inline: 6px; }
-.palette-head > strong { padding-left: 10px; }
+.palette-head > strong { padding-inline: 14px; }
 .palette-help { margin-left: auto; }
 .mode-switch {
   display: grid;
@@ -99,15 +131,17 @@
 .mode-switch button { min-height: 34px; padding-inline: 6px; position: relative; border-radius: inherit; color: var(--text-secondary); }
 .mode-switch button[aria-pressed=true]:enabled { color: var(--text-primary); font-weight: 600; background: transparent; }
 .workspace-dialog .palette-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  font-size: 17px;
+  color: var(--text-primary);
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--border-hairline);
-  padding: 14px 10px;
-  min-width: 0;
-  flex: none;
-  font-size: 17px;
-  outline-offset: -2px;
-  border-radius: var(--radius-sm);
+  outline: none;
+}
+@media (forced-colors: active) {
+  .palette-search:focus-within { outline: 2px solid Highlight; }
 }
 .workspace-dialog [role=listbox] { margin-top: 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; overscroll-behavior: contain; }
 .workspace-dialog [role=option] {
@@ -136,7 +170,7 @@
 .key-guide span { display: inline-flex; align-items: center; gap: 5px; }
 @media (max-width: 440px) {
   .palette-head { font-size: 13px; }
-  .palette-head .mode-switch:not(.feature-tabs) { width: min(174px, 100% - 42px); }
+  .palette-head .mode-switch:not(.feature-tabs) { width: 174px; }
   .workspace-dialog [role=option] { gap: 3px; padding-inline: 8px; }
   [role=option] button { padding-inline: 4px; }
 }

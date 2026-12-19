@@ -101,3 +101,10 @@ export function snapshot(note: Note, draft: TextDraft) {
     text: draft.text, base_revision: draft.baseRevision,
   };
 }
+
+// Keep redo available in this editor, but never retain a clean snapshot on disk.
+export function persistEdit(store: ReturnType<typeof draftStore>, note: Note, previous: TextDraft | undefined, next: TextDraft) {
+  if (next.text !== note.text) store.write(next);
+  else if (previous) store.clear(previous);
+  return next.text !== note.text;
+}

@@ -56,6 +56,13 @@ function CenterPane({ placement, isActive, paneCount, slotIndex, replacing, acti
   replacing: boolean; activate: () => void; children: ReactNode;
 }) {
   const cardRef = useRef<HTMLElement>(null);
+  const panel = { cardRef, isActive, paneCount, slotIndex, replacing, geometry() {
+    const card = cardRef.current;
+    if (!card) return;
+    const style = getComputedStyle(card);
+    const radius = parseFloat(style.borderTopLeftRadius);
+    return { bounds: card.getBoundingClientRect(), hovered: card.matches(':hover'), radius, innerRadius: Math.max(0, radius - parseFloat(style.borderLeftWidth)) };
+  }};
   return <section ref={element => {
     cardRef.current = element;
     return componentRef('canvas.card', isActive ? 'active' : 'focused')(element);
@@ -63,8 +70,8 @@ function CenterPane({ placement, isActive, paneCount, slotIndex, replacing, acti
     className="canvas-tile center squircle-lg" style={position(placement)}
     onPointerDownCapture={activate} onFocusCapture={activate}>
     {children}
-    <PaneReplacementCue visible={replacing} />
-    <ActivePanelIndicator isActive={isActive} paneCount={paneCount} slotIndex={slotIndex} cardRef={cardRef} />
+    <PaneReplacementCue visible={replacing} panel={panel} />
+    <ActivePanelIndicator {...panel} />
   </section>;
 }
 
@@ -598,7 +605,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     edit: () => show('Keyboard Shortcuts'), debug: () => keys.toggleDebug(),
     help: () => keys.help(context), status: () => show('Status'),
     close: () => closeCard(activeId!), create: () => registry.dispatch('create.open'),
-    canCreate: canCreateGoal || online && library.actions.some(name => ['import_text', 'import_chat', 'media_stage'].includes(name)),
+    canCreate: !masked,
     dismissible: graphOpen || (layer === 'center' ? card : !!layer),
     dismiss() {
       if (!overlay && graphOpen) return flow.dismiss();
@@ -672,12 +679,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
             return <CenterPane key={p.entityId} placement={p} activate={activate} isActive={activeId === p.entityId}
               paneCount={centers.length} slotIndex={slotIndex} replacing={target === p.entityId}>
               <CardClose title={item.title} close={close} />
-              <div className="card-scroll" onClick={event => {
-                const target = event.target;
-                if (target instanceof HTMLElement && target.matches('.card-scroll, .library-source, .inline-note, .inline-note h2')
-                    && document.getSelection()?.isCollapsed)
-                  event.currentTarget.querySelector<HTMLButtonElement>('.note-preview')?.click();
-              }} onScroll={e => offsets.current.set(p.entityId, e.currentTarget.scrollTop)}>
+              <div className="card-scroll" onScroll={e => offsets.current.set(p.entityId, e.currentTarget.scrollTop)}>
                 {content(item, true)}
                 <div className="card-meta">{sticker(item)}<span>#{item.traits[0]}</span>
                   {item.updatedAtMs != null && <time>{new Date(item.updatedAtMs).toLocaleDateString()}</time>}

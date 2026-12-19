@@ -7,7 +7,8 @@ import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { resolveKey } from '@activity-logger/core/workspace';
 import { actionRegistry, isPalettePage, splitAction, suspendCanvasMatches } from '../src/commands/actions';
-import { CommandPalette } from '../src/commands/CommandPalette';
+import { QuickCreate } from '../src/library/QuickCreate';
+import { CommandPalette, Modal } from '../src/commands/CommandPalette';
 import { directory } from '../src/learn/seeds';
 import { snapshot } from '../src/workspace/runtime';
 import { defaults } from '../src/workspace/defaults';
@@ -49,12 +50,13 @@ test('the same fixed top, tabs, input and scrolling body serve empty and populat
   for (const html of [render('Actions', 'f'), render('Actions', 'fa'), render('Search'), render('Search', 'missing'),
     render('Keyboard Shortcuts'), render('Feature List / Changelog'), render('Second note')]) {
     expect(html.match(/<dialog/g)).toHaveLength(1);
-    expect(html).toMatch(/Command palette.*palette-head.*palette-input.*palette-body/s);
+    expect(html).toMatch(/Command palette.*palette-search.*<svg.*palette-input.*card-close.*palette-head.*palette-body/s);
   }
   expect(palette).toMatch(/Command palette.*\[open\][^}]*inset-block: 12dvh auto;[^}]*margin-block: 0;/);
   expect(palette).toMatch(/\.palette-body [^}]*overflow-y: auto;[^}]*transition: height/);
-  expect(render('Keyboard Shortcuts')).toMatch(/key-tabs.*Filter shortcuts.*Record Quick Create/s);
-  expect(render('Feature List / Changelog')).toMatch(/By component.*By user flow.*Find a lesson.*Watch/s);
+  expect(render('Search', 'missing')).toMatch(/No matches.*palette-body" data-empty="true"/s);
+  expect(render('Keyboard Shortcuts')).toMatch(/Filter shortcuts.*key-tabs.*Record Quick Create/s);
+  expect(render('Feature List / Changelog')).toMatch(/Find a lesson.*By component.*By user flow.*Watch/s);
 });
 
 test('a demo suspends Features in place and restores the exact launch button and list offset', () => {
@@ -165,7 +167,9 @@ test('palette delegates root close and child back to the hidden magnetic panel b
 test('palette children request wider layouts with a fixed gap above the anchored input', () => {
   expect(palette).toContain('min(var(--palette-width, 580px), calc(100vw - 32px))');
   expect(palette).toContain('transition: width 220ms');
-  expect(palette).toMatch(/\.palette-head \{[^}]*padding: 0 44px 10px 0/);
+  expect(palette).toMatch(/Command palette.*\[open\][^}]*gap: 10px;[^}]*background: transparent/);
+  expect(palette).toMatch(/body:has.*palette-trigger[^}]*opacity: 0/);
+  expect(render('Search').split('palette-head')[0]).not.toContain('<kbd>');
   expect(css('keys/keys')).toMatch(/key-tabs\) \{ --palette-width: 840px/);
   expect(css('learn/learn')).toMatch(/feature-tabs\) \{ --palette-width: 720px/);
 });
@@ -194,4 +198,15 @@ test('the shared split button highlights the appended right slot and reveals its
   const sheet = css('canvas/canvas');
   expect(sheet).toContain(':is(:hover,:focus-visible) .split-right { fill: var(--accent-focus)');
   expect(sheet).toContain(':is(:hover,:focus-visible) span { opacity: 1');
+});
+
+test('Quick Create keeps its accessible name without a title or native select', () => {
+  const form = createElement(QuickCreate, { library: { actions: ['import_text'], items: [], online: true } as unknown as Library, done() {} });
+  const html = renderToStaticMarkup(createElement(Modal, {name:'Quick Create', close() {}, children:form}));
+  expect(html).toContain('aria-label="Quick Create"');
+  expect(html).not.toMatch(/<h2|<select/);
+  expect(html).toContain('aria-label="Source text"');
+  expect(html).toContain('role="combobox"');
+  expect(html).toContain('role="listbox"');
+  expect(html).toContain('>Conversation</div>');
 });

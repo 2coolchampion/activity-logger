@@ -1,3 +1,4 @@
+import type { PanelProps } from './ActivePanelIndicator';
 import type { CanvasState } from './navigation';
 
 export function replacementTarget({ focusIds, activeId }: CanvasState, candidate?: string) {
@@ -6,6 +7,6 @@ export function replacementTarget({ focusIds, activeId }: CanvasState, candidate
 }
 
 // Keep the decoration mounted for the reverse transition. It never takes focus.
-export function PaneReplacementCue({ visible }: { visible: boolean }) {
+export function PaneReplacementCue({ visible }: { visible: boolean; panel?: PanelProps }) {
   return <span aria-hidden="true" className="replacement-cue" data-visible={visible} />;
 }

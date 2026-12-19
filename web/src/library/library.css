@@ -33,7 +33,6 @@
 .file-picker:has(:focus-visible) { outline: var(--focus-outline); outline-offset: 0; }
 .file-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .library-form .candy-sticker { display: grid; width: 34px; }
-.quick-create fieldset > textarea { margin-top: 0; }
 .create-kinds { margin-bottom: 14px; }
 .create-kinds button { min-height: 34px; border-radius: var(--radius-pill); }
 .create-kinds button[aria-pressed=true] { font-weight: 600; }
@@ -44,33 +43,75 @@
 .source-details > summary { padding-block: 4px; }
 .source-details { font-size: 13px; }
 .source-details small { display: block; }
-.inline-editor, .inline-note { margin-bottom: 16px; }
-.inline-note .note-preview {
-  user-select: text;
+.inline-editor { margin-bottom: 16px; }
+.page-text { display: block; position: relative; font: 16px/1.75 var(--font-sans); }
+h2 .page-text { font: inherit; }
+.page-text > span, .page-text > textarea, .quick-create .page-text > textarea {
   display: block;
   width: 100%;
-  text-align: left;
   font: inherit;
-  color: inherit;
-  padding: 0;
-  margin: 0;
-  background: transparent;
+  letter-spacing: inherit;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  cursor: text;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  border-radius: 0;
+  background: transparent;
+  resize: none;
+  caret-color: var(--accent-focus);
 }
-.inline-editor textarea {
-  width: 100%;
-  padding: 8px;
-  resize: vertical;
-  field-sizing: content;
-  min-height: 6em;
-  font: inherit;
-  color: inherit;
-  background: var(--bg-subtle);
+.page-text > span { position: absolute; visibility: hidden; pointer-events: none; }
+.page-text > span::after { content: attr(data-copy) "\200B"; }
+.page-text > textarea { height: var(--page-height, 1lh); overflow: hidden; }
+.card-scroll:has(.inline-editor) { padding-bottom: 56px; }
+.note-tools {
+  position: absolute;
+  left: 50%;
+  bottom: 10px;
+  transform: translateX(-50%);
+  display: flex;
+  max-width: calc(100% - 16px);
+  overflow: auto;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
+  backdrop-filter: blur(18px);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-floating);
+  color: var(--text-secondary);
+}
+.note-tools button { flex: none; font-size: 12px; border-radius: inherit; padding-inline: 8px; }
+.note-tools button:nth-child(3):enabled { font-weight: 600; color: var(--text-primary); }
+.workspace-dialog[aria-label="Quick Create"] { padding: 22px 24px; }
+.quick-create .page-text { margin: 10px 34px 8px 0; }
+.quick-create .page-text > textarea {
+  min-height: min(6lh, 38dvh);
+  max-height: 48dvh;
+  overflow: auto;
+  transition: height 130ms ease;
+}
+.quick-create .page-text { overflow: clip; }
+.quick-create .file-picker { margin: 4px 0; }
+.quick-create details { margin: 10px 0 18px; }
+.quick-create .primary { float: right; }
+.flat-select { margin: 14px 0; }
+.flat-select > span { font-size: 12px; color: var(--text-secondary); }
+.flat-select button { display: flex; width: 100%; justify-content: space-between; text-align: left; }
+.flat-menu {
+  margin: 0;
+  padding: 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-floating);
 }
-.inline-editor small, .inline-note small { display: block; color: var(--text-secondary); margin-top: 6px; }
-.inline-editor .actions button { font-size: 13px; }
-.inline-editor .actions button:disabled { opacity: .45; }
+.flat-menu [role=option] { overflow-wrap: anywhere; min-height: 34px; }
+.flat-menu [data-highlight=true] { background: var(--bg-hover); }
+@media (prefers-reduced-motion: reduce) {
+  .quick-create .page-text > textarea { transition: none; }
+}

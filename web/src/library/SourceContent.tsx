@@ -29,7 +29,8 @@ export function SourceContent({ center, library, item, masked, open, filter }: P
   // Stream-backed projections without a versioned source cannot be imported in place.
   const canDraft = library.actions.includes('import_text') || (!library.online && library.canDraftText);
   const editable = center && !masked && !library.refreshing && item.kind === 'text' && canDraft &&
-    item.source_id && item.captured_at && { ...item, source_id: item.source_id, captured_at: item.captured_at };
+    item.source_id && item.captured_at ? { source_id: item.source_id, captured_at: item.captured_at,
+      revision: item.revision, text: item.text } : undefined;
   return <article className="library-source">
     {center && !editable && <h2>{title(item)}</h2>}
     {!masked && (item.kind === 'voice' || item.kind === 'image') && <Media library={library} item={item} />}

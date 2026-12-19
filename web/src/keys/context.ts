@@ -1,3 +1,4 @@
+import { mac } from './shortcut';
 import { defaultContext, eventChord, resolveKey, type KeyContext, type KeyResolution } from '@activity-logger/core/workspace';
 import type { ActionId, KeyOptions, KeyPrefix, KeymapConfig, Platform } from '@activity-logger/core/workspace';
 import { defaults } from '../workspace/defaults';
@@ -67,7 +68,7 @@ export function trace(chord: string, result: KeyResolution) {
 
 export function recordTrace(history: Trace[], event: KeyboardEvent, context: KeyContext, result: KeyResolution) {
   if (context.masked || context.editorFocused || event.isComposing || event.keyCode === 229) return history;
-  const chord = eventChord(event);
+  const chord = eventChord(event, mac() ? 'mac' : 'other');
   if (!chord) return history;
   return [...history.slice(-99), trace(chord, result)];
 }

@@ -87,6 +87,7 @@ export function sequencesConflict(a: readonly string[], b: readonly string[]) {
 }
 
 export interface KeyEvent {
+  code?: string;
   key: string;
   ctrlKey?: boolean;
   metaKey?: boolean;
@@ -99,9 +100,16 @@ export interface KeyEvent {
   getModifierState?: (name: string) => boolean;
 }
 
-export function eventChord(event: KeyEvent): string | null {
-  if (event.defaultPrevented || event.isComposing || event.getModifierState?.('AltGraph')) return null;
-  const { key } = event;
+export function eventChord(event: KeyEvent, platform: Platform = 'other'): string | null {
+  if (event.defaultPrevented || event.isComposing) return null;
+  // Some Mac layouts also report Option as AltGraph. Preserve real AltGr input elsewhere.
+  const optionLetter = event.altKey && /^Key[A-Z]$/.test(event.code ?? '');
+  if (event.getModifierState?.('AltGraph') && !(platform === 'mac' && optionLetter && !event.ctrlKey))
+    return null;
+  // macOS Option can report a dead key or a composed glyph instead of the letter.
+  const key = optionLetter && (event.key === 'Dead' || !/^[a-z]$/i.test(event.key))
+    ? event.code!.slice(3)
+    : event.key;
   if (!key || (key !== '+' && key.includes('+'))) return null;
   const name = key === ' ' ? 'Space' : key === '+' ? 'Plus' : key;
   try {
@@ -226,7 +234,7 @@ export function availableBindings(options: KeyOptions): KeyBinding[] {
 // after prefixTimeoutMs. Event timestamps also fence delayed continuations.
 export function resolveKey(event: KeyEvent, options: KeyOptions): KeyResolution {
   const result: KeyResolution = { action: null, prefix: null, blocked: [], consumed: false };
-  const stroke = eventChord(event);
+  const stroke = eventChord(event, options.platform);
   if (!stroke || options.recorderActive) return result;
   const now = event.timeStamp ?? performance.now();
   const prefix = options.prefix;

@@ -170,7 +170,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
       // the native stroke so neither the live keymap nor the browser sees it.
       const eligible = e.isTrusted && !e.repeat && !e.isComposing;
       const result =
-        eligible && !passive && step.input === 'key' && eventChord(e)
+        eligible && !passive && step.input === 'key' && eventChord(e, mac() ? 'mac' : 'other')
           ? resolveKey(e, { ...options, prefix })
           : undefined;
       e.preventDefault();

@@ -7,7 +7,7 @@ import {
 import type { Library } from '../library/LibraryGate';
 import { activeMap, publishMap, removeDuplicate, WorkspaceConflict } from '../workspace/documents';
 import { defaults, keymap } from '../workspace/defaults';
-import { formatShortcut } from './shortcut';
+import { formatShortcut, mac } from './shortcut';
 import { Keycaps } from './WhichKey';
 
 type Props = { library: Library; close: () => void };
@@ -93,7 +93,7 @@ function Recorder({ label, keys, change }: { label: string; keys: string[]; chan
     onKeyDown={e => {
       if (!recording || e.key === 'Tab') return;
       e.stopPropagation();
-      const chord = eventChord(e.nativeEvent);
+      const chord = eventChord(e.nativeEvent, mac() ? 'mac' : 'other');
       if (!chord || e.nativeEvent.isComposing) return;
       e.preventDefault();
       if (chord === 'Escape') return record(undefined);
@@ -242,6 +242,8 @@ export function KeymapEditor({ library, close: onClose, category, filter, resetF
           {issues.map((d, j) => {
             const related = d.path.startsWith(path) ? d.relatedPath : d.path;
             return <div role="alert" key={j}>{d.code} · {d.message}
+              {d.code === 'RESERVED_CHORD' && <p>Regular browser tabs reserve Cmd/Ctrl+N for a new window.
+                Use Option+N (Alt+N) for Quick Create outside text fields.</p>}
               {related && <button onClick={() => jump(related)}>Go to {related}</button>}</div>;
           })}
         </div>;

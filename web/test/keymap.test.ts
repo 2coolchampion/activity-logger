@@ -111,3 +111,18 @@ it.each(['Keyboard Shortcuts', 'Feature List / Changelog', 'Second note'] as con
     }
   },
 );
+
+it('matches physical Option+N outside editors even when macOS emits a dead key', () => {
+  for (const key of ['Dead', '˜', 'ñ', 'n']) {
+    const event = {key, code: 'KeyN', altKey: true};
+    for (const cardFocused of [false, true]) {
+      const options: KeyOptions = {platform:'mac', context:{...canvas, cardFocused}};
+      expect(resolveKey(event, options)).toMatchObject({consumed:true,action:'create.open'});
+      const altGraph = {...event, getModifierState: () => true};
+      expect(resolveKey(altGraph, options).action).toBe('create.open');
+      expect(resolveKey(altGraph, {...options, platform:'other'}).consumed).toBe(false);
+      expect(resolveKey({...event, isComposing:true}, options).consumed).toBe(false);
+      expect(resolveKey(event, {...options,context:{...options.context,editorFocused:true}}).consumed).toBe(false);
+    }
+  }
+});

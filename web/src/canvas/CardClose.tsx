@@ -15,6 +15,9 @@ function obstructed(scroller: HTMLElement, button: HTMLButtonElement, ...boxes: 
     acceptNode(node) {
       if (node === button) return NodeFilter.FILTER_REJECT;
       if (node instanceof Element) {
+        // Clipped breadcrumbs can extend behind the corner in layout coordinates.
+        if (node.hasAttribute('data-close-clip') && !overlaps(node.getBoundingClientRect()))
+          return NodeFilter.FILTER_REJECT;
         // Positioned descendants can overlap even when their parent does not.
         return node.matches(interactive) && overlaps(node.getBoundingClientRect())
           ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
