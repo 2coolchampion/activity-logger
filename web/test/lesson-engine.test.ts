@@ -31,6 +31,39 @@ it('verifies every shipped document and lesson with Option A+ and covers every a
 });
 
 const lesson = (slug: string) => lessons.find((l) => l.slug === slug)!;
+it('verifies Open two notes side-by-side against the Option A+ feature lesson spec', () => {
+  const row = lesson('open-two-notes-side-by-side');
+  expect(row).toMatchObject({
+    title: 'Open two notes side-by-side',
+    components: ['search.result', 'canvas.card'],
+    fixture: 'search',
+  });
+  expect(verifyWorkspaceRecord('#feature-lesson', row, defaultVerifierSpecs['#feature-lesson']).diagnostics)
+    .toEqual([]);
+});
+
+it.each(['passive', 'active'] as const)('keeps both notes open during %s playback', (mode) => {
+  const row = lesson('open-two-notes-side-by-side');
+  const adapter = practice(row);
+  const timers: (() => void)[] = [];
+  const run = createEngine(row, mode, adapter, (fn) => {
+    timers.push(fn);
+    return () => {};
+  });
+  run.start();
+  const first = adapter.read().canvas.activeId;
+  for (const action of ['result.alongside', 'card.activate']) {
+    if (mode === 'passive') timers.shift()!();
+    else run.input(run.read(), action);
+    const { focusIds, activeId } = adapter.read().canvas;
+    expect(focusIds).toHaveLength(2);
+    expect(focusIds[0]).toBe(first);
+    expect(activeId).toBe(action === 'card.activate' ? first : focusIds[1]);
+    timers.shift()!();
+  }
+  expect(run.read().phase).toBe('complete');
+});
+
 it('requires each observed transition, fences stale steps and restarts only practice for retrieval', () => {
   const row = lesson('mouseless');
   const adapter = practice(row);

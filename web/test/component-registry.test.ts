@@ -38,7 +38,11 @@ it('resolves deepest mounted instance, including portal parents, and forgets sta
 });
 it('filters exact local steps, never flows, siblings or inherited recommendations', () => {
   const junk = { ...lessons[0], group: 'component' as const, components: ['search.result'], steps: [] };
-  expect(contextualLessons([...lessons, junk], 'search.result').map((r) => r.slug)).toEqual(['preview']);
+  expect(contextualLessons([...lessons, junk], 'search.result').map((r) => r.slug)).toEqual([
+    'open-two-notes-side-by-side',
+    'preview',
+  ]);
+  expect(contextualLessons(lessons, 'canvas.card')[0].slug).toBe('open-two-notes-side-by-side');
   expect(contextualLessons(lessons, 'source.details')).toEqual([]);
 });
 
