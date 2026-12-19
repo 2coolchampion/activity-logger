@@ -49,10 +49,12 @@
   display: flex;
   flex-direction: column;
   padding: 12px;
+  width: min(var(--palette-width, 580px), calc(100vw - 32px));
   inset-block: 12dvh auto;
+  margin-inline: auto;
   margin-block: 0;
   animation: none;
-  transition: opacity var(--dur-med) var(--ease-standard);
+  transition: width 220ms cubic-bezier(.2,.8,.2,1), opacity var(--dur-med) var(--ease-standard);
 }
 .workspace-dialog[data-suspended], .workspace-dialog[data-suspended]::backdrop { opacity: 0; }
 .palette-body {
@@ -68,7 +70,8 @@
 .palette-head .feature-tabs { width: min(280px, 100%); }
 .palette-head .feature-tabs button { font-size: clamp(11px, 3vw, 14px); white-space: nowrap; padding: 2px; }
 
-.palette-head { display: flex; flex: 0 0 40px; align-items: center; justify-content: space-between; gap: 4px; }
+/* Include the input clearance in the header's measured height. */
+.palette-head { display: flex; flex: 0 0 50px; padding: 0 44px 10px 0; align-items: center; justify-content: space-between; gap: 4px; }
 .palette-head > button { padding-inline: 6px; }
 .palette-head > strong { padding-left: 10px; }
 .palette-help { margin-left: auto; }
@@ -124,6 +127,7 @@
 [role=option] kbd { flex: none; }
 .option-text { flex: 1; min-width: 0; }
 .option-text span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[role=listbox][aria-label=Actions] .option-text span { white-space: normal; overflow-wrap: anywhere; }
 .option-text small { display: block; }
 .check { display: inline-flex; justify-content: center; width: 20px; flex: none; }
 [role=option] button { padding: 5px; font-size: 12px; color: var(--text-secondary); }
@@ -132,7 +136,7 @@
 .key-guide span { display: inline-flex; align-items: center; gap: 5px; }
 @media (max-width: 440px) {
   .palette-head { font-size: 13px; }
-  .palette-head .mode-switch:not(.feature-tabs) { width: min(174px, 100% - 94px); }
+  .palette-head .mode-switch:not(.feature-tabs) { width: min(174px, 100% - 42px); }
   .workspace-dialog [role=option] { gap: 3px; padding-inline: 8px; }
   [role=option] button { padding-inline: 4px; }
 }
@@ -167,6 +171,6 @@
 @keyframes appear { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) {
   .workspace-dialog { animation: none; }
-  .palette-body { transition: none; }
+  .workspace-dialog[aria-label="Command palette"][open], .palette-body { transition: none; }
   [role=tooltip] { transform: none; }
 }

@@ -1,3 +1,4 @@
+.workspace-dialog:has(> .palette-head > .feature-tabs) { --palette-width: 720px; }
 .component-card header,
 .live-guide {
   display: flex;
@@ -193,6 +194,21 @@
   max-height: 50dvh;
   overflow: auto;
 }
+.fixture-pair {
+  display: flex;
+  gap: 14px;
+  width: min(720px, 95%);
+}
+.fixture-pair > div {
+  position: relative;
+  flex: 1;
+  padding: 18px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-hairline);
+}
+.palette-trigger:focus-visible + .fixture-stage .replacement-cue,
+.fixture-stage:has(.workspace-dialog :focus-visible) .replacement-cue { visibility: hidden; }
+.fixture-panel.workspace-dialog > .mode-switch { margin: 0 44px 10px 0; max-width: calc(100% - 44px); }
 .fixture-panel.workspace-dialog {
   display: flex;
   flex-direction: column;

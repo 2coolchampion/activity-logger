@@ -1,6 +1,11 @@
-type Props = { activeId: string; hoveredPreviewId?: string };
+import type { CanvasState } from './navigation';
 
-// Phase 2B can visualize the replacement target without moving keyboard focus.
-export function PaneReplacementCue(_props: Props) {
-  return null;
+export function replacementTarget({ focusIds, activeId }: CanvasState, candidate?: string) {
+  if (focusIds.length !== 2 || !candidate || focusIds.includes(candidate)) return null;
+  return activeId;
+}
+
+// Keep the decoration mounted for the reverse transition. It never takes focus.
+export function PaneReplacementCue({ visible }: { visible: boolean }) {
+  return <span aria-hidden="true" className="replacement-cue" data-visible={visible} />;
 }

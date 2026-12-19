@@ -1,4 +1,6 @@
-import { alongsidePicker, NearbyAlongside } from '../src/canvas/Alongside';
+import { PaneReplacementCue, replacementTarget } from '../src/canvas/PaneReplacementCue';
+import { initialState, navigate } from '../src/canvas/navigation';
+import { alongsidePicker, AlongsideButton } from '../src/canvas/Alongside';
 import { expect, test, vi } from 'vitest';
 import { formatShortcut } from '../src/keys/shortcut';
 import { createElement, type ComponentProps } from 'react';
@@ -115,7 +117,8 @@ test('padded layout keeps fitting cards stationary and scrolls selections clear 
 test('active slots, selections, recording and lesson annotations cannot claim the keyboard ring', () => {
   for (const sheet of [css('canvas/canvas'), palette, css('keys/keys'), css('learn/learn'), css('goals/workflow')]) {
     for (const [, selector, rules] of sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g))
-      if (/var\(--(?:focus-outline|accent-focus)\)/.test(rules)) expect(selector).toContain(':focus-visible');
+      if (/var\(--(?:focus-outline|accent-focus)\)/.test(rules) && selector.trim() !== '.replacement-cue')
+        expect(selector).toContain(':focus-visible');
   }
 });
 
@@ -129,12 +132,9 @@ test('nearby and picker actions admit only a different authorized source in a si
   expect(split.available).toBe(true);
   expect(split.results(cards, '').map(row => row.entityId)).toEqual(['b']);
   expect(split.results(cards, 'nothing')).toEqual([]);
-  const button = (id: string) => renderToStaticMarkup(createElement(NearbyAlongside, {
-    eligible: split.accepts(id), compact: false, open() {},
-  }));
-  expect(button('a')).toBe('');
-  expect(button('b')).toContain('Open alongside');
-  expect(button('c')).toBe('');
+  expect(split.accepts('a')).toBe(false);
+  expect(split.accepts('b')).toBe(true);
+  expect(split.accepts('c')).toBe(false);
   expect(split.accepts('withdrawn')).toBe(false);
   expect(alongsidePicker(['a', 'b'], rows, true).available).toBe(false);
   expect(alongsidePicker([], rows, true).available).toBe(false);
@@ -150,4 +150,48 @@ test('canvas recommendations stay paused across lesson launch, Practice and Feat
   expect(suspendCanvasMatches('Second note', 'forest', false)).toBe(false);
   expect(suspendCanvasMatches(features, 'forest', false)).toBe(false);
   expect(suspendCanvasMatches(features, 'forest', true)).toBe(true);
+});
+
+test('palette delegates root close and child back to the hidden magnetic panel button', () => {
+  for (const mode of ['Search', 'Actions', 'Feature List / Changelog', 'Keyboard Shortcuts', 'Second note'] as const) {
+    const html = render(mode);
+    const label = isPalettePage(mode) ? 'Back to Actions' : 'Close palette';
+    expect(html).toContain('data-panel="true" class="card-close" aria-label="' + label + '"');
+    expect(html).not.toContain('<kbd>Esc</kbd>');
+  }
+  expect(css('canvas/CardClose')).toMatch(/\.card-close\s*\{[^}]*opacity: 0;[^}]*pointer-events: none/);
+});
+
+test('palette children request wider layouts with a fixed gap above the anchored input', () => {
+  expect(palette).toContain('min(var(--palette-width, 580px), calc(100vw - 32px))');
+  expect(palette).toContain('transition: width 220ms');
+  expect(palette).toMatch(/\.palette-head \{[^}]*padding: 0 44px 10px 0/);
+  expect(css('keys/keys')).toMatch(/key-tabs\) \{ --palette-width: 840px/);
+  expect(css('learn/learn')).toMatch(/feature-tabs\) \{ --palette-width: 720px/);
+});
+
+test('replacement cue follows the active slot for new candidates only, including during Search', () => {
+  const one = navigate(initialState, { type: 'promote', id: 'a' });
+  expect(replacementTarget(one, 'c')).toBeNull();
+  const pair = navigate(one, { type: 'alongside', id: 'b' });
+  expect(replacementTarget(pair)).toBeNull();
+  expect(replacementTarget(pair, 'a')).toBeNull();
+  expect(replacementTarget(pair, 'b')).toBeNull();
+  expect(replacementTarget(pair, 'c')).toBe('b');
+  const left = navigate(pair, { type: 'activate', id: 'a' });
+  expect(replacementTarget(navigate(left, { type: 'query', value: 'c' }), 'c')).toBe('a');
+  expect(renderToStaticMarkup(createElement(PaneReplacementCue, { visible: false }))).toContain('data-visible="false"');
+  const sheet = css('canvas/canvas');
+  expect(sheet).toMatch(/\.replacement-cue \{[^}]*opacity: 0;[^}]*scale\(\.98\)[^}]*transform 130ms/);
+  expect(sheet).toMatch(/prefers-reduced-motion: reduce\) \{\s*\.replacement-cue[^}]*transition: none/);
+});
+
+test('the shared split button highlights the appended right slot and reveals its accessible label', () => {
+  const html = renderToStaticMarkup(createElement(AlongsideButton, { open() {} }));
+  expect(html).toContain('aria-label="Open alongside"');
+  expect(html).toContain('class="split-right"');
+  expect(render('Search')).toContain('class="split-right"');
+  const sheet = css('canvas/canvas');
+  expect(sheet).toContain(':is(:hover,:focus-visible) .split-right { fill: var(--accent-focus)');
+  expect(sheet).toContain(':is(:hover,:focus-visible) span { opacity: 1');
 });

@@ -27,8 +27,8 @@ function obstructed(scroller: HTMLElement, button: HTMLButtonElement, ...boxes: 
   return !!tree.nextNode();
 }
 
-export function CardClose({ title, close, panel = false, targetRef }: {
-  title: string; close: () => void; panel?: boolean; targetRef?: ReturnType<typeof componentRef>;
+export function CardClose({ title, label, close, panel = false, targetRef }: {
+  title: string; label?: string; close: () => void; panel?: boolean; targetRef?: ReturnType<typeof componentRef>;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const callback = useRef(close);
@@ -131,7 +131,7 @@ export function CardClose({ title, close, panel = false, targetRef }: {
     ref.current = el;
     if (panel) return targetRef?.(el);
     return componentRef('canvas.close', button => button.hasAttribute('data-reveal') ? 'visible' : 'hidden')(el);
-  }} className="card-close" aria-label={'Close ' + title}
+  }} className="card-close" aria-label={label ?? 'Close ' + title}
     onPointerDown={event => { touch.current = panel && event.pointerType === 'touch'; }}
     onClick={event => { if (!event.detail || touch.current) close(); }}>
     <Icon name="close" />

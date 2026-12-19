@@ -14,14 +14,16 @@ export function alongsidePicker(focusIds: string[], rows: ReadonlyMap<string, Su
   return { available, accepts, results };
 }
 
-export function NearbyAlongside({ eligible, compact, open }: {
-  eligible: boolean; compact: boolean; open: () => void;
-}) {
-  if (!eligible) return null;
-  return <button className="tile-alongside" aria-label="Open alongside" title="Open alongside" onClick={open}>
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true">
-      <rect x="1" y="2" width="14" height="12" rx="2" /><path d="M8 2v12" />
+// navigate('alongside') appends the new pane on the right.
+export function AlongsideButton({ open }: { open: () => void }) {
+  return <button type="button" className="open-alongside" aria-label="Open alongside"
+    onClick={event => { event.stopPropagation(); open(); }}>
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+      strokeWidth="1.4" aria-hidden="true">
+      <rect x="1.5" y="3" width="17" height="14" rx="2.5" />
+      <path d="M10 3v14" />
+      <path className="split-right" stroke="none" d="M10.7 3.7H16a1.8 1.8 0 0 1 1.8 1.8v9a1.8 1.8 0 0 1-1.8 1.8h-5.3Z" />
     </svg>
-    {!compact && 'Open alongside'}
+    <span aria-hidden="true">Open alongside</span>
   </button>;
 }

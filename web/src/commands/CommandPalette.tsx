@@ -8,6 +8,8 @@ import { CardClose } from '../canvas/CardClose';
 import { FeatureList, type Learning } from '../learn/FeatureList';
 import { categories, KeymapEditor } from '../keys/KeymapEditor';
 import type { Library } from '../library/LibraryGate';
+import { AlongsideButton } from '../canvas/Alongside';
+import { PaletteSearchInput } from './PaletteSearchInput';
 import { PaletteCloseControl } from './PaletteCloseControl';
 import './palette.css';
 
@@ -78,6 +80,7 @@ type Props = {
   keysFor: (action: string) => string[];
   query: string;
   change: (value: string) => void;
+  previewSearch?: boolean;
   results: Summary[];
   picker?: 'Add to Workflow' | 'Connect to…' | 'Open a note side-by-side';
   create?: () => void;
@@ -113,7 +116,7 @@ export function CommandPalette(props: Props) {
       const chrome = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
         + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
       const fixed = Array.from(dialog.children).reduce((height, child) =>
-        height + (child === region ? 0 : child.getBoundingClientRect().height), chrome);
+        height + (child === region || child.classList.contains('card-close') ? 0 : child.getBoundingClientRect().height), chrome);
       const available = Math.max(0, parseFloat(style.maxHeight) - fixed);
       region.style.height = Math.min(available, inner.offsetHeight) + 'px';
     };
@@ -162,6 +165,9 @@ export function CommandPalette(props: Props) {
     const hint = search ? item.kind === 'source' ? '#' + item.card.traits[0] : badge(item)
       : action.hint ?? action.group;
     return <div key={id} ref={search ? componentRef('search.result', active === id ? 'selected' : 'idle') : undefined} role="option" id={rowId(i)} aria-selected={active === id}
+      onPointerMove={props.previewSearch ? event => {
+        if (event.pointerType === 'mouse' && id !== active) select(id);
+      } : undefined}
       aria-label={label} aria-checked={action?.checked} data-checked={action?.checked}
       onClick={() => {
         if (search) choose(id, mode === 'Second note' ? 'alongside' : 'promote');
@@ -171,8 +177,7 @@ export function CommandPalette(props: Props) {
       <div className="option-text"><span>{label}</span><small>{hint}</small></div>
       {search && !props.picker && item.kind !== 'goal' && <>
         <button aria-label="Peek" onClick={e => { e.stopPropagation(); choose(id, 'peek'); }}>Peek</button>
-        {alongside(id) && <button aria-label="Open alongside"
-          onClick={e => { e.stopPropagation(); choose(id, 'alongside'); }}>Alongside</button>}
+        {alongside(id) && <AlongsideButton open={() => choose(id, 'alongside')} />}
       </>}
       {action && <>
         {action.defaultKeys.map(key => <kbd key={key}>{key}</kbd>)}
@@ -182,6 +187,7 @@ export function CommandPalette(props: Props) {
     </div>;
   });
   return <Modal name="Command palette" close={props.close} suspended={props.suspended}>
+    <PaletteCloseControl back={panel || mode === 'Second note'} close={props.close} />
     <div className="palette-head">
       {features ? <div className="mode-switch feature-tabs" data-mode={flows ? 'Actions' : 'Search'}>
         <button aria-pressed={!flows} onClick={() => group(false)}>By component</button>
@@ -195,9 +201,8 @@ export function CommandPalette(props: Props) {
       </div>}
       {props.create && <button onClick={props.create}>Quick Create</button>}
       {props.help && <button className="icon-button palette-help" onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help"><Icon name="help" /></button>}
-      <PaletteCloseControl back={panel || mode === 'Second note'} close={props.close} />
     </div>
-    <input ref={el => {
+    <PaletteSearchInput ref={el => {
       input.current = el;
       if (panel) return;
       return componentRef(search ? 'palette.search' : 'palette.actions', search ? active ? 'results' : 'empty' : 'open')(el);

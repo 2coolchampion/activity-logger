@@ -112,19 +112,56 @@
 .palette-entry[data-workflow=true] { z-index: 12; left: auto; right: 16px; transform: none; }
 .palette-entry[data-workflow=true] .palette-trigger { width: min(36vw, 340px); box-shadow: var(--shadow-floating); }
 
-.tile-alongside {
+.replacement-cue {
   position: absolute;
-  right: 5px;
-  bottom: 5px;
-  gap: 4px;
-  padding: 4px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--bg-elevated);
+  inset: 0;
+  border-radius: inherit;
+  border: 3px solid var(--accent-focus);
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(.98);
+  transition: transform 130ms ease-out, opacity 100ms ease-out;
 }
-.tile-alongside:enabled:hover { background: var(--bg-active); color: var(--text-primary); }
-.canvas-tile.card:has(.tile-alongside) .tile-open { padding-bottom: 32px; }
-.canvas-tile.preview:has(.tile-alongside) .tile-open { padding-right: 29px; }
-.canvas-tile.candy:has(.tile-alongside) .tile-open { align-items: start; padding-right: 26px; }
+.replacement-cue[data-visible=true] { opacity: 1; transform: none; }
+.open-alongside {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-pill);
+  padding: 5px;
+  color: var(--text-secondary);
+}
+.open-alongside .split-right { fill: transparent; transition: fill 150ms ease; }
+.open-alongside span {
+  position: absolute;
+  right: 100%;
+  padding: 5px 8px;
+  white-space: nowrap;
+  font-size: 12px;
+  border-radius: var(--radius-pill);
+  color: var(--text-primary);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-floating);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(5px);
+  transition: opacity 140ms ease, transform 140ms ease;
+}
+.open-alongside:is(:hover,:focus-visible) { z-index: 2; }
+.open-alongside:is(:hover,:focus-visible) .split-right { fill: var(--accent-focus); }
+.open-alongside:is(:hover,:focus-visible) span { opacity: 1; transform: none; }
+/* Lift the tile's stacking context above adjoining panes while its label is visible. */
+.canvas-tile:has(> .open-alongside:is(:hover,:focus-visible)) { z-index: 5 !important; }
+.canvas-tile > .open-alongside { position: absolute; right: 4px; bottom: 4px; }
+.canvas-tile[data-edge=left] .open-alongside span { left: 100%; right: auto; }
+.peek .open-alongside { float: right; }
+@media (prefers-reduced-motion: reduce) {
+  .replacement-cue, .open-alongside span, .open-alongside .split-right { transition: none; }
+  .replacement-cue, .open-alongside span { transform: none; }
+}
+.canvas-tile.card:has(.open-alongside) .tile-open { padding-bottom: 32px; }
+.canvas-tile.preview:has(.open-alongside) .tile-open { padding-right: 29px; }
+.canvas-tile.candy:has(.open-alongside) .tile-open { align-items: start; padding-right: 26px; }
 .canvas-tile.candy .candy-sticker { max-width: 100%; }
-.canvas-tile.candy .tile-alongside { bottom: 50%; transform: translateY(50%); right: 2px; }
+.canvas-tile.candy .open-alongside { bottom: 50%; transform: translateY(50%); right: 2px; }

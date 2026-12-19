@@ -1,3 +1,5 @@
+import { PaneReplacementCue, replacementTarget } from '../canvas/PaneReplacementCue';
+import { PaletteCloseControl } from '../commands/PaletteCloseControl';
 import { Icon } from '../Icon';
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
@@ -327,8 +329,19 @@ function Fixture({ scene: s, step, passive }: { scene: Scene; step: LessonStep; 
         <span>{canvas.query || 'Search or run an action'}</span>
       </button>
       <div className="fixture-stage">
+        {searching && canvas.focusIds.length === 2 && (
+          <div className="fixture-pair">
+            {canvas.focusIds.map(name => (
+              <div key={name} className="squircle-lg">
+                {name}
+                <PaneReplacementCue visible={replacementTarget(canvas, rows[s.selection]) === name} />
+              </div>
+            ))}
+          </div>
+        )}
         {searching || palette === 'actions' ? (
           <section className="fixture-panel workspace-dialog">
+            <PaletteCloseControl back={false} close={() => {}} />
             <div className="mode-switch" data-mode={searching ? 'Search' : 'Actions'}>
               <button aria-pressed={searching}>Search</button>
               <button
@@ -431,7 +444,6 @@ function Fixture({ scene: s, step, passive }: { scene: Scene; step: LessonStep; 
               <section
                 key={name}
                 className="fixture-panel center"
-                data-active={canvas.activeId === name}
                 data-show-close={passive && i === 0 && step.target === 'canvas.close'}
               >
                 {/* The workspace captures trusted clicks and routes them to the lesson engine. */}

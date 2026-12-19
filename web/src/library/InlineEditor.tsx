@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef, useState, type RefObject } from 'react';
 import { ActionConflictError } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { changeDraft, draftStore, moveHistory, snapshot, type Note, type TextDraft } from './drafts';
@@ -91,15 +91,9 @@ export function InlineEditor({ library, note, heading }: { library: Library; not
   }}>
     {!titleOnly && <h2>{heading}</h2>}
     {!editing ? (titleOnly ? <h2>{preview}</h2> : preview) : <>
-      <textarea ref={field} autoFocus aria-label="Note text" rows={Math.min(16, Math.max(4, text.split('\n').length))}
-        readOnly={busy} maxLength={131072} value={text}
-        onChange={event => update(changeDraft(note, draft, event.currentTarget.value))} />
-      <div className="actions">
-        <button disabled={busy || !draft?.undo.length} onClick={() => history('undo')}>Undo</button>
-        <button disabled={busy || !draft?.redo.length} onClick={() => history('redo')}>Redo</button>
-        <button disabled={!ready} onClick={save}>{busy ? 'Saving…' : message ? 'Retry save' : 'Save'}</button>
-        <button disabled={busy} onClick={() => exit(true)}>Discard</button>
-      </div>
+      <InlineNoteEditor note={note} draft={draft} field={field} ready={ready} busy={busy}
+        retry={!!message} change={value => update(changeDraft(note, draft, value))}
+        undo={() => history('undo')} redo={() => history('redo')} save={save} discard={() => exit(true)} />
       {changed && <div role="alert">Conflict. Latest revision {note.revision}
         <p className="protected">{note.text}</p>
         <button disabled={busy} onClick={() => update({ ...draft, operationId: crypto.randomUUID(),
@@ -111,4 +105,34 @@ export function InlineEditor({ library, note, heading }: { library: Library; not
     {!editing && changed && <small role="alert">Conflict. Open the draft to review the latest revision.</small>}
     {draft && <small role="status">Unsaved draft{store.temporary() && ' · Storage unavailable. Copy before reloading.'}</small>}
   </div>;
+}
+
+// Presentation only. Storage, keyboard commands and optimistic writes stay in InlineEditor.
+type EditorProps = {
+  note: Note;
+  draft?: TextDraft;
+  field: RefObject<HTMLTextAreaElement | null>;
+  ready: boolean;
+  busy: boolean;
+  retry: boolean;
+  change: (value: string) => void;
+  undo: () => void;
+  redo: () => void;
+  save: () => Promise<void>;
+  discard: () => void;
+};
+
+function InlineNoteEditor({ note, draft, field, ready, busy, retry, change, undo, redo, save, discard }: EditorProps) {
+  const text = draft?.text ?? note.text;
+  return <>
+    <textarea ref={field} autoFocus aria-label="Note text" rows={Math.min(16, Math.max(4, text.split('\n').length))}
+      readOnly={busy} maxLength={131072} value={text}
+      onChange={event => change(event.currentTarget.value)} />
+    <div className="actions">
+      <button disabled={busy || !draft?.undo.length} onClick={undo}>Undo</button>
+      <button disabled={busy || !draft?.redo.length} onClick={redo}>Redo</button>
+      <button disabled={!ready} onClick={save}>{busy ? 'Saving…' : retry ? 'Retry save' : 'Save'}</button>
+      <button disabled={busy} onClick={discard}>Discard</button>
+    </div>
+  </>;
 }

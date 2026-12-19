@@ -1,3 +1,4 @@
+.workspace-dialog:has(> .palette-head > .key-tabs) { --palette-width: 840px; }
 .key-editor {
   display: flex;
   flex-direction: column;
@@ -22,7 +23,7 @@
   background: var(--bg-subtle);
   padding: 3px;
 }
-.key-tabs button { min-height: 32px; color: var(--text-secondary); border-radius: inherit; padding: 4px 8px; font-size: 13px; }
+.key-tabs button { flex: none; white-space: nowrap; min-height: 32px; color: var(--text-secondary); border-radius: inherit; padding: 4px 8px; font-size: 13px; }
 .key-tabs button[aria-pressed=true]:enabled { background: var(--bg-elevated); font-weight: 600; color: var(--text-primary); }
 .key-rows { margin: 0; padding: 0; border: none; min-width: 0; }
 .key-row {

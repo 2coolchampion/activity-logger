@@ -1,3 +1,4 @@
+import { AlongsideButton } from './Alongside';
 import { CardClose } from './CardClose';
 import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -63,7 +64,7 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
         <button onClick={() => { peeks.move('promote'); promote(item.entityId); }}>
           {item.kind === 'goal' ? 'Open Goal' : 'Promote to Center Focus'}</button>}
       {item.kind === 'source' && openAlongside && alongside?.(item.entityId) &&
-        <button onClick={() => openAlongside(item.entityId)}>Open alongside</button>}
+        <AlongsideButton open={() => openAlongside(item.entityId)} />}
     </section>)}
   </div>;
 }

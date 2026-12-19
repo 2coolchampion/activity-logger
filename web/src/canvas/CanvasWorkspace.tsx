@@ -10,7 +10,7 @@ import { useOnboarding, Banner } from '../learn/Onboarding';
 import '../learn/learn.css';
 import { componentRef } from '../learn/registry';
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore,
-  type CSSProperties } from 'react';
+  type CSSProperties, type ReactNode } from 'react';
 import { centerOriginLayoutEngine, rankCandidates,
   type AuthorizedCanvasItem, type CoOpenAffinity, type LayoutPlacement, type LayoutResult,
 } from '@activity-logger/core/layout';
@@ -42,14 +42,32 @@ import { EnableWorkspace } from '../keys/KeymapEditor';
 import { activeMap, lessonVersion } from '../workspace/documents';
 import { formatShortcut } from '../keys/shortcut';
 import { selectionScroll, stageViewport } from './viewport';
-import { alongsidePicker, NearbyAlongside } from './Alongside';
-import { PaneReplacementCue } from './PaneReplacementCue';
+import { alongsidePicker, AlongsideButton } from './Alongside';
+import { ActivePanelIndicator } from './ActivePanelIndicator';
+import { PaneReplacementCue, replacementTarget } from './PaneReplacementCue';
 import './canvas.css';
 
 const WorkflowCanvas = lazy(() => import('../goals/WorkflowCanvas'));
 function position(p: LayoutPlacement): CSSProperties {
   return { transform: `translate3d(${p.x}px, ${p.y}px, 0)`, width: p.width, height: p.height, zIndex: p.z };
 }
+function CenterPane({ placement, isActive, paneCount, slotIndex, replacing, activate, children }: {
+  placement: LayoutPlacement; isActive: boolean; paneCount: number; slotIndex: number;
+  replacing: boolean; activate: () => void; children: ReactNode;
+}) {
+  const cardRef = useRef<HTMLElement>(null);
+  return <section ref={element => {
+    cardRef.current = element;
+    return componentRef('canvas.card', isActive ? 'active' : 'focused')(element);
+  }} data-entity={placement.entityId} data-slot="center" data-active={isActive}
+    className="canvas-tile center squircle-lg" style={position(placement)}
+    onPointerDownCapture={activate} onFocusCapture={activate}>
+    {children}
+    <PaneReplacementCue visible={replacing} />
+    <ActivePanelIndicator isActive={isActive} paneCount={paneCount} slotIndex={slotIndex} cardRef={cardRef} />
+  </section>;
+}
+
 export default function CanvasWorkspace({ library }: { library: Library }) {
   const [privacy, setPrivacy] = useState(() => readPrivacy());
   const { streamer, narrow } = privacy;
@@ -377,19 +395,22 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       ? id !== picker.from && flow.memberIds.has(id)
       : id !== flow.frame?.goalId && !flow.memberIds.has(id)));
   }, [searchQuery, masked, graphOpen, flow.rows, flow.picker, flow.memberIds, flow.frame?.goalId, items, results]);
+  // Keep the actual pair visible behind the picker while its query changes.
+  const previewSearch = overlay === 'Search' && !graphOpen && !masked && focusIds.length === 2;
+  const layoutMode = previewSearch ? 'focus' : mode;
   const { layout, layoutMs } = useMemo(() => {
     const start = performance.now();
     const layout = centerOriginLayoutEngine({
-      viewport, focusIds, mode, rankedCandidates: ranking, previousLayout: previous.current,
+      viewport, focusIds, mode: layoutMode, rankedCandidates: ranking, previousLayout: previous.current,
       searchClusters: results.clusters,
     });
     return { layout, layoutMs: performance.now() - start };
-  }, [viewport, focusIds, mode, ranking, results]);
+  }, [viewport, focusIds, layoutMode, ranking, results]);
   useLayoutEffect(() => {
     if (mode === 'focus' && !library.refreshing) previous.current = layout;
   }, [mode, layout, library.refreshing]);
   const { placements } = layout;
-  const active = mode === 'focus' ? undefined : placements.find(p => p.entityId === selected);
+  const active = layoutMode === 'focus' ? undefined : placements.find(p => p.entityId === selected);
   useLayoutEffect(() => { stage.current?.scrollTo(0, 0); }, [mode, query]);
   useLayoutEffect(() => {
     if (graphOpen || !active) return;
@@ -404,7 +425,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     }
   }, [graphOpen]);
   // Mount at the measured position so the close target never slides in from (0, 0).
-  const centers = viewport.width === 0 ? [] : (mode === 'focus' ? placements : previous.current?.placements ?? [])
+  const centers = viewport.width === 0 ? [] : (layoutMode === 'focus' ? placements : previous.current?.placements ?? [])
     .filter(p => p.slot === 'center' && byId.has(p.entityId));
   const first = new Map(results.clusters.map(g => [g.entityIds[0], g]));
   const visible = placements.filter(p => p.slot !== 'center' && byId.has(p.entityId) &&
@@ -416,7 +437,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     state: graphOpen ? initialState : state, masked, peek: graphOpen ? undefined : peeks.path.at(-1),
     graph: graphOpen ? new Map() : byId, workflow: graphOpen,
     enabled: !training && library.actions.includes('read_skill'),
-    visible: [...(mode === 'focus' ? centers : []), ...visible].map(p => p.entityId),
+    visible: [...(layoutMode === 'focus' ? centers : []), ...visible].map(p => p.entityId),
     focus(ids) {
       if (graphOpen || training || inspect) return;
       document.getSelection()?.removeAllRanges();
@@ -547,6 +568,14 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const highlight = actionsMode ? selectAction : second ? selectSecond : selectResult;
   const index = Math.max(0, ids.indexOf(highlighted ?? ''));
   const current = ids[index];
+  // Virtualized previews can unmount before a pointerleave event arrives.
+  const nearby = hoveredPreviewId && visible.some(p => p.slot === 'periphery' && p.entityId === hoveredPreviewId);
+  useLayoutEffect(() => {
+    if (!nearby) hoverPreview(undefined);
+  }, [nearby]);
+  const preview = previewSearch ? current : !overlay && mode === 'focus' && nearby ? hoveredPreviewId : undefined;
+  const target = permitted && !graphOpen && !training && !inspect && preview && flow.rows.get(preview)?.kind === 'source'
+    ? replacementTarget(state, preview) : null;
   const card = !graphOpen && mode === 'focus' && !!activeId && byId.has(activeId);
   function choose(id: string, how: 'promote' | 'peek' | 'alongside') {
     const row = flow.rows.get(id);
@@ -633,17 +662,15 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         }
       }}
       onScroll={e => setScroll({ x: e.currentTarget.scrollLeft, y: e.currentTarget.scrollTop })}>
-      {focusIds.length === 2 && activeId && mode === 'focus' && !graphOpen &&
-        <PaneReplacementCue activeId={activeId} hoveredPreviewId={hoveredPreviewId} />}
       <span className="canvas-ruler" ref={ruler} />
       <div className="canvas-plane" style={{ height: extent }}>
-        <div hidden={mode !== 'focus'}>
-          {centers.map(p => {
+        <div hidden={layoutMode !== 'focus'}>
+          {centers.map((p, slotIndex) => {
             const item = byId.get(p.entityId)!;
             const activate = () => dispatch({ type: 'activate', id: p.entityId });
             const close = () => closeCard(p.entityId);
-            return <section ref={componentRef('canvas.card', activeId === p.entityId ? 'active' : 'focused')} key={p.entityId} data-entity={p.entityId} data-slot="center" data-active={activeId === p.entityId}
-              className="canvas-tile center squircle-lg" style={position(p)} onPointerDownCapture={activate} onFocusCapture={activate}>
+            return <CenterPane key={p.entityId} placement={p} activate={activate} isActive={activeId === p.entityId}
+              paneCount={centers.length} slotIndex={slotIndex} replacing={target === p.entityId}>
               <CardClose title={item.title} close={close} />
               <div className="card-scroll" onClick={event => {
                 const target = event.target;
@@ -657,17 +684,18 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
                   <button className="touch-close" onClick={close}>Close card</button>
                 </div>
               </div>
-            </section>;
+            </CenterPane>;
           })}
         </div>
         {mode === 'focus' && !items.length && <p role="status">{library.refreshing ? 'Refreshing…'
           : streamer ? 'Hidden in Streamer Mode' : narrow ? 'Hidden by Narrow access' : 'Use Quick Create to get started.'}</p>}
-        {mode !== 'focus' && !results.rows.length && <p role="status">No matches</p>}
+        {layoutMode !== 'focus' && !results.rows.length && <p role="status">No matches</p>}
         {visible.map(p => {
           const item = byId.get(p.entityId)!;
           const group = p.groupKey && first.get(p.entityId);
           return <div key={item.entityId} className={'canvas-tile ' + p.lod} style={position(p)}
-            onPointerEnter={() => { if (p.slot === 'periphery') hoverPreview(item.entityId); }}
+            data-edge={p.x < viewport.width / 2 ? 'left' : 'right'}
+            onPointerEnter={event => { if (event.pointerType !== 'touch' && p.slot === 'periphery') hoverPreview(item.entityId); }}
             onPointerLeave={() => hoverPreview(undefined)}
             data-slot={p.slot} data-lod={p.lod} data-entity={item.entityId}>
             {group && <h2>#{group.key} · {group.entityIds.length}</h2>}
@@ -683,8 +711,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
                 {p.lod === 'card' && item.body !== item.title && <span>{item.body.slice(0, 130)}</span>}
               </>}
             </button>
-            {p.slot === 'periphery' && <NearbyAlongside eligible={alongside(item.entityId)}
-              compact={p.lod !== 'card'} open={() => choose(item.entityId, 'alongside')} />}
+            {p.slot === 'periphery' && alongside(item.entityId) &&
+              <AlongsideButton open={() => choose(item.entityId, 'alongside')} />}
             {p.lod === 'card' && <div className="card-sticker">{sticker(item)}</div>}
           </div>;
         })}
@@ -706,7 +734,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         picker={second ? 'Open a note side-by-side' : flow.picker && (flow.picker.from ? 'Connect to…' : 'Add to Workflow')}
         create={flow.picker && !flow.picker.from ? () => create() : undefined}
         query={second ? secondQuery : searchQuery} change={second ? searchSecond : value => filter(value, false)}
-        results={paletteRows} selected={highlighted} select={highlight}
+        previewSearch={previewSearch} results={paletteRows} selected={highlighted} select={highlight}
         registry={registry} alongside={alongside} close={back} dismiss={closeOverlay} choose={choose} />}
     {overlay && !isPalettePage(overlay) && !['Status', 'Search', 'Actions'].includes(overlay) &&
       <Modal name={overlay} close={closeOverlay}>
