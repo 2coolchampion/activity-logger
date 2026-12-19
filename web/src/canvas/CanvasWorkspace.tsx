@@ -2,8 +2,9 @@ import { Icon } from '../Icon';
 import { flushSync } from 'react-dom';
 import { rehearsal, type Rehearsal } from '../workspace/runtime';
 import { directory } from '../learn/seeds';
-import { FeatureList, type Learning } from '../learn/FeatureList';
+import type { Learning } from '../learn/FeatureList';
 import { Inspector } from '../learn/Inspector';
+import type { LessonOutcome } from '../learn/engine';
 import { DemoHost, DemoBoundary } from '../learn/DemoHost';
 import { useOnboarding, Banner } from '../learn/Onboarding';
 import '../learn/learn.css';
@@ -29,16 +30,20 @@ import { QuickCreate } from '../library/QuickCreate';
 import { facets, facetToken } from '../library/projection';
 import { mergeSearch } from '../library/search';
 import { useMatches, useOfflineMatches } from '../library/useMatches';
-import { useActions, keyCommands, debugSnapshot, type Action, type Overlay } from '../commands/actions';
-import { CommandPalette, Modal, modifier } from '../commands/CommandPalette';
+import { useActions, isPalettePage, splitAction, suspendCanvasMatches, keyCommands, debugSnapshot, type Action, type Overlay } from '../commands/actions';
+import { CommandPalette, Modal } from '../commands/CommandPalette';
 import { StatusPill } from '../commands/StatusPill';
 import { getTheme, setTheme, subscribeTheme, themes } from '../theme';
 import { contextFor, editing } from '../keys/context';
 import { useKeymap } from '../keys/useKeymap';
 import { WhichKey } from '../keys/WhichKey';
 import { KeyDebugger } from '../keys/KeyDebugger';
-import { KeymapEditor, EnableWorkspace } from '../keys/KeymapEditor';
+import { EnableWorkspace } from '../keys/KeymapEditor';
 import { activeMap, lessonVersion } from '../workspace/documents';
+import { formatShortcut } from '../keys/shortcut';
+import { selectionScroll, stageViewport } from './viewport';
+import { alongsidePicker, NearbyAlongside } from './Alongside';
+import { PaneReplacementCue } from './PaneReplacementCue';
 import './canvas.css';
 
 const WorkflowCanvas = lazy(() => import('../goals/WorkflowCanvas'));
@@ -71,7 +76,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const training = permitted && demo && demo.partition === partition &&
     demo.version === lessonVersion(library.workspace, demo.runtime.lesson.slug) ? demo : undefined;
   useLayoutEffect(() => {
-    if (training) return library.beginPractice(training.runtime.lesson.slug, () => flushSync(() => play(undefined)));
+    if (training) return library.beginPractice(training.runtime.lesson.slug, () => flushSync(() => {
+      play(undefined);
+      if (overlay === 'Feature List / Changelog') show(null);
+    }));
   }, [training, library.beginPractice]);
   // Live onboarding persists progress. Acknowledge a watch only after the
   // sandbox has unmounted and the original walkthrough is still authorized.
@@ -88,13 +96,16 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       play(undefined);
       inspecting(false);
       bubble(false);
-      if (overlay === 'Feature List / Changelog') show(null);
+      if (isPalettePage(overlay)) show(null);
     }
     if (masked || (!library.refreshing && library.online && !partition)) onboarding.stop();
   }, [permitted, partition, masked, library.online, demo, training]);
   const [actionQuery, setActionQuery] = useState('');
   const [actionId, selectAction] = useState<string>();
-  const resumeSearch = useRef(false);
+  const [hoveredPreviewId, hoverPreview] = useState<string>();
+  const [secondQuery, searchSecond] = useState('');
+  const [secondId, selectSecond] = useState<string>();
+  const second = overlay === 'Second note';
   const [returnSearch, setReturnSearch] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const [copyStatus, report] = useState('');
@@ -131,7 +142,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     return () => clearTimeout(timer);
   }, [historyWrites, pendingHistory]);
 
-  const [viewport, resize] = useState({ width: 0, height: 0, chPx: 9 });
+  const [viewport, resize] = useState({ width: 0, height: 0, top: 0, bottom: 0, chPx: 9 });
   const [scroll, setScroll] = useState({ x: 0, y: 0 });
   const beforeSearch = useRef<{ query: string; facet: string; selected?: string; x: number; y: number }>(undefined);
   const restoreScroll = useRef<{ x: number; y: number }>(undefined);
@@ -176,7 +187,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   useLayoutEffect(() => {
     const observer = new ResizeObserver(() => {
       const el = stage.current!;
-      resize({ width: el.clientWidth, height: el.clientHeight, chPx: ruler.current!.offsetWidth / 10 });
+      resize({ ...stageViewport(el.clientWidth, el.clientHeight, getComputedStyle(el)), chPx: ruler.current!.offsetWidth / 10 });
     });
     observer.observe(stage.current!);
     observer.observe(ruler.current!);
@@ -194,12 +205,21 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     show(next);
   }
   useLayoutEffect(() => {
-    if (overlay !== 'Actions' && overlay !== 'Search') {
+    hoverPreview(undefined);
+    if (!second) {
+      searchSecond('');
+      selectSecond(undefined);
+    }
+    if (!isPalettePage(overlay) && overlay !== 'Actions' && overlay !== 'Search') {
       setActionQuery('');
       selectAction(undefined);
       setReturnSearch(false);
     }
   }, [overlay]);
+  function back() {
+    if (isPalettePage(overlay)) show('Actions');
+    else closeOverlay();
+  }
   function closeOverlay() {
     if (overlay === 'Status') document.querySelector<HTMLElement>('.status-pill')?.focus();
     show(null);
@@ -322,7 +342,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     }
   }, [library.refreshing, focusIds, byId, mode]);
 
-  const matches = useMatches(library, masked || graphOpen, query, activeId ?? undefined, !!training);
+  const paused = suspendCanvasMatches(overlay, query, !!training);
+  const matches = useMatches(library, masked || graphOpen, query, activeId ?? undefined, paused);
   const ranking = useMemo(() => {
     const similarity = new Map(matches.map(hit => [hit.entity_id, hit.similarity]));
     return rankCandidates({
@@ -373,9 +394,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   useLayoutEffect(() => {
     if (graphOpen || !active) return;
     const el = stage.current!;
-    if (active.y < el.scrollTop || active.y + active.height > el.scrollTop + el.clientHeight)
-      el.scrollTop = active.y - 40;
-  }, [active]);
+    el.scrollTop = selectionScroll(active, el.scrollTop, viewport.height);
+  }, [active, viewport.height, graphOpen]);
   useLayoutEffect(() => {
     if (!graphOpen && restoreScroll.current) {
       const { x, y } = restoreScroll.current;
@@ -388,7 +408,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     .filter(p => p.slot === 'center' && byId.has(p.entityId));
   const first = new Map(results.clusters.map(g => [g.entityIds[0], g]));
   const visible = placements.filter(p => p.slot !== 'center' && byId.has(p.entityId) &&
-    p.y + p.height >= scroll.y && p.y - 36 <= scroll.y + viewport.height &&
+    p.y + p.height >= scroll.y - viewport.top && p.y - 36 <= scroll.y + viewport.height + viewport.bottom &&
     p.x + p.width >= scroll.x && p.x <= scroll.x + viewport.width);
   const extent = placements.reduce((end, p) => Math.max(end, p.y + p.height + 16), 0);
 
@@ -407,7 +427,12 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     },
   });
 
-  const alongside = (id: string) => !graphOpen && flow.rows.get(id)?.kind === 'source' && focusIds.length === 1 && !focusIds.includes(id) && byId.has(id);
+  const split = alongsidePicker(focusIds, flow.rows, permitted && !graphOpen);
+  const alongside = split.accepts;
+  useLayoutEffect(() => {
+    if (second && !split.available) back();
+  }, [second, split.available]);
+  const paletteRows = second ? split.results(items, secondQuery) : searchRows;
   const online = library.online && !library.refreshing;
   const registry = useActions();
   function add(id: string, label: string, group: string, run: () => void, options: Partial<Action> = {}) {
@@ -426,15 +451,14 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   }
   const config = library.draft?.config ?? activeMap(library.workspace).config;
   const keysFor = (action: string) => action === 'layer.dismiss' ? ['Esc'] : config.bindings.filter(row => row.action === action)
-    .map(row => row.keys.map(key => key.replace(/^Mod\+/, modifier() + '+')).join(' '));
+    .map(row => formatShortcut(row.keys.join(' ')));
   add('create.open', 'Quick Create', 'Canvas', () => create(),
     { defaultKeys: keysFor('create.open'), aliases: ['import', 'new note'], when: () => !masked });
   const canCreateGoal = online && !masked && library.actions.includes('entity_create') && !!verifierFor(library.workspace, '#goal');
   add('goal.create', 'Create Goal', 'Workflow', () => create('#goal'), { when: () => canCreateGoal });
   add('goal.add', 'Add to Workflow', 'Workflow', () => beginPicker(), { when: () => flow.writable });
   add('goal.back', 'Back', 'Workflow', () => { closeOverlay(); flow.leave(); }, { when: () => graphOpen });
-  add('alongside', 'Open alongside', 'Canvas', () => { closeOverlay(); promote(selected!, true); },
-    { defaultKeys: keysFor('result.alongside'), when: () => !!selected && alongside(selected) });
+  registry.registerAction(splitAction(() => show('Second note'), split.available));
   add('details', 'Details', 'Canvas', details, { when: () => !graphOpen && mode === 'focus' && !!activeId && byId.has(activeId) });
   add('streamer', 'Streamer Mode', 'Privacy', () => changePrivacy('streamer'), { checked: streamer });
   add('narrow', 'Narrow access', 'Privacy', () => changePrivacy('narrow'), { checked: narrow });
@@ -460,15 +484,20 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     inspecting(true);
   }
   function showList() {
-    resumeSearch.current = returnSearch;
     show(list);
   }
-  add('lessons.open', list, 'Help', showList, { ...keyboard, defaultKeys: keysFor('lessons.open'), aliases: ['lessons', 'onboarding', 'practice'] });
+  add('lessons.open', list, 'Help', showList, { ...keyboard, defaultKeys: keysFor('lessons.open'), aliases: ['features', 'lessons', 'onboarding', 'practice'] });
   add('inspector.open', 'Inspect UI Element / Contextual Help', 'Help', inspectUI, { ...keyboard, defaultKeys: keysFor('inspector.open') });
   add('help.bubbles', 'Contextual Help Bubbles', 'Help', () => {
     bubble(!bubbles);
     show(returnSearch ? 'Search' : null);
   }, { ...keyboard, checked: bubbles });
+  function exitDemo(outcome: LessonOutcome) {
+    if (!training) return;
+    if (outcome === 'complete' && training.runtime.lesson.slug === 'status') completedWatch.current = onboarding.live;
+    if (outcome === 'failed' || !library.canRestore(training.partition)) closeOverlay();
+    play(undefined);
+  }
   const learn: Learning = {
     directory: catalog, keysFor,
     liveReady: !onboarding.live && canCreateGoal && library.actions.includes('import_text') &&
@@ -476,8 +505,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     launch(row, mode) {
       if (!permitted) return;
       inspecting(false);
-      if (overlay === list) show(resumeSearch.current && row.kind === 'demo' ? 'Search' : null);
       if (row.kind === 'onboarding') {
+        if (overlay === list) closeOverlay();
         if (learn.liveReady) onboarding.start(row, flow);
       } else play({ runtime: rehearsal(row, config), mode, partition, version: lessonVersion(library.workspace, row.slug) });
     },
@@ -513,14 +542,17 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
 
   const actionsMode = overlay === 'Actions';
   const ids = actionsMode ? registry.match(actionQuery).map(row => row.id) :
-    overlay === 'Search' ? searchRows.map(row => row.entityId) : [];
-  const index = Math.max(0, ids.indexOf((actionsMode ? actionId : chosen) ?? ''));
+    overlay === 'Search' || second ? paletteRows.map(row => row.entityId) : [];
+  const highlighted = actionsMode ? actionId : second ? secondId : chosen;
+  const highlight = actionsMode ? selectAction : second ? selectSecond : selectResult;
+  const index = Math.max(0, ids.indexOf(highlighted ?? ''));
   const current = ids[index];
   const card = !graphOpen && mode === 'focus' && !!activeId && byId.has(activeId);
   function choose(id: string, how: 'promote' | 'peek' | 'alongside') {
     const row = flow.rows.get(id);
-    if (!row) return;
+    if (!row || ((second || how === 'alongside') && !alongside(id))) return;
     closeOverlay();
+    if (second) return promote(id, true);
     if (flow.picker?.from) flow.connect(flow.picker.from, id);
     else if (flow.picker) flow.attach(id);
     else if (row.kind === 'goal') openGoal(id);
@@ -529,10 +561,10 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   }
   const layer = escapeLayer(state, !!overlay, peeks.path.length);
   const context = contextFor(overlay, card, !!peeks.path.length, ids.length,
-    actionsMode ? actionQuery : searchQuery, online, masked, graphOpen);
+    actionsMode ? actionQuery : second ? secondQuery : searchQuery, online, masked, graphOpen);
   const commands = keyCommands({
     switchMode, card, count: ids.length, alongside: !actionsMode && !!current && alongside(current),
-    move: step => (actionsMode ? selectAction : selectResult)(ids[(index + step + ids.length) % ids.length]),
+    move: step => highlight(ids[(index + step + ids.length) % ids.length]),
     choose: how => { if (actionsMode) registry.dispatch(current); else choose(current, how); },
     edit: () => show('Keyboard Shortcuts'), debug: () => keys.toggleDebug(),
     help: () => keys.help(context), status: () => show('Status'),
@@ -542,7 +574,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     dismiss() {
       if (!overlay && graphOpen) return flow.dismiss();
       switch (layer) {
-        case 'overlay': closeOverlay(); break;
+        case 'overlay': back(); break;
         case 'peek': peeks.move('escape'); break;
         case 'center': if (card) closeCard(activeId!); break;
         case 'query': filter('', false); trigger.current?.focus(); break;
@@ -566,8 +598,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   function sticker(item: AuthorizedCanvasItem) {
     return <SourceSticker library={library} item={library.byId.get(item.entityId)!} masked={masked} />;
   }
-  function content(item: AuthorizedCanvasItem) {
-    return <SourceContent library={library} item={library.byId.get(item.entityId)!} masked={masked}
+  function content(item: AuthorizedCanvasItem, center = false) {
+    return <SourceContent center={center} library={library} item={library.byId.get(item.entityId)!} masked={masked}
       open={peeks.open} filter={filter} />;
   }
 
@@ -581,7 +613,6 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         <Icon name="search" />
         <span>{searchQuery || 'Search or run an action'}</span>{keysFor('palette.search').map(key => <kbd key={key}>{key}</kbd>)}
       </button>
-      <span role="tooltip">Actions {keysFor('palette.actions').map(key => <kbd key={key}>{key}</kbd>)}</span>
     </div>
     {graphOpen && flow.goal && <Suspense fallback={<p role="status">Opening Workflow…</p>}>
       <WorkflowCanvas key={flow.goal.entityId} flow={flow} library={library} picker={beginPicker} peek={peeks.open} />
@@ -602,6 +633,8 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         }
       }}
       onScroll={e => setScroll({ x: e.currentTarget.scrollLeft, y: e.currentTarget.scrollTop })}>
+      {focusIds.length === 2 && activeId && mode === 'focus' && !graphOpen &&
+        <PaneReplacementCue activeId={activeId} hoveredPreviewId={hoveredPreviewId} />}
       <span className="canvas-ruler" ref={ruler} />
       <div className="canvas-plane" style={{ height: extent }}>
         <div hidden={mode !== 'focus'}>
@@ -612,9 +645,13 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
             return <section ref={componentRef('canvas.card', activeId === p.entityId ? 'active' : 'focused')} key={p.entityId} data-entity={p.entityId} data-slot="center" data-active={activeId === p.entityId}
               className="canvas-tile center squircle-lg" style={position(p)} onPointerDownCapture={activate} onFocusCapture={activate}>
               <CardClose title={item.title} close={close} />
-              <div className="card-scroll" onScroll={e => offsets.current.set(p.entityId, e.currentTarget.scrollTop)}>
-                <h2>{item.title}</h2>
-                {content(item)}
+              <div className="card-scroll" onClick={event => {
+                const target = event.target;
+                if (target instanceof HTMLElement && target.matches('.card-scroll, .library-source, .inline-note, .inline-note h2')
+                    && document.getSelection()?.isCollapsed)
+                  event.currentTarget.querySelector<HTMLButtonElement>('.note-preview')?.click();
+              }} onScroll={e => offsets.current.set(p.entityId, e.currentTarget.scrollTop)}>
+                {content(item, true)}
                 <div className="card-meta">{sticker(item)}<span>#{item.traits[0]}</span>
                   {item.updatedAtMs != null && <time>{new Date(item.updatedAtMs).toLocaleDateString()}</time>}
                   <button className="touch-close" onClick={close}>Close card</button>
@@ -630,9 +667,11 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
           const item = byId.get(p.entityId)!;
           const group = p.groupKey && first.get(p.entityId);
           return <div key={item.entityId} className={'canvas-tile ' + p.lod} style={position(p)}
+            onPointerEnter={() => { if (p.slot === 'periphery') hoverPreview(item.entityId); }}
+            onPointerLeave={() => hoverPreview(undefined)}
             data-slot={p.slot} data-lod={p.lod} data-entity={item.entityId}>
             {group && <h2>#{group.key} · {group.entityIds.length}</h2>}
-            <button data-active={active === p} title={p.lod === 'candy' ? item.title : undefined}
+            <button className="tile-open" data-active={active === p} title={p.lod === 'candy' ? item.title : undefined}
               onClick={() => choose(p.entityId, 'promote')}
               onContextMenu={e => { e.preventDefault(); choose(item.entityId, 'peek'); }}>
               {p.lod === 'candy' ? <>
@@ -644,12 +683,14 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
                 {p.lod === 'card' && item.body !== item.title && <span>{item.body.slice(0, 130)}</span>}
               </>}
             </button>
+            {p.slot === 'periphery' && <NearbyAlongside eligible={alongside(item.entityId)}
+              compact={p.lod !== 'card'} open={() => choose(item.entityId, 'alongside')} />}
             {p.lod === 'card' && <div className="card-sticker">{sticker(item)}</div>}
           </div>;
         })}
       </div>
     </div>
-    <PeekStack peeks={peeks} items={peeks.path.flatMap(id => !narrow && flow.rows.has(id) ? [flow.rows.get(id)!] : [])}
+    <PeekStack peeks={peeks} alongside={alongside} openAlongside={id => choose(id, 'alongside')} items={peeks.path.flatMap(id => !narrow && flow.rows.has(id) ? [flow.rows.get(id)!] : [])}
       promote={id => flow.rows.get(id)?.kind === 'goal' ? flow.enter(id, id) : promote(id)}>
       {row => row.kind === 'source' ? content(row.card) : <GraphPeek row={row} library={library} />}
     </PeekStack>
@@ -658,20 +699,17 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     {storageError && <span role="alert" className="storage-error">Privacy change applies here only. Could not save the tab setting.</span>}
     {!masked && keys.events && <KeyDebugger context={keys.context} events={keys.events} close={keys.toggleDebug} />}
     {!context.paletteOpen && hints}
-    {(overlay === 'Search' || overlay === 'Actions') && <CommandPalette mode={overlay} switchMode={switchMode}
-      draft={actionQuery} setDraft={setActionQuery} hints={hints} keysFor={keysFor}
-      help={!masked && !actionsMode ? () => keys.help({ ...context, editorFocused: true }) : undefined}
-      picker={flow.picker && (flow.picker.from ? 'Connect to…' : 'Add to Workflow')}
-      create={flow.picker && !flow.picker.from ? () => create() : undefined}
-      query={searchQuery} change={value => filter(value, false)} results={searchRows}
-      selected={actionsMode ? actionId : chosen} select={actionsMode ? selectAction : selectResult}
-      registry={registry} alongside={alongside} close={closeOverlay} choose={choose} />}
-    {overlay && !['Status', 'Search', 'Actions'].includes(overlay) &&
+    {(overlay === 'Search' || overlay === 'Actions' || (isPalettePage(overlay) && permitted)) &&
+      <CommandPalette mode={overlay} switchMode={switchMode} library={library} learn={learn} suspended={!!training}
+        draft={actionQuery} setDraft={setActionQuery} hints={hints} keysFor={keysFor}
+        help={!masked && overlay === 'Search' ? () => keys.help({ ...context, editorFocused: true }) : undefined}
+        picker={second ? 'Open a note side-by-side' : flow.picker && (flow.picker.from ? 'Connect to…' : 'Add to Workflow')}
+        create={flow.picker && !flow.picker.from ? () => create() : undefined}
+        query={second ? secondQuery : searchQuery} change={second ? searchSecond : value => filter(value, false)}
+        results={paletteRows} selected={highlighted} select={highlight}
+        registry={registry} alongside={alongside} close={back} dismiss={closeOverlay} choose={choose} />}
+    {overlay && !isPalettePage(overlay) && !['Status', 'Search', 'Actions'].includes(overlay) &&
       <Modal name={overlay} close={closeOverlay}>
-        {overlay === list && permitted && <FeatureList learn={learn} />}
-        {overlay === 'Keyboard Shortcuts' && !library.workspace && <p>Refresh the library to edit shortcuts.</p>}
-        {overlay === 'Keyboard Shortcuts' && !masked && library.workspace &&
-          <KeymapEditor key={library.workspace.partition} library={library} close={closeOverlay} />}
         {overlay === 'Enable synced workspace' && !masked && library.workspace &&
           <EnableWorkspace library={library} close={closeOverlay} />}
         {overlay === 'Quick Create' && !masked && <QuickCreate library={library} files={files}
@@ -694,13 +732,9 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         close={() => inspecting(false)} opened={id => {
           if (id === 'status.pill') onboarding.live?.confirm('status.inspect', 'status.inspected');
         }} />}
-    {training && <DemoBoundary cancel={() => play(undefined)}>
+    {training && <DemoBoundary cancel={() => exitDemo('failed')}>
       <DemoHost key={training.runtime.lesson.slug} runtime={training.runtime} mode={training.mode}
-        canRestore={() => library.canRestore(training.partition)}
-        exit={finished => {
-          if (finished && training.runtime.lesson.slug === 'status') completedWatch.current = onboarding.live;
-          play(undefined);
-        }} />
+        canRestore={() => library.canRestore(training.partition)} exit={exitDemo} />
     </DemoBoundary>}
     {onboarding.live && !masked && !training && <Banner live={onboarding.live} stop={onboarding.stop}
       view={{ flow, canvas: state, peek: peeks.path.at(-1), overlay, help: !!keys.hints, debug: !!keys.events, online }} />}

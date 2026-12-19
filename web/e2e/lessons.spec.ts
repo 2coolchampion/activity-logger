@@ -71,7 +71,7 @@ test('find and practice opening two notes side-by-side', async ({ page }) => {
   await host.getByRole('option', { selected: true }).getByText('Open alongside').click();
   await expect(host.locator('.center')).toHaveCount(2);
   await expect(host).toContainText('Practice · 2 / 2');
-  await host.getByRole('button', { name: 'Itinerary' }).click();
+  await host.getByRole('button', { name: 'Itinerary', exact: true }).click();
   await expect(host).toHaveCount(0);
 });
 test('only trusted target fills the sample, Escape restores the live view', async ({ page }) => {
@@ -125,6 +125,8 @@ test('guided keys, recall, no storage writes or requests, always possible to sto
   expect(await snapshot(page)).toEqual(before);
   expect(requests).toEqual([]);
   expect(errors).toEqual([]);
+  await expect(page.getByLabel('Find a lesson')).toHaveValue('Mouseless navigation');
+  await expect(row.getByText('Practice (Active)')).toBeFocused();
   await (await library(page, 'Mouseless navigation')).getByText('Practice (Active)').click();
   await page.keyboard.press('Shift+Enter');
   await page.keyboard.press('Shift+Escape');
@@ -191,6 +193,7 @@ test('a caught demo failure rewinds the underlying field and scroll', async ({ p
   await expect(page.locator('.demo-host')).toHaveCount(0);
   const field = page.locator('textarea.card-scroll');
   await expect(field).toHaveAttribute('data-failed', 'true');
+  await expect(page.locator('dialog')).toHaveCount(0);
   await expect(field).toBeFocused();
   expect(await field.evaluate((el: HTMLTextAreaElement) =>
     [el.selectionStart, el.selectionEnd, el.scrollTop])).toEqual([2, 5, 60]);

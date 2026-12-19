@@ -1,9 +1,3 @@
-.workspace-dialog[aria-label='Feature List / Changelog'] {
-  width: min(760px, 96vw);
-  height: 84dvh;
-  max-height: 90dvh;
-}
-.lesson-filter,
 .component-card header,
 .live-guide {
   display: flex;
@@ -11,18 +5,6 @@
   justify-content: space-between;
   gap: 12px;
 }
-.lesson-filter {
-  position: sticky;
-  top: -20px;
-  background: var(--bg-elevated);
-  padding: 8px 0 14px;
-  flex-wrap: wrap;
-  z-index: 1;
-}
-.lesson-filter .mode-switch {
-  width: min(278px, 100%);
-}
-.lesson-filter input,
 .fixture-panel input {
   min-width: 0;
   flex: 1;
@@ -135,7 +117,7 @@
 .inspection-box {
   position: fixed;
   z-index: 505;
-  outline: var(--focus-outline);
+  outline: 1px solid var(--text-secondary);
   outline-offset: 0;
   border-radius: var(--radius-sm);
   pointer-events: none;
@@ -241,9 +223,17 @@
   min-width: 0;
   min-height: 150px;
   overflow-wrap: anywhere;
+  padding: 0;
 }
-.fixture-nodes .center > button:not(.card-close) {
-  max-width: calc(100% - 32px);
+.fixture-nodes .card-scroll > button {
+  align-self: flex-start;
+  max-width: calc(100% - 56px);
+}
+.fixture-panel[data-show-close='true'] .card-close {
+  opacity: 1;
+}
+@media (any-pointer: coarse), (hover: none) {
+  .fixture-nodes .card-close { opacity: 1; pointer-events: auto; width: 40px; height: 40px; }
 }
 .fixture-feedback {
   border-left: 4px solid var(--status-ok);
@@ -253,16 +243,23 @@
   max-height: 38dvh;
   overflow: auto;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .demo-controls {
+    animation: demo-arrive var(--dur-slow) var(--ease-out-expo) both;
+  }
+  .demo-controls[data-exiting='true'] {
+    animation: demo-leave var(--dur-med) ease-in both;
+  }
+}
+@keyframes demo-arrive {
+  from { translate: 0 calc(100% + 32px); }
+}
+@keyframes demo-leave {
+  to { translate: 0 calc(100% + 32px); }
+}
 .demo-controls[data-quiet='true'] {
-  left: auto;
-  right: 14px;
-  transform: none;
   padding: 4px;
   width: auto;
-}
-.demo-controls kbd {
-  font-size: 16px;
-  padding: 6px 12px;
 }
 .demo-controls .actions {
   margin-top: 8px;
@@ -292,18 +289,12 @@
   }
 }
 @media (max-width: 640px) {
-  .lesson-filter input {
-    flex-basis: 100%;
-  }
-  .demo-controls,
   .live-guide {
     right: 6px;
     left: auto;
     transform: none;
     max-width: calc(100vw - 66px);
     padding: 9px;
-  }
-  .live-guide {
     align-items: start;
     gap: 4px;
   }
@@ -327,7 +318,7 @@
   color: var(--text-primary);
   font-weight: 600;
 }
-.practice-keys > span[aria-current] kbd { outline: var(--focus-outline); }
+.practice-keys > span[aria-current] kbd { background: var(--bg-active); }
 .practice-keys > span + span::before {
   content: '';
   width: 6px;

@@ -3,7 +3,7 @@ import {
   availableBindings, defaultContext, resolveKey, verifyWorkspaceRecord, type KeyOptions,
 } from '@activity-logger/core/workspace';
 import { keyCommands } from '../src/commands/actions';
-import { contextFor, keyOptions, recordTrace, type Trace } from '../src/keys/context';
+import { contextFor, keyOptions, recordTrace, resolveWorkspaceKey, type Trace } from '../src/keys/context';
 import { defaults, keymap } from '../src/workspace/defaults';
 
 const canvas = contextFor(null, false, false, 0, '', true, false);
@@ -74,7 +74,7 @@ it('retains only fixed privacy recovery and Escape when masked and scopes naviga
   const query = (input: boolean) => keyOptions(search, 'Search', defaults, commands, 'other', input, null, false);
   expect(resolveKey({ key: 'Enter' }, query(false)).consumed).toBe(false);
   expect(resolveKey({ key: 'Enter' }, query(true)).action).toBe('result.open');
-  const modal = keyOptions(canvas, 'Keyboard Shortcuts', defaults, commands, 'other', false, null, false);
+  const modal = keyOptions(canvas, 'Quick Create', defaults, commands, 'other', false, null, false);
   expect(resolveKey({ key: 'k', ctrlKey: true }, modal).consumed).toBe(false);
   expect(resolveKey({ key: 'Escape' }, modal).action).toBe('layer.dismiss');
 });
@@ -90,8 +90,24 @@ it('renders filtered help and the device-only editor without a Worker', async ()
   expect(html).not.toContain('Quick Create');
   const library = { online: false, workspace: { partition: 'test', status: 'empty', records: [], diagnostics: [] } };
   const editor = renderToStaticMarkup(createElement(KeymapEditor, {
-    library: library as unknown as import('../src/library/LibraryGate').Library, close() {},
+    library: library as unknown as import('../src/library/LibraryGate').Library, close() {}, category: 'All', filter: '', resetFilters() {},
   }));
   expect(editor).toContain('Record Quick Create');
   expect(editor).toContain('Save on this device');
 });
+
+it.each(['Keyboard Shortcuts', 'Feature List / Changelog', 'Second note'] as const)(
+  'routes both platform tab shortcuts from %s while isolating result keys', overlay => {
+    const command = { canRun: () => true, run() {} };
+    const commands = { 'palette.search': command, 'palette.actions': command, 'result.open': command };
+    const context = { ...contextFor(overlay, true, false, 1, 'filter', true, false), editorFocused: true };
+    for (const platform of ['mac', 'other'] as const) {
+      const options = keyOptions(context, overlay, defaults, commands, platform, true, null, false);
+      const mod = platform === 'mac' ? { metaKey: true } : { ctrlKey: true };
+      expect(resolveWorkspaceKey({ ...mod, key: 'k' }, options, overlay).action).toBe('palette.actions');
+      expect(resolveWorkspaceKey({ ...mod, key: '/' }, options, overlay).action).toBe('palette.search');
+      expect(resolveWorkspaceKey({ key: 'Enter' }, options, overlay).action)
+        .toBe(overlay === 'Second note' ? 'result.open' : null);
+    }
+  },
+);

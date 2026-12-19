@@ -7,6 +7,7 @@ import {
 import type { Library } from '../library/LibraryGate';
 import { activeMap, publishMap, removeDuplicate, WorkspaceConflict } from '../workspace/documents';
 import { defaults, keymap } from '../workspace/defaults';
+import { formatShortcut } from './shortcut';
 import { Keycaps } from './WhichKey';
 
 type Props = { library: Library; close: () => void };
@@ -77,7 +78,7 @@ function DuplicateRepair({ library, close }: Props) {
 }
 
 const editable = actionCatalog.filter(a => !a.reserved);
-const categories = ['All', ...new Set(editable.map(a => a.category))];
+export const categories = ['All', ...new Set(editable.map(a => a.category))];
 
 function Recorder({ label, keys, change }: { label: string; keys: string[]; change: (keys: string[]) => void }) {
   const [recording, record] = useState<string[]>();
@@ -106,8 +107,8 @@ function Recorder({ label, keys, change }: { label: string; keys: string[]; chan
   </button>;
 }
 
-function describe(row?: KeyBinding) {
-  return row ? row.keys.join(' ') + (row.when ? ' if ' + row.when : '') : 'Unbound';
+function describe(row?: KeyBinding, display = false) {
+  return row ? (display ? formatShortcut(row.keys.join(' ')) : row.keys.join(' ')) + (row.when ? ' if ' + row.when : '') : 'Unbound';
 }
 
 function Comparison({ local, remote }: { local: KeymapConfig; remote: KeymapConfig }) {
@@ -118,12 +119,14 @@ function Comparison({ local, remote }: { local: KeymapConfig; remote: KeymapConf
       const a = local.bindings.find(row => row.id === id);
       const b = remote.bindings.find(row => row.id === id);
       if (a?.action === b?.action && describe(a) === describe(b)) return null;
-      return <div key={id}>{a?.action ?? b?.action} · {describe(a)} → {b?.action} {describe(b)}</div>;
+      return <div key={id}>{a?.action ?? b?.action} · {describe(a, true)} → {b?.action} {describe(b, true)}</div>;
     })}
   </div>;
 }
 
-export function KeymapEditor({ library, close: onClose }: Props) {
+type KeyFilters = { category: string; filter: string; resetFilters: () => void };
+
+export function KeymapEditor({ library, close: onClose, category, filter, resetFilters }: Props & KeyFilters) {
   const close = useCloseIfMounted(onClose);
   const { draft, online } = library;
   const workspace = library.workspace!;
@@ -132,8 +135,6 @@ export function KeymapEditor({ library, close: onClose }: Props) {
   const [config, setConfig] = useState(draft?.config ?? remote);
   const [base, setBase] = useState({ revision: draft?.base ?? ref?.revision ?? 0,
     entity: draft ? draft.entity : ref?.entity_id });
-  const [category, setCategory] = useState('All');
-  const [filter, setFilter] = useState('');
   const [server, diagnostics] = useState<Diagnostic[]>([]);
   const [error, report] = useState('');
   const [busy, setBusy] = useState(false);
@@ -187,21 +188,13 @@ export function KeymapEditor({ library, close: onClose }: Props) {
     } finally { setBusy(false); }
   }
   function jump(path: string) {
-    setCategory('All');
-    setFilter('');
+    resetFilters();
     const index = path.match(/^bindings\[(\d+)\]/)?.[1];
     requestAnimationFrame(() => document.getElementById('binding-' + index)?.focus());
   }
   const source = draft ? draft.memoryOnly ? 'Memory only' : 'Device' : ref ? 'Synced' : 'Default';
   return <div ref={componentRef('keys.editor', el => el.querySelector('.recorder[aria-pressed=true]') ? 'recording' :
     stale || errors.length ? 'conflict' : 'ready')} className="key-editor">
-    <input data-initial="" aria-label="Filter shortcuts" placeholder="Search actions, keys or conditions"
-      value={filter} onChange={e => setFilter(e.target.value)} />
-    <div className="key-tabs">
-      <span style={{ width: 100 / categories.length + '%', transform: 'translateX(' + categories.indexOf(category) * 100 + '%)' }} />
-      {categories.map(name => <button key={name} aria-pressed={category === name}
-        onClick={() => setCategory(name)}>{name}</button>)}
-    </div>
     <small>{online ? status === 'ready' ? 'Synced · revision ' + ref?.revision : 'Workspace ' + status : 'Offline'}
       {draft && ' · ' + source + ' draft pending'} · Record one or two strokes. Esc always dismisses.</small>
     {workspace.diagnostics.length > 0 && <div role="alert">Using defaults. Repair the synced map or its verifier.
@@ -235,7 +228,7 @@ export function KeymapEditor({ library, close: onClose }: Props) {
         const path = 'bindings[' + i + ']';
         const issues = errors.filter(d => d.path.startsWith(path) || d.relatedPath?.startsWith(path));
         if ((category !== 'All' && action?.category !== category) ||
-            ![label, row.action, row.when, ...row.keys].join(' ').toLowerCase().includes(filter.trim().toLowerCase())) return null;
+            ![label, row.action, row.when, ...row.keys, formatShortcut(row.keys.join(' '))].join(' ').toLowerCase().includes(filter.trim().toLowerCase())) return null;
         const bound = i < bindings.length;
         return <div className="key-row" key={row.action + row.id} id={'binding-' + i} tabIndex={-1}>
           <span>{label}<small>{row.action}</small></span>
@@ -256,7 +249,7 @@ export function KeymapEditor({ library, close: onClose }: Props) {
     </fieldset>
     {error && <div role="alert">{error}</div>}
     <footer>
-      <button disabled={busy} onClick={() => { update(defaults.bindings); setFilter(''); setCategory('All'); }}>Reset all</button>
+      <button disabled={busy} onClick={() => { update(defaults.bindings); resetFilters(); }}>Reset all</button>
       {!!errors.length && <button onClick={() => jump(errors[0].path)}>{errors.length} issues · {errors[0].code}</button>}
       <button disabled={busy || !!errors.length || stale} className="primary" onClick={save}>
         {busy ? 'Saving…' : synced ? draft ? 'Publish' : 'Save' : 'Save on this device'}

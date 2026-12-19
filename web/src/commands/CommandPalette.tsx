@@ -1,27 +1,45 @@
+import { snapshot } from '../workspace/runtime';
 import { Icon } from '../Icon';
 import { componentRef } from '../learn/registry';
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { badge, type Summary } from '../goals/goalNavigation';
-import type { actionRegistry } from './actions';
+import type { actionRegistry, PalettePage } from './actions';
+import { CardClose } from '../canvas/CardClose';
+import { FeatureList, type Learning } from '../learn/FeatureList';
+import { categories, KeymapEditor } from '../keys/KeymapEditor';
+import type { Library } from '../library/LibraryGate';
+import { PaletteCloseControl } from './PaletteCloseControl';
 import './palette.css';
 
 export type Mode = 'Search' | 'Actions';
-export const mac = () => /Mac|iPhone|iPad/.test(navigator.platform);
-export const modifier = () => mac() ? '⌘' : 'Ctrl';
-
-export function Modal({ name, close, children }: { name: string; close: () => void; children: ReactNode }) {
+export function Modal({ name, close, children, suspended }: { suspended?: boolean; name: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const resume = useRef<ReturnType<typeof snapshot>>(undefined);
   useLayoutEffect(() => {
     const dialog = ref.current!;
+    if (suspended) {
+      // Release native modality before DemoHost snapshots the live canvas.
+      // Only a normal return will reopen this mounted page.
+      resume.current = snapshot(dialog);
+      dialog.close();
+      return;
+    }
     dialog.showModal();
-    dialog.querySelector<HTMLElement>('[data-initial]')?.focus();
+    if (resume.current) {
+      resume.current();
+      resume.current = undefined;
+    } else dialog.querySelector<HTMLElement>('[data-initial]')?.focus();
+  }, [suspended]);
+  useLayoutEffect(() => {
+    const dialog = ref.current!;
     return () => {
+      if (!dialog.open) return;
       dialog.close();
       if (document.activeElement === document.body)
         document.querySelector<HTMLElement>('.palette-trigger')?.focus();
     };
   }, []);
-  return <dialog className="workspace-dialog squircle-xl" aria-label={name} ref={ref}
+  return <dialog className="workspace-dialog squircle-xl" aria-label={name} ref={ref} data-suspended={suspended || undefined}
     onCancel={event => event.preventDefault()}
     onKeyDown={event => {
       if (event.key !== 'Tab' || event.nativeEvent.isComposing) return;
@@ -39,13 +57,19 @@ export function Modal({ name, close, children }: { name: string; close: () => vo
       const r = event.currentTarget.getBoundingClientRect();
       if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
     }}>
-    {name !== 'Command palette' && <header><h2>{name}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}><Icon name="close" /></button></header>}
+    {name !== 'Command palette' && <>
+      <CardClose panel title="dialog" close={close} />
+      <header><h2>{name}</h2></header>
+    </>}
     {children}
   </dialog>;
 }
 
 type Props = {
-  mode: Mode;
+  mode: Mode | PalettePage;
+  library: Library;
+  learn: Learning;
+  suspended: boolean;
   switchMode: (mode: Mode) => void;
   draft: string;
   setDraft: (value: string) => void;
@@ -55,7 +79,7 @@ type Props = {
   query: string;
   change: (value: string) => void;
   results: Summary[];
-  picker?: 'Add to Workflow' | 'Connect to…';
+  picker?: 'Add to Workflow' | 'Connect to…' | 'Open a note side-by-side';
   create?: () => void;
   selected?: string;
   select: (id?: string) => void;
@@ -63,24 +87,71 @@ type Props = {
   alongside: (id: string) => boolean;
   choose: (id: string, how: 'peek' | 'promote' | 'alongside') => void;
   close: () => void;
+  dismiss: () => void;
 };
 
 export function CommandPalette(props: Props) {
   const { mode, switchMode, query, results, registry, choose, alongside } = props;
-  const search = mode === 'Search';
+  const search = mode === 'Search' || mode === 'Second note';
+  const features = mode === 'Feature List / Changelog';
+  const shortcuts = mode === 'Keyboard Shortcuts';
+  const panel = features || shortcuts;
+  const [flows, group] = useState(false);
+  const [category, setCategory] = useState('All');
+  const [filter, setFilter] = useState('');
+  const body = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  // Size the scrolling region from its unconstrained child. A flex cap keeps
+  // long results inside the dialog even mid-transition or on a short screen.
+  useLayoutEffect(() => {
+    const region = body.current!;
+    const inner = content.current!;
+    const dialog = region.closest('dialog')!;
+    const measure = () => {
+      if (!dialog.open) return;
+      const style = getComputedStyle(dialog);
+      const chrome = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+        + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+      const fixed = Array.from(dialog.children).reduce((height, child) =>
+        height + (child === region ? 0 : child.getBoundingClientRect().height), chrome);
+      const available = Math.max(0, parseFloat(style.maxHeight) - fixed);
+      region.style.height = Math.min(available, inner.offsetHeight) + 'px';
+    };
+    const observer = new ResizeObserver(measure);
+    measure();
+    observer.observe(inner);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [!!props.hints]);
   const { draft, setDraft } = props;
   const input = useRef<HTMLInputElement>(null);
-  const actions = search ? [] : registry.match(draft);
+  const actions = mode === 'Actions' ? registry.match(draft) : [];
   const ids = search ? results.map(item => item.entityId) : actions.map(action => action.id);
   const selected = props.selected;
   const index = Math.max(0, ids.indexOf(selected ?? ''));
   const active = ids[index];
   const select = props.select;
   const rowId = (n: number) => 'command-option-' + n;
-  useLayoutEffect(() => { input.current?.focus(); }, [mode]);
+  function resetFilters() {
+    setCategory('All');
+    setFilter('');
+    group(false);
+  }
   useLayoutEffect(() => {
+    resetFilters();
+    input.current?.focus({ preventScroll: true });
+  }, [mode]);
+  useLayoutEffect(() => {
+    if (panel) body.current!.scrollTop = 0;
+  }, [panel, filter, category, flows]);
+  useLayoutEffect(() => {
+    if (panel) return;
     if (selected !== active) select(active);
-    if (active) document.getElementById(rowId(index))?.scrollIntoView({ block: 'nearest' });
+    if (!active) body.current!.scrollTop = 0;
+    else document.getElementById(rowId(index))?.scrollIntoView({ block: 'nearest' });
   }, [active, index, mode, selected]);
 
   const goalCount = search ? results.filter(item => item.kind === 'goal').length : 0;
@@ -92,7 +163,10 @@ export function CommandPalette(props: Props) {
       : action.hint ?? action.group;
     return <div key={id} ref={search ? componentRef('search.result', active === id ? 'selected' : 'idle') : undefined} role="option" id={rowId(i)} aria-selected={active === id}
       aria-label={label} aria-checked={action?.checked} data-checked={action?.checked}
-      onClick={() => search ? choose(id, 'promote') : registry.dispatch(id)}
+      onClick={() => {
+        if (search) choose(id, mode === 'Second note' ? 'alongside' : 'promote');
+        else { select(id); registry.dispatch(id); }
+      }}
       onContextMenu={e => { if (search && !props.picker) { e.preventDefault(); choose(id, 'peek'); } }}>
       <div className="option-text"><span>{label}</span><small>{hint}</small></div>
       {search && !props.picker && item.kind !== 'goal' && <>
@@ -107,46 +181,67 @@ export function CommandPalette(props: Props) {
       </>}
     </div>;
   });
-  return <Modal name="Command palette" close={props.close}>
+  return <Modal name="Command palette" close={props.close} suspended={props.suspended}>
     <div className="palette-head">
-      {props.picker ? <strong>{props.picker}</strong> : <div className="mode-switch" data-mode={mode}>
+      {features ? <div className="mode-switch feature-tabs" data-mode={flows ? 'Actions' : 'Search'}>
+        <button aria-pressed={!flows} onClick={() => group(false)}>By component</button>
+        <button aria-pressed={flows} onClick={() => group(true)}>By user flow</button>
+      </div> : shortcuts ? <div className="key-tabs">
+        {categories.map(name => <button key={name} aria-pressed={category === name}
+          onClick={() => setCategory(name)}>{name}</button>)}
+      </div> : props.picker ? <strong>{props.picker}</strong> : <div className="mode-switch" data-mode={mode}>
         {(['Search', 'Actions'] as const).map(tab =>
           <button key={tab} aria-pressed={tab === mode} onClick={() => switchMode(tab)}>{tab}</button>)}
       </div>}
       {props.create && <button onClick={props.create}>Quick Create</button>}
       {props.help && <button className="icon-button palette-help" onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help"><Icon name="help" /></button>}
-      <button onClick={props.close} aria-label="Close palette"><kbd>Esc</kbd></button>
+      <PaletteCloseControl back={panel || mode === 'Second note'} close={props.close} />
     </div>
     <input ref={el => {
       input.current = el;
+      if (panel) return;
       return componentRef(search ? 'palette.search' : 'palette.actions', search ? active ? 'results' : 'empty' : 'open')(el);
-    }} data-initial="" role="combobox" aria-label={search ? 'Search canvas' : 'Filter actions'}
-      aria-autocomplete="list" aria-expanded="true" aria-controls="command-options"
+    }} data-initial="" className="palette-input" role={panel ? 'searchbox' : 'combobox'}
+      aria-label={features ? 'Find a lesson' : shortcuts ? 'Filter shortcuts' : mode === 'Second note' ? 'Find a second note' : search ? 'Search canvas' : 'Filter actions'}
+      aria-autocomplete={panel ? undefined : 'list'} aria-expanded={panel ? undefined : true}
+      aria-controls={panel ? undefined : 'command-options'}
       aria-activedescendant={active ? rowId(index) : undefined}
-      autoComplete="off" spellCheck={false} value={search ? query : draft}
-      placeholder={search ? 'Search notes, #traits or visual facets' : 'Find an action'}
+      autoComplete="off" spellCheck={false} value={panel ? filter : search ? query : draft}
+      placeholder={features ? 'Search features or shortcuts' : shortcuts ? 'Search actions, keys or conditions' :
+        search ? 'Search notes, #traits or visual facets' : 'Find an action'}
       onChange={event => {
+        if (panel) return setFilter(event.target.value);
         select(undefined);
         if (search) props.change(event.target.value);
         else setDraft(event.target.value);
       }} />
-    <div ref={search ? componentRef('search.results', active ? 'selected' : 'empty') : undefined} role="listbox" id="command-options" aria-label={mode}>
-      {goalCount > 0 && <div role="group" aria-label="Goals">
-        <h3 className="result-group">Goals</h3>
-        {options.slice(0, goalCount)}
-      </div>}
-      {goalCount > 0 && goalCount < options.length && <h3 className="result-group">Other Entities</h3>}
-      {options.slice(goalCount)}
+    <div className="palette-body" ref={body}>
+      <div className="palette-content" ref={content}>
+        {features ? <FeatureList learn={props.learn} flows={flows} filter={filter} /> :
+          shortcuts ? props.library.workspace ?
+            <KeymapEditor key={props.library.workspace.partition} library={props.library} close={props.dismiss}
+              category={category} filter={filter} resetFilters={resetFilters} /> :
+            <p>Refresh the library to edit shortcuts.</p> : <>
+          <div ref={search ? componentRef('search.results', active ? 'selected' : 'empty') : undefined} role="listbox" id="command-options" aria-label={mode}>
+            {goalCount > 0 && <div role="group" aria-label="Goals">
+              <h3 className="result-group">Goals</h3>
+              {options.slice(0, goalCount)}
+            </div>}
+            {goalCount > 0 && goalCount < options.length && <h3 className="result-group">Other Entities</h3>}
+            {options.slice(goalCount)}
+          </div>
+          {!active && <p role="status">{search ? 'No matches' : 'No actions found'}</p>}
+          <small className="key-guide">
+            {search && active && !props.picker && <>
+              {props.keysFor('result.open').map(key => <span key={key}><kbd>{key}</kbd> Open</span>)}
+              {results[index]?.kind !== 'goal' && props.keysFor('result.peek').map(key => <span key={key}><kbd>{key}</kbd> Peek</span>)}
+              {alongside(active) && props.keysFor('result.alongside').map(key => <span key={key}><kbd>{key}</kbd> Alongside</span>)}
+            </>}
+            {!search && props.keysFor('palette.search').map(key => <span key={key}><kbd>{key}</kbd> Search</span>)}
+          </small>
+        </>}
+      </div>
     </div>
-    {!active && <p role="status">{search ? 'No matches' : 'No actions found'}</p>}
-    <small className="key-guide">
-      {search && active && !props.picker && <>
-        {props.keysFor('result.open').map(key => <span key={key}><kbd>{key}</kbd> Open</span>)}
-        {results[index]?.kind !== 'goal' && props.keysFor('result.peek').map(key => <span key={key}><kbd>{key}</kbd> Peek</span>)}
-        {alongside(active) && props.keysFor('result.alongside').map(key => <span key={key}><kbd>{key}</kbd> Alongside</span>)}
-      </>}
-      {!search && props.keysFor('palette.search').map(key => <span key={key}><kbd>{key}</kbd> Search</span>)}
-    </small>
     {props.hints}
   </Modal>;
 }

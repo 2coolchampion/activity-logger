@@ -30,7 +30,7 @@
 .library-form summary:hover, .source-details > summary:hover { color: var(--text-primary); }
 .library-form .file-picker { position: relative; display: inline-flex; align-items: center; min-height: 34px; padding: 6px 12px; margin-bottom: 0; border-radius: var(--radius-pill); background: var(--bg-subtle); }
 .file-picker:hover { background: var(--bg-hover); }
-.file-picker:focus-within { outline: var(--focus-outline); outline-offset: 0; }
+.file-picker:has(:focus-visible) { outline: var(--focus-outline); outline-offset: 0; }
 .file-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .library-form .candy-sticker { display: grid; width: 34px; }
 .quick-create fieldset > textarea { margin-top: 0; }
@@ -44,3 +44,33 @@
 .source-details > summary { padding-block: 4px; }
 .source-details { font-size: 13px; }
 .source-details small { display: block; }
+.inline-editor, .inline-note { margin-bottom: 16px; }
+.inline-note .note-preview {
+  user-select: text;
+  display: block;
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.inline-editor textarea {
+  width: 100%;
+  padding: 8px;
+  resize: vertical;
+  field-sizing: content;
+  min-height: 6em;
+  font: inherit;
+  color: inherit;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+}
+.inline-editor small, .inline-note small { display: block; color: var(--text-secondary); margin-top: 6px; }
+.inline-editor .actions button { font-size: 13px; }
+.inline-editor .actions button:disabled { opacity: .45; }

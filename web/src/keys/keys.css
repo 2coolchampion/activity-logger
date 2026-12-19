@@ -1,20 +1,9 @@
-.workspace-dialog[aria-label="Keyboard Shortcuts"][open] {
-  width: min(960px, 96vw);
-  height: min(780px, 88dvh);
-  max-height: 94dvh;
-  display: flex;
-  flex-direction: column;
-  padding: clamp(12px, 2.4vw, 28px);
-}
 .key-editor {
-  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  overflow: auto;
-  padding: 3px;
-  margin: -3px;
+  padding: 10px 3px;
 }
 .key-editor input, .key-editor select {
   width: 100%;
@@ -24,26 +13,18 @@
   background: var(--bg-surface);
   padding: 8px 12px;
 }
-.key-editor > input { font-size: 16px; padding: 9px 14px; }
 .key-tabs {
-  position: relative;
   display: flex;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-radius: var(--radius-pill);
   background: var(--bg-subtle);
-  padding-block: 3px;
-  flex: none;
+  padding: 3px;
 }
-.key-tabs span {
-  position: absolute;
-  inset-block: 3px;
-  border-radius: inherit;
-  box-shadow: 0 1px 4px var(--border-strong);
-  background: var(--bg-elevated);
-  transition: transform 220ms var(--ease-out-expo);
-}
-.key-tabs button { flex: 1; min-height: 34px; z-index: 1; color: var(--text-secondary); border-radius: inherit; padding-inline: 0; }
-.key-tabs button[aria-pressed=true]:enabled { background: transparent; font-weight: 600; color: var(--text-primary); }
-.key-rows { overflow: auto; min-height: 150px; flex: 1 0 150px; margin: 0; padding: 0; border: none; min-width: 0; }
+.key-tabs button { min-height: 32px; color: var(--text-secondary); border-radius: inherit; padding: 4px 8px; font-size: 13px; }
+.key-tabs button[aria-pressed=true]:enabled { background: var(--bg-elevated); font-weight: 600; color: var(--text-primary); }
+.key-rows { margin: 0; padding: 0; border: none; min-width: 0; }
 .key-row {
   display: grid;
   align-items: center;
@@ -73,11 +54,9 @@
   white-space: normal;
   overflow-wrap: anywhere;
   max-width: 100%;
-  background: var(--bg-surface);
-  box-shadow: 0 1px var(--border-strong);
 }
 .recorder { border: 1px solid transparent; justify-self: start; max-width: 100%; padding: 5px 4px; min-height: 36px; }
-.recorder[aria-pressed=true] { outline: var(--focus-outline); }
+.recorder[aria-pressed=true] { background: var(--bg-active); }
 .which-key, .key-debugger {
   position: fixed;
   padding: 16px;
@@ -91,7 +70,7 @@
   animation: appear var(--dur-med) var(--ease-out-expo);
 }
 .which-key { bottom: 24px; width: min(660px, 94vw); left: 50%; translate: -50%; }
-.workspace-dialog .which-key { position: static; width: auto; translate: none; flex-shrink: 0; max-height: 30dvh; box-shadow: none; border: none; border-top: 1px solid var(--border-hairline); border-radius: 0; margin-top: 10px; padding: 10px 4px 4px; }
+.workspace-dialog .which-key { position: relative; bottom: auto; left: auto; width: auto; translate: none; flex-shrink: 0; max-height: 30dvh; box-shadow: none; border: none; border-top: 1px solid var(--border-hairline); border-radius: 0; margin-top: 10px; padding: 10px 4px 4px; }
 .which-key header { margin-bottom: 10px; }
 .which-key section > small { font-weight: 600; }
 .which-key > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 20px; }
@@ -108,11 +87,8 @@
   .key-row { grid-template-columns: minmax(86px, 1fr) 1fr 58px; font-size: 13px; gap: 4px; }
   .key-row input { grid-column: 1 / 3; grid-row: 2; }
   .key-row > button:last-of-type { grid-column: 3; grid-row: 2; padding-inline: 0; }
-  .key-tabs { flex-wrap: wrap; gap: 3px; background: transparent; padding: 0; }
-  .key-tabs span { display: none; }
-  .key-tabs button { flex: auto; font-size: 12px; padding-inline: 8px; }
-  .key-tabs button[aria-pressed=true]:enabled { background: var(--bg-active); }
   .key-labels { display: none; }
   .key-editor footer { flex-wrap: wrap; }
 }
+.key-editor footer { position: sticky; bottom: 0; padding: 6px; background: var(--bg-elevated); }
 .key-editor select { display: block; margin-top: 4px; }

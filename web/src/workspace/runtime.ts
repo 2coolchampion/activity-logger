@@ -21,7 +21,7 @@ export function snapshot(root: HTMLElement) {
     end = field?.selectionEnd;
   const scroll = [
     ...root.querySelectorAll<HTMLElement>(
-      '.canvas-stage,.card-scroll,.peek,.workspace-dialog,[role=listbox],.workflow-surface',
+      '.canvas-stage,.card-scroll,.peek,.workspace-dialog,.palette-body,[role=listbox],.workflow-surface',
     ),
   ].map((el) => ({ el, x: el.scrollLeft, y: el.scrollTop }));
   return () => {

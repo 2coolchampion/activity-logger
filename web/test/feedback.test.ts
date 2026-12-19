@@ -1,0 +1,153 @@
+import { alongsidePicker, NearbyAlongside } from '../src/canvas/Alongside';
+import { expect, test, vi } from 'vitest';
+import { formatShortcut } from '../src/keys/shortcut';
+import { createElement, type ComponentProps } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { resolveKey } from '@activity-logger/core/workspace';
+import { actionRegistry, isPalettePage, splitAction, suspendCanvasMatches } from '../src/commands/actions';
+import { CommandPalette } from '../src/commands/CommandPalette';
+import { directory } from '../src/learn/seeds';
+import { snapshot } from '../src/workspace/runtime';
+import { defaults } from '../src/workspace/defaults';
+import { contextFor, keyOptions } from '../src/keys/context';
+import { selectionScroll, stageViewport } from '../src/canvas/viewport';
+import { summaries } from '../src/goals/goalNavigation';
+import { projectLibrary } from '../src/library/projection';
+import type { Library } from '../src/library/LibraryGate';
+import { readFileSync } from 'node:fs';
+
+function css(file: string) {
+  return readFileSync(new URL('../src/' + file + '.css', import.meta.url), 'utf8');
+}
+const palette = css('commands/palette');
+
+test('shortcut labels preserve stroke boundaries and platform-specific modifiers', () => {
+  expect(formatShortcut('Mod+Shift+A Alt+Enter', true)).toBe('⇧⌘A ⌥↵');
+  expect(formatShortcut('Ctrl+Meta+ArrowLeft', true)).toBe('⌃⌘←');
+  expect(formatShortcut('Mod+/ Escape', false)).toBe('Ctrl+/ Esc');
+  expect(formatShortcut('Mod+K Shift+Enter', false)).toBe('Ctrl+K Shift+Enter');
+});
+
+function render(mode: ComponentProps<typeof CommandPalette>['mode'], query = '', suspended = false) {
+  const { cards } = projectLibrary([{ kind: 'text', entity_id: 'a', revision: 1,
+    source_ids: [], status: 'ready', text: 'Journal' }]);
+  const registry = actionRegistry();
+  registry.registerAction(splitAction(() => {}, true));
+  return renderToStaticMarkup(createElement(CommandPalette, {
+    mode, draft: query, query, suspended, registry,
+    learn: { directory: directory(undefined), keysFor: () => [], launch() {}, liveReady: false },
+    library: { workspace: { partition: 'one', status: 'empty', records: [], diagnostics: [] } } as unknown as Library,
+    results: query ? [] : [...summaries(cards).values()],
+    picker: mode === 'Second note' ? 'Open a note side-by-side' : undefined,
+    alongside: () => true, select() {}, choose() {}, close() {}, dismiss() {}, change() {}, switchMode() {}, setDraft() {}, keysFor: () => [],
+  }));
+}
+
+test('the same fixed top, tabs, input and scrolling body serve empty and populated palette modes', () => {
+  for (const html of [render('Actions', 'f'), render('Actions', 'fa'), render('Search'), render('Search', 'missing'),
+    render('Keyboard Shortcuts'), render('Feature List / Changelog'), render('Second note')]) {
+    expect(html.match(/<dialog/g)).toHaveLength(1);
+    expect(html).toMatch(/Command palette.*palette-head.*palette-input.*palette-body/s);
+  }
+  expect(palette).toMatch(/Command palette.*\[open\][^}]*inset-block: 12dvh auto;[^}]*margin-block: 0;/);
+  expect(palette).toMatch(/\.palette-body [^}]*overflow-y: auto;[^}]*transition: height/);
+  expect(render('Keyboard Shortcuts')).toMatch(/key-tabs.*Filter shortcuts.*Record Quick Create/s);
+  expect(render('Feature List / Changelog')).toMatch(/By component.*By user flow.*Find a lesson.*Watch/s);
+});
+
+test('a demo suspends Features in place and restores the exact launch button and list offset', () => {
+  const html = render('Feature List / Changelog', '', true);
+  expect(html).toMatch(/data-suspended="true".*lesson-list.*Practice/s);
+  class Button { isConnected = true; focus = vi.fn(); }
+  const button = new Button();
+  const list = { isConnected: true, scrollTop: 629, scrollLeft: 0, scrollTo: vi.fn() };
+  const root = { isConnected: true, querySelectorAll: (selector: string) => selector.split(',').includes('.palette-body') ? [list] : [] };
+  vi.stubGlobal('HTMLElement', Button);
+  vi.stubGlobal('HTMLInputElement', class {});
+  vi.stubGlobal('HTMLTextAreaElement', class {});
+  vi.stubGlobal('document', { activeElement: button, getSelection: () => null });
+  try {
+    const restore = snapshot(root as unknown as HTMLElement);
+    list.scrollTop = 0;
+    restore();
+    expect(list.scrollTo).toHaveBeenCalledWith(0, 629);
+    expect(button.focus).toHaveBeenCalledWith({ preventScroll: true });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+test('child pages offer Back and isolate filters from result commands', () => {
+  for (const mode of ['Keyboard Shortcuts', 'Feature List / Changelog', 'Second note', 'Actions'] as const) {
+    expect(render(mode)).toContain(isPalettePage(mode) ? 'Back to Actions' : 'Close palette');
+    const context = contextFor(mode, true, false, 1, '', true, false);
+    const command = { run() {}, canRun: () => true };
+    const options = keyOptions({ ...context, editorFocused: true }, mode, defaults,
+      { 'result.open': command }, 'other', true, null, false);
+    expect(resolveKey({ key: 'Enter' }, options).action).toBe(context.paletteOpen ? 'result.open' : null);
+    expect(resolveKey({ key: 'Escape' }, options).action).toBe('layer.dismiss');
+  }
+});
+
+test('split command needs no prior selection and the second picker offers only direct opening', () => {
+  const registry = actionRegistry();
+  const open = vi.fn();
+  const remove = registry.registerAction(splitAction(open, true));
+  for (const term of ['side', 'side-by-side', 'split', 'alongside', 'two'])
+    expect(registry.match(term).map(row => row.label)).toEqual(['Open a note side-by-side']);
+  expect(registry.dispatch('alongside')).toBe(true);
+  expect(open).toHaveBeenCalledOnce();
+  remove();
+  registry.registerAction(splitAction(open, false));
+  expect(registry.match('side')).toEqual([]);
+  expect(render('Search')).toContain('Open alongside');
+  expect(render('Second note')).toContain('Journal');
+  expect(render('Second note')).not.toContain('Peek');
+});
+
+test('padded layout keeps fitting cards stationary and scrolls selections clear of both overlays', () => {
+  const view = stageViewport(1280, 720, { paddingTop: '72px', paddingBottom: '56px' });
+  expect(view.height).toBe(592);
+  expect(selectionScroll({ y: 16, height: 560 }, 0, view.height)).toBe(0);
+  expect(selectionScroll({ y: 500, height: 126 }, 0, view.height)).toBe(460);
+  expect(selectionScroll({ y: 500, height: 126 }, 460, view.height)).toBe(460);
+  expect(selectionScroll({ y: 16, height: 126 }, 460, view.height)).toBe(0);
+});
+
+test('active slots, selections, recording and lesson annotations cannot claim the keyboard ring', () => {
+  for (const sheet of [css('canvas/canvas'), palette, css('keys/keys'), css('learn/learn'), css('goals/workflow')]) {
+    for (const [, selector, rules] of sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+      if (/var\(--(?:focus-outline|accent-focus)\)/.test(rules)) expect(selector).toContain(':focus-visible');
+  }
+});
+
+test('nearby and picker actions admit only a different authorized source in a single spatial pane', () => {
+  const { cards } = projectLibrary(['a', 'b', 'c'].map(entity_id => ({
+    kind: 'text', entity_id, revision: 1, source_ids: [], status: 'ready', text: 'Note ' + entity_id,
+  })));
+  const rows = summaries(cards);
+  rows.set('c', { entityId: 'c', title: 'Something else', kind: 'condition' });
+  const split = alongsidePicker(['a'], rows, true);
+  expect(split.available).toBe(true);
+  expect(split.results(cards, '').map(row => row.entityId)).toEqual(['b']);
+  expect(split.results(cards, 'nothing')).toEqual([]);
+  const button = (id: string) => renderToStaticMarkup(createElement(NearbyAlongside, {
+    eligible: split.accepts(id), compact: false, open() {},
+  }));
+  expect(button('a')).toBe('');
+  expect(button('b')).toContain('Open alongside');
+  expect(button('c')).toBe('');
+  expect(split.accepts('withdrawn')).toBe(false);
+  expect(alongsidePicker(['a', 'b'], rows, true).available).toBe(false);
+  expect(alongsidePicker([], rows, true).available).toBe(false);
+  expect(alongsidePicker(['a'], rows, false).available).toBe(false);
+});
+
+test('canvas recommendations stay paused across lesson launch, Practice and Features restoration', () => {
+  const features = 'Feature List / Changelog';
+  expect(suspendCanvasMatches(null, '', false)).toBe(false);
+  for (const training of [true, false]) expect(suspendCanvasMatches(features, '', training)).toBe(true);
+  expect(suspendCanvasMatches('Keyboard Shortcuts', '', false)).toBe(true);
+  expect(suspendCanvasMatches('Search', 'forest', false)).toBe(false);
+  expect(suspendCanvasMatches('Second note', 'forest', false)).toBe(false);
+  expect(suspendCanvasMatches(features, 'forest', false)).toBe(false);
+  expect(suspendCanvasMatches(features, 'forest', true)).toBe(true);
+});

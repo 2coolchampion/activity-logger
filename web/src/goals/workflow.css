@@ -78,7 +78,7 @@
 .workflow-empty { position: absolute; inset: 43% 0 auto; text-align: center; pointer-events: none; color: var(--text-secondary); }
 .workflow > [role=status] { left: 16px; bottom: 70px; padding: 6px 14px; max-width: calc(100vw - 32px); }
 .goal-node { width: 200px; height: 88px; padding: 5px 10px; }
-.goal-node:is(:has(.node-open:focus-visible), [data-selected=true]) { outline: var(--focus-outline); }
+.goal-node:has(.node-open:focus-visible) { outline: var(--focus-outline); }
 .node-open {
   width: calc(100% - 18px);
   height: 44px;

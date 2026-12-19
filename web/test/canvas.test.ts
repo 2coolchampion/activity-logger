@@ -1,8 +1,11 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { summaries } from '../src/goals/goalNavigation';
 import { expect, test } from 'vitest';
 import { prepareAuthorizedCanvasItems } from '@activity-logger/core/layout';
 import { readPrivacy, togglePrivacy } from '../src/canvas/privacy';
 import { initialState as empty, navigate, escapeLayer } from '../src/canvas/navigation';
-import { peekPath } from '../src/canvas/PeekStack';
+import { peekPath, PeekStack } from '../src/canvas/PeekStack';
 
 const initialState = navigate(empty, { type: 'promote', id: 'field' });
 
@@ -95,4 +98,29 @@ test.each(['streamer', 'narrow'] as const)('%s redacts before a failing tab writ
 test('inaccessible tab storage starts masked and narrowed', () => {
   expect(readPrivacy(() => { throw new DOMException('Denied', 'SecurityError'); }))
     .toEqual({ streamer: true, narrow: true });
+});
+
+test('Peek offers Open alongside only for eligible sources and keeps regular promotion', () => {
+  const cards = prepareAuthorizedCanvasItems([{
+    kind: 'note', entityId: 'route', title: 'Route', traits: [], body: '', updatedAtMs: null, spans: [],
+  }], { streamerMode: false, scopes: ['graph:read'] });
+  const peek = (eligible: string) => renderToStaticMarkup(createElement(PeekStack, {
+    peeks: { path: ['route'], move() {}, open() {} },
+    items: [...summaries(cards).values()], children: () => null, promote() {},
+    alongside: (id: string) => id === eligible, openAlongside() {},
+  }));
+  expect(peek('route')).toContain('Open alongside');
+  expect(peek('route')).toContain('Promote to Center Focus');
+  expect(peek('other')).not.toContain('Open alongside');
+});
+
+test('each nested Peek has an accessible corner close and breadcrumb trail', () => {
+  const path = ['Road', 'Hill'];
+  const html = renderToStaticMarkup(createElement(PeekStack, {
+    peeks: { path, move() {}, open() {} },
+    items: path.map(title => ({ kind: 'text' as const, title, entityId: title })),
+    children: () => null, promote() {},
+  }));
+  expect(html.match(/class="card-close"[^>]*aria-label="Close Peek"/g)).toHaveLength(2);
+  expect(html).toContain('aria-label="Peek breadcrumbs"><button>Road</button><button>Hill</button>');
 });
