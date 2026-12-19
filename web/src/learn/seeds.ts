@@ -355,6 +355,19 @@ export const lessons = [
   lesson('layer', 'Leave a Peek', 'Return to the underlying search without clearing the query.', 'search', [
     { ...closePeek, input: 'pointer' },
   ]),
+  {
+    ...lesson(
+      'open-two-notes-side-by-side',
+      'Open two notes side-by-side',
+      'With one note open in center view, open Search and select a second note. Press Alt+Enter or click Alongside to see both notes side-by-side.',
+      'search',
+      [
+        { ...alongside, prompt: 'Click Open alongside to keep the first note in view.' },
+        { ...activate, prompt: 'Select the first note to focus it while both notes stay open.' },
+      ],
+    ),
+    released: '2026-12-19',
+  },
   lesson(
     'slots',
     'Canvas focus and slot replacement',

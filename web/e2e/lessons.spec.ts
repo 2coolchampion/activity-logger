@@ -58,6 +58,22 @@ test('directory groups, live shortcut filtering, reduced motion Watch and exact 
   await expect(host).toHaveCount(0);
   expect(await snapshot(page)).toEqual(before);
 });
+test('find and practice opening two notes side-by-side', async ({ page }) => {
+  await start(page);
+  const row = await library(page, 'Open two notes side-by-side');
+  for (const term of ['side-by-side', 'two notes', 'alongside', 'Alt+Enter']) {
+    await page.getByLabel('Find a lesson').fill(term);
+    await expect(row).toBeVisible();
+  }
+  await expect(row.getByText('Watch (Passive)')).toBeEnabled();
+  await row.getByText('Practice (Active)').click();
+  const host = page.locator('.demo-host');
+  await host.getByRole('option', { selected: true }).getByText('Open alongside').click();
+  await expect(host.locator('.center')).toHaveCount(2);
+  await expect(host).toContainText('Practice · 2 / 2');
+  await host.getByRole('button', { name: 'Itinerary' }).click();
+  await expect(host).toHaveCount(0);
+});
 test('only trusted target fills the sample, Escape restores the live view', async ({ page }) => {
   await start(page);
   const before = await snapshot(page);

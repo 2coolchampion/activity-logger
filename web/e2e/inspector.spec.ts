@@ -37,7 +37,11 @@ test('drills between portal results and individual matches without opening them'
   await expect(card).toContainText('Peek a search result');
   await expect(card).not.toContainText('Move through results');
   await expect(card).not.toContainText('Mouseless navigation');
-  await card.getByText('Practice (Active)').click();
+  await card
+    .getByRole('article')
+    .filter({ hasText: 'Open two notes side-by-side' })
+    .getByText('Practice (Active)')
+    .click();
   await page.keyboard.press('Escape');
   await expect(result).toBeVisible();
 });
