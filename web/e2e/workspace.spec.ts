@@ -147,6 +147,44 @@ test('promotion follows the active slot, last close survives refresh', async ({ 
   await expect(titles).toHaveCount(0);
 });
 
+test('the status pill clears both card footers on narrow and wide canvases', async ({ page }) => {
+  await start(page);
+  await searchFor(page, 'Bravo');
+  await page.getByLabel('Search canvas').press('Enter');
+  await searchFor(page, 'Charlie');
+  await page.getByLabel('Search canvas').press('Alt+Enter');
+  const footers = page.locator('.center .card-meta');
+  await expect(footers).toHaveCount(2);
+  for (const [width, height] of [[1440, 900], [1024, 768], [390, 820]]) {
+    await page.setViewportSize({ width, height });
+    const pill = (await page.locator('.status-pill').boundingBox())!;
+    await expect.poll(() => footers.evaluateAll(elements =>
+      Math.max(...elements.map(element => element.getBoundingClientRect().bottom)))).toBeLessThan(pill.y);
+  }
+});
+
+test('the circular close button follows within the corner and respects reduced motion', async ({ page }) => {
+  await start(page);
+  const frame = page.locator('.center');
+  const close = frame.locator('.card-close');
+  await frame.hover();
+  const card = (await frame.boundingBox())!;
+  const right = card.x + card.width;
+  const rest = (await close.boundingBox())!;
+  expect(rest.width).toBeCloseTo(30, 1);
+  expect(rest.height).toBeCloseTo(30, 1);
+  await page.mouse.move(right - 49, card.y + 48);
+  await expect(close).toHaveCSS('pointer-events', 'auto');
+  await expect.poll(async () => (await close.boundingBox())!.x).toBeLessThan(rest.x - 5);
+  const moved = (await close.boundingBox())!;
+  expect(moved.x).toBeGreaterThanOrEqual(right - 56);
+  expect(moved.y).toBeGreaterThan(rest.y);
+  expect(moved.y + moved.height).toBeLessThanOrEqual(card.y + 56);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.mouse.move(right - 42, card.y + 40);
+  await expect.poll(() => close.boundingBox()).toEqual(rest);
+});
+
 test('the close corner yields to text selection, scrolling and links, then accepts a blank click', async ({ page }) => {
   await start(page);
   const frame = page.locator('.center');

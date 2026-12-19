@@ -1,9 +1,16 @@
+import { Icon } from '../Icon';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { contextualLessons } from '@activity-logger/core/workspace';
 import { childrenOf, componentRef, mounted, parentOf, resolveTarget, type Target } from './registry';
 import { ComponentCard } from './ComponentCard';
 import type { Learning } from './FeatureList';
+
+export function inspectionBox(element: HTMLElement) {
+  const { left, top, width, height } = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  return { left, top, width, height, borderRadius: style.borderRadius, cornerShape: style.getPropertyValue('corner-shape') };
+}
 
 // Controls must join the topmost native dialog to remain interactive. Keep
 // the registered instances in their original tree, including portal children.
@@ -196,7 +203,6 @@ export function Inspector({ learn, active, bubbles, close, inspect, opened }: Pr
       document.body.classList.remove('inspecting');
     };
   });
-  const rect = target?.element.getBoundingClientRect();
   return createPortal(
     <div data-inspector="">
       {bubbles &&
@@ -219,19 +225,14 @@ export function Inspector({ learn, active, bubbles, close, inspect, opened }: Pr
         })}
       {active && (
         <>
-          {rect && (
-            <div
-              className="inspection-box"
-              style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
-            />
-          )}
+          {target && <div className="inspection-box" style={inspectionBox(target.element)} />}
           <nav
             className="inspect-tools"
             ref={componentRef('learn.inspector')}
             aria-label="Inspect UI Element"
           >
-            <button disabled={!parent} aria-label="Parent component" onClick={() => point(parent?.element)}>
-              ←
+            <button className="icon-button" disabled={!parent} aria-label="Parent component" onClick={() => point(parent?.element)}>
+              <Icon name="back" />
             </button>
             {target
               ? trail.map((row) => (
@@ -240,8 +241,8 @@ export function Inspector({ learn, active, bubbles, close, inspect, opened }: Pr
                   </button>
                 ))
               : 'Point at a control or press Tab'}
-            <button disabled={!child} aria-label="Child component" onClick={() => point(child?.element)}>
-              →
+            <button className="icon-button" disabled={!child} aria-label="Child component" onClick={() => point(child?.element)}>
+              <Icon name="forward" />
             </button>
             <button
               onClick={() => {

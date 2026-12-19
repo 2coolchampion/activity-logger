@@ -4,6 +4,7 @@
   gap: 10px;
   align-items: center;
   justify-self: center;
+  justify-content: start;
   width: min(520px, 100vw - 32px);
   height: 40px;
   margin: 16px auto;
@@ -27,13 +28,21 @@
   overscroll-behavior: contain;
   animation: appear var(--dur-slow) var(--ease-out-expo);
 }
+.workspace-dialog > header { margin-bottom: 12px; }
+.workspace-dialog > header h2 { overflow-wrap: anywhere; }
+.workspace-dialog > header .icon-button, .peek header .icon-button { color: var(--text-secondary); }
 .workspace-dialog::backdrop { background: rgb(0 0 0 / .22); }
 .workspace-dialog[aria-label="Command palette"][open] { display: flex; flex-direction: column; padding: 12px; }
-.palette-head { display: flex; align-items: center; justify-content: space-between; }
+.palette-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+.palette-head > button { padding-inline: 6px; }
+.palette-head > strong { padding-left: 10px; }
+.palette-help { margin-left: auto; }
 .mode-switch {
   display: grid;
   position: relative;
-  grid-template-columns: repeat(2, 92px);
+  width: min(190px, 100%);
+  min-width: 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   background: var(--bg-subtle);
   border-radius: var(--radius-pill);
   padding: 3px;
@@ -42,30 +51,33 @@
   content: '';
   position: absolute;
   inset: 3px auto 3px 3px;
-  width: 92px;
+  width: calc(50% - 3px);
   border-radius: inherit;
   background: var(--bg-elevated);
   box-shadow: 0 1px 3px var(--border-strong);
   transition: transform 220ms var(--ease-out-expo);
 }
 .mode-switch[data-mode=Actions]::before { transform: translateX(100%); }
-.mode-switch button { position: relative; border-radius: inherit; color: var(--text-secondary); }
+.mode-switch button { min-height: 34px; padding-inline: 6px; position: relative; border-radius: inherit; color: var(--text-secondary); }
 .mode-switch button[aria-pressed=true]:enabled { color: var(--text-primary); font-weight: 600; background: transparent; }
 .workspace-dialog [role=combobox] {
   background: transparent;
   border: none;
   border-bottom: 1px solid var(--border-hairline);
-  padding: 16px 10px;
+  padding: 14px 10px;
+  min-width: 0;
+  flex: none;
   font-size: 17px;
+  /* The active descendant carries the focus ring while the input owns the caret. */
   outline: none;
 }
-.workspace-dialog [role=combobox]:focus { border-color: var(--accent-focus-ring); }
-.workspace-dialog [role=listbox] { overflow-y: auto; margin-top: 6px; overscroll-behavior: contain; }
+.workspace-dialog [role=listbox] { overflow-y: auto; margin-top: 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; overscroll-behavior: contain; }
 .workspace-dialog [role=option] {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 10px;
+  padding: 8px 12px;
+  min-width: 0;
   min-height: 44px;
   border-radius: var(--radius-md);
   cursor: pointer;
@@ -73,13 +85,23 @@
 }
 [role=option]:hover { background: var(--bg-hover); }
 [role=option]:is([aria-selected=true],[data-checked=true],:active) { background: var(--bg-active); }
-[role=option][aria-selected=true] { box-shadow: inset 2px 0 var(--accent-focus); }
+[role=option]:is([aria-selected=true], :active) { box-shadow: inset 0 0 0 2px var(--accent-focus); }
+.result-group { padding: 9px 12px 4px; color: var(--text-secondary); font-size: 12px; font-weight: 600; letter-spacing: .01em; }
+[role=option] kbd { flex: none; }
 .option-text { flex: 1; min-width: 0; }
 .option-text span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .option-text small { display: block; }
-.check { width: 20px; color: var(--accent-focus); }
+.check { display: inline-flex; justify-content: center; width: 20px; flex: none; }
 [role=option] button { padding: 5px; font-size: 12px; color: var(--text-secondary); }
-.key-guide { padding: 10px 8px 0; }
+.key-guide { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 8px 0; }
+.key-guide:empty { display: none; }
+.key-guide span, .palette-entry [role=tooltip] { display: inline-flex; align-items: center; gap: 5px; }
+@media (max-width: 440px) {
+  .palette-head { font-size: 13px; flex-wrap: wrap; }
+  .palette-head .mode-switch { width: min(174px, 100% - 94px); }
+  .workspace-dialog [role=option] { gap: 3px; padding-inline: 8px; }
+  [role=option] button { padding-inline: 4px; }
+}
 .status-corner {
   position: fixed;
   left: calc(16px + env(safe-area-inset-left));
@@ -89,11 +111,11 @@
 .status-pill { border-radius: var(--radius-pill); display: flex; align-items: center; justify-content: center; height: 32px; min-width: 32px; gap: 6px; }
 .status-pill:enabled:hover { background: var(--bg-subtle); }
 .status-pill[aria-expanded=true] { border-color: var(--border-strong); }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
+.dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
 .dot[data-state=ok] { background: var(--status-ok); }
 .dot[data-state=offline] { background: var(--status-offline); }
 .status-popover, [role=tooltip] { position: absolute; bottom: 42px; left: 0; width: max-content; max-width: min(310px, 90vw); }
-.status-popover { padding: 14px; }
+.status-popover { padding: 14px; max-height: calc(100dvh - 90px); overflow: auto; }
 .status-popover p { color: var(--text-secondary); }
 [role=tooltip] {
   background: var(--text-primary);

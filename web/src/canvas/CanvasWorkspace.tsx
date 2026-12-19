@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { flushSync } from 'react-dom';
 import { rehearsal, type Rehearsal } from '../workspace/runtime';
 import { directory } from '../learn/seeds';
@@ -178,6 +179,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       resize({ width: el.clientWidth, height: el.clientHeight, chPx: ruler.current!.offsetWidth / 10 });
     });
     observer.observe(stage.current!);
+    observer.observe(ruler.current!);
     return () => observer.disconnect();
   }, []);
   useLayoutEffect(() => {
@@ -576,9 +578,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         return componentRef('palette.trigger', searchQuery ? 'filtered' : 'ready')(el);
       }} className="palette-trigger" aria-label="Search or run an action" aria-haspopup="dialog"
         onClick={() => show('Search')}>
-        <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
-          <circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 5 5"/>
-        </svg>
+        <Icon name="search" />
         <span>{searchQuery || 'Search or run an action'}</span>{keysFor('palette.search').map(key => <kbd key={key}>{key}</kbd>)}
       </button>
       <span role="tooltip">Actions {keysFor('palette.actions').map(key => <kbd key={key}>{key}</kbd>)}</span>

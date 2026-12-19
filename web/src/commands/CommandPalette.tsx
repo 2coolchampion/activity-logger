@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { badge, type Summary } from '../goals/goalNavigation';
@@ -38,7 +39,7 @@ export function Modal({ name, close, children }: { name: string; close: () => vo
       const r = event.currentTarget.getBoundingClientRect();
       if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) close();
     }}>
-    {name !== 'Command palette' && <header><h2>{name}</h2><button aria-label="Close dialog" onClick={close}>×</button></header>}
+    {name !== 'Command palette' && <header><h2>{name}</h2><button className="icon-button" aria-label="Close dialog" onClick={close}><Icon name="close" /></button></header>}
     {children}
   </dialog>;
 }
@@ -102,7 +103,7 @@ export function CommandPalette(props: Props) {
       {action && <>
         {action.defaultKeys.map(key => <kbd key={key}>{key}</kbd>)}
         {action.checked !== undefined && <span className="check" aria-label={action.checked ? 'On' : 'Off'}>
-          {action.checked && '✓'}</span>}
+          {action.checked && <Icon name="check" size={16} />}</span>}
       </>}
     </div>;
   });
@@ -113,7 +114,7 @@ export function CommandPalette(props: Props) {
           <button key={tab} aria-pressed={tab === mode} onClick={() => switchMode(tab)}>{tab}</button>)}
       </div>}
       {props.create && <button onClick={props.create}>Quick Create</button>}
-      {props.help && <button style={{ marginLeft: 'auto' }} onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help">?</button>}
+      {props.help && <button className="icon-button palette-help" onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help"><Icon name="help" /></button>}
       <button onClick={props.close} aria-label="Close palette"><kbd>Esc</kbd></button>
     </div>
     <input ref={el => {
@@ -140,11 +141,11 @@ export function CommandPalette(props: Props) {
     {!active && <p role="status">{search ? 'No matches' : 'No actions found'}</p>}
     <small className="key-guide">
       {search && active && !props.picker && <>
-        {props.keysFor('result.open').map(key => <span key={key}>{key} Open　</span>)}
-        {results[index]?.kind !== 'goal' && props.keysFor('result.peek').map(key => <span key={key}>{key} Peek　</span>)}
-        {alongside(active) && props.keysFor('result.alongside').map(key => <span key={key}>{key} Alongside</span>)}
+        {props.keysFor('result.open').map(key => <span key={key}><kbd>{key}</kbd> Open</span>)}
+        {results[index]?.kind !== 'goal' && props.keysFor('result.peek').map(key => <span key={key}><kbd>{key}</kbd> Peek</span>)}
+        {alongside(active) && props.keysFor('result.alongside').map(key => <span key={key}><kbd>{key}</kbd> Alongside</span>)}
       </>}
-      {!search && props.keysFor('palette.search').map(key => <span key={key}>{key} Search</span>)}
+      {!search && props.keysFor('palette.search').map(key => <span key={key}><kbd>{key}</kbd> Search</span>)}
     </small>
     {props.hints}
   </Modal>;

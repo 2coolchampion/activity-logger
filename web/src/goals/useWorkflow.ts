@@ -4,7 +4,7 @@ import type { Library } from '../library/LibraryGate';
 import type { Client } from '../library/client';
 import type { usePeeks } from '../canvas/PeekStack';
 import { back, drill, escapeWorkflow, summaries, workflow } from './goalNavigation';
-import { freeCell } from './geometry';
+import { columnStep, freeCell, width } from './geometry';
 import { writeEdge } from './writes';
 
 type Dialog = { type: 'remove'; member: GoalMember; links: GoalLink[] } |
@@ -103,7 +103,8 @@ export function useWorkflow(library: Library, masked: boolean, peeks: ReturnType
   }
   function attach(id: string) {
     if (!goalId || !rows.has(id) || memberIds.has(id) || goalId === id) return;
-    const point = freeCell(graph.members.map(m => m.props), Math.max(1, Math.min(3, Math.floor((innerWidth - 40) / 224))));
+    const columns = 1 + Math.floor((innerWidth - 80 - width) / columnStep);
+    const point = freeCell(graph.members.map(m => m.props), Math.max(1, Math.min(3, columns)));
     void save(api => writeEdge(api, { relation_type: 'goal_member', source_id: goalId, target_id: id,
       scope: 'entity:' + goalId, sort_order: graph.members.length, props: { v: 1, ...point } }));
   }

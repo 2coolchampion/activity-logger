@@ -39,7 +39,7 @@ export function QuickCreate(props: Props) {
   const label = kind === '#goal' ? 'Goal' : 'Condition';
   const available = library.online && library.actions.includes('entity_create');
   return <>
-    {(kind || (available && verifierFor(library.workspace, '#goal'))) && <div className="actions">
+    {(kind || (available && verifierFor(library.workspace, '#goal'))) && <div className="actions create-kinds">
       {([undefined, '#goal', '#condition'] as const).map(value =>
         <button key={value ?? 'text'} disabled={busy} aria-pressed={kind === value} onClick={() => {
           choose(value); setTitle(''); report(''); pending.current = undefined;

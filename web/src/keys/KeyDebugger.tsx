@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { componentRef } from '../learn/registry';
 import { useState } from 'react';
 import type { KeyContext } from '@activity-logger/core/workspace';
@@ -15,13 +16,13 @@ export function KeyDebugger({ context, events, close }: {
     } catch { setMessage('Clipboard unavailable'); }
   }
   return <aside ref={componentRef('keys.debugger')} className="key-debugger squircle-lg" aria-label="Context & Key Debugger">
-    <header><h3>Context &amp; Key Debugger</h3><button aria-label="Close debugger" onClick={close}>×</button></header>
+    <header><h3>Context &amp; Key Debugger</h3><button className="icon-button" aria-label="Close debugger" onClick={close}><Icon name="close" /></button></header>
     <div>{Object.entries(context).map(([key, value]) =>
       <code key={key} data-active={!!value}>{key} = {String(value)}</code>)}</div>
     <small>Recent keys · {events.length} / 100</small>
     <ol>{events.map((event, i) => <li key={i}>
-      <kbd>{event.chord}</kbd> {event.action ?? (event.prefix ? 'Prefix' : 'Unbound')}
-      <small>{event.consumed ? 'Consumed' : 'Passed through'}</small>
+      <span><kbd>{event.chord}</kbd> {event.action ?? (event.prefix ? 'Prefix' : 'Unbound')}
+      <small>{event.consumed ? 'Consumed' : 'Passed through'}</small></span>
       {event.blocked.map((item, j) => <div key={j}>{item.action} blocked by {item.reason}</div>)}
     </li>)}</ol>
     <button onClick={copy}>Copy redacted summary</button> <small>{message}</small>
