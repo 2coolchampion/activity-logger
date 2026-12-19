@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   availableBindings,
@@ -12,6 +13,7 @@ import { mac, modifier } from '../commands/CommandPalette';
 import { Keycaps } from '../keys/WhichKey';
 import { snapshot, type Rehearsal } from '../workspace/runtime';
 import { componentRef, resolveTarget, mounted } from './registry';
+import { inspectionBox } from './Inspector';
 import { createEngine } from './engine';
 import { practice, keyContext, sampleGoal, type Scene } from './sandbox';
 import { browserVoice, tutor } from './speech';
@@ -67,7 +69,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
   };
   const keys = plan[index];
   const dialog = useRef<HTMLDialogElement>(null);
-  const [rect, move] = useState<DOMRect>();
+  const [rect, move] = useState<ReturnType<typeof inspectionBox>>();
   const [missing, report] = useState('');
   const [narrate, toggle] = useState(false);
   const [silent, fallback] = useState(false);
@@ -113,7 +115,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
         run.pause();
         return;
       }
-      if (!retrieval) move(target.element.getBoundingClientRect());
+      if (!retrieval) move(inspectionBox(target.element));
     }
     measure();
     const observer = new MutationObserver(measure);
@@ -215,10 +217,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
       </div>
       {!retrieval && rect && (
         <>
-          <div
-            className="inspection-box"
-            style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
-          />
+          <div className="inspection-box" style={rect} />
           {passive && (
             <svg
               className="ghost-cursor"
@@ -230,7 +229,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
                   'translate(' + (rect.left + rect.width / 2) + 'px,' + (rect.top + rect.height / 2) + 'px)',
               }}
             >
-              <path d="M2 2L26 20L15 21L10 32Z" fill="var(--accent-focus)" stroke="white" strokeWidth="2" />
+              <path d="M2 2L26 20L15 21L10 32Z" fill="var(--text-primary)" stroke="var(--bg-elevated)" strokeWidth="2" />
             </svg>
           )}
         </>
@@ -314,7 +313,8 @@ function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
   return (
     <>
       <button className="palette-trigger" ref={componentRef('palette.trigger')}>
-        {canvas.query || 'Search or run an action'}
+        <Icon name="search" />
+        <span>{canvas.query || 'Search or run an action'}</span>
       </button>
       <div className="fixture-stage">
         {searching || palette === 'actions' ? (
@@ -359,10 +359,12 @@ function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
           </section>
         ) : peek ? (
           <section className="fixture-panel">
-            <button ref={componentRef('peek.panel')} aria-label="Close Peek">
-              ×
-            </button>
-            <h2>Peek · {rows[s.selection]}</h2>
+            <header>
+              <h2>Peek · {rows[s.selection]}</h2>
+              <button className="icon-button" ref={componentRef('peek.panel')} aria-label="Close Peek">
+                <Icon name="close" />
+              </button>
+            </header>
             <p>Jutros smo iznajmili čamac.</p>
           </section>
         ) : field ? (
@@ -378,8 +380,12 @@ function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
           </section>
         ) : s.depth ? (
           <section className="fixture-panel">
-            <h2>{s.depth === 1 ? sampleGoal : 'Packing list'}</h2>
-            <button ref={step.action === 'goal.back' ? componentRef('goal.canvas') : undefined}>Back</button>
+            <header>
+              <h2>{s.depth === 1 ? sampleGoal : 'Packing list'}</h2>
+              <button ref={step.action === 'goal.back' ? componentRef('goal.canvas') : undefined}>
+                <Icon name="back" /> Back
+              </button>
+            </header>
             {s.depth === 1 && (
               <>
                 <div className="fixture-nodes">
@@ -421,7 +427,7 @@ function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
                   aria-label="Close card"
                   ref={componentRef('canvas.close')}
                 >
-                  ×
+                  <Icon name="close" />
                 </button>
                 <p>Saturday · Walk to the lake</p>
               </section>

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { projectGoal, type GoalEdge, type GoalFrame } from '@activity-logger/core/workspace';
 import { back, drill, escapeWorkflow, summaries, workflow } from '../src/goals/goalNavigation';
-import { move, zoomAt, initialCamera, world, freeCell } from '../src/goals/geometry';
+import { connectorRoute, move, zoomAt, initialCamera, world, freeCell } from '../src/goals/geometry';
 import { contextFor } from '../src/keys/context';
 import { loadWorkspace, workspacePartition } from '../src/workspace/documents';
 import { specs } from '../src/workspace/defaults';
@@ -46,11 +46,49 @@ describe('Workflow navigation', () => {
     expect(move(anchor, 1e6, -1e6)).toEqual({ x: 100000, y: -100000 });
   });
 
+  it('joins facing edge centers with straight lines and centers the label in the gap', () => {
+    const first = { x: 0, y: 0 };
+    const next = { x: 416, y: 0 };
+    expect(connectorRoute(first, next)).toMatchObject({ path: 'M 200 44 L 416 44', x: 308, y: 44 });
+    expect(connectorRoute(next, first).path).toBe('M 416 44 L 200 44');
+    expect(connectorRoute(first, { x: 2, y: 176 }).path).toBe('M 100 88 L 102 176');
+    expect(connectorRoute(first, { x: 0, y: -176 }).path).toBe('M 100 0 L 100 -88');
+  });
+
+  it('rounds both steps and keeps the label at the midpoint when nodes move', () => {
+    const route = connectorRoute({ x: 0, y: 0 }, { x: 400, y: 60 });
+    expect(route).toMatchObject({ x: 300, y: 74 });
+    expect(route.path).toBe('M 200 44 L 290 44 Q 300 44 300 54 L 300 94 Q 300 104 310 104 L 400 104');
+    const vertical = connectorRoute({ x: 60, y: 200 }, { x: 0, y: 0 });
+    expect(vertical.path).toBe('M 160 200 L 160 154 Q 160 144 150 144 L 110 144 Q 100 144 100 134 L 100 88');
+  });
+
+  it('keeps links and labels clear of intervening nodes in rows and columns', () => {
+    const origin = { x: 0, y: 0 };
+    const row = connectorRoute(origin, { x: 832, y: 0 }, [{ x: 416, y: 0 }]);
+    expect(row.x).toBe(516);
+    expect(row.y).toBeLessThan(-22);
+    expect(row.path).toContain('M 200 44 L');
+    expect(row.path).toContain('L 832 44');
+    const column = connectorRoute(origin, { x: 0, y: 352 }, [{ x: 0, y: 176 }]);
+    expect(column.x).toBeGreaterThan(288);
+    expect(column.y).toBe(220);
+    expect(column.path).toContain('L 100 352');
+  });
+
+  it('attaches the label to a short saved link without covering either endpoint', () => {
+    const route = connectorRoute({ x: 0, y: 0 }, { x: 224, y: 0 });
+    expect(route.path).toBe('M 200 44 L 224 44');
+    expect(route.x).toBe(212);
+    expect(route.y).toBeLessThan(-22);
+    expect(route.leader).toBe(`M 212 44 L 212 ${route.y}`);
+  });
+
   it('fills free grid cells without overlapping manually moved cards', () => {
     const first = freeCell([]);
     expect(first).toEqual({ x: 0, y: 0 });
-    expect(freeCell([first])).toEqual({ x: 224, y: 0 });
-    expect(freeCell([{ x: 30, y: 0 }, { x: 448, y: 0 }])).toEqual({ x: 0, y: 112 });
+    expect(freeCell([first])).toEqual({ x: 416, y: 0 });
+    expect(freeCell([{ x: 30, y: 0 }, { x: 832, y: 0 }])).toEqual({ x: 0, y: 176 });
   });
 });
 

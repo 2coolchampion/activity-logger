@@ -1,13 +1,14 @@
+import { Icon } from '../Icon';
 import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef } from 'react';
 
 const interactive = 'a,button,input,select,textarea,summary,[contenteditable],[role=button],[tabindex],audio,video,img,canvas,svg,iframe';
 
 // Intersect actual line fragments, not the full-width block containing them.
-function obstructed(scroller: HTMLElement, box: DOMRect) {
+function obstructed(scroller: HTMLElement, ...boxes: DOMRect[]) {
   const clip = scroller.getBoundingClientRect();
-  const overlaps = (r: DOMRect) => Math.min(box.right, clip.right, r.right) > Math.max(box.left, clip.left, r.left)
-    && Math.min(box.bottom, clip.bottom, r.bottom) > Math.max(box.top, clip.top, r.top);
+  const overlaps = (r: DOMRect) => boxes.some(box => Math.min(box.right, clip.right, r.right) > Math.max(box.left, clip.left, r.left)
+    && Math.min(box.bottom, clip.bottom, r.bottom) > Math.max(box.top, clip.top, r.top));
   const range = document.createRange();
   const tree = document.createTreeWalker(scroller, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
@@ -34,9 +35,10 @@ export function CardClose({ title, close }: { title: string; close: () => void }
     const scroller = frame.querySelector<HTMLElement>('.card-scroll')!;
     let pressed: PointerEvent | null = null;
     let hover: PointerEvent | null = null;
-    let blocked: boolean | undefined;
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
     function hide() {
       button.removeAttribute('data-reveal');
+      button.style.removeProperty('transform');
       pressed = null;
     }
     function reset() {
@@ -44,7 +46,6 @@ export function CardClose({ title, close }: { title: string; close: () => void }
       hide();
     }
     function invalidate() {
-      blocked = undefined;
       // Scroll and layout notifications can follow the last pointer move.
       if (hover && !pressed) move(hover);
       else reset();
@@ -54,15 +55,28 @@ export function CardClose({ title, close }: { title: string; close: () => void }
     function check(event: PointerEvent) {
       const { clientX: x, clientY: y } = event;
       const bounds = frame.getBoundingClientRect();
-      if (event.pointerType === 'touch' || x < bounds.right - 40 || y > bounds.top + 40 ||
+      if (event.pointerType === 'touch' || x < bounds.right - 56 || y > bounds.top + 56 ||
         x > bounds.right || y < bounds.top || selected()) return false;
       button.style.pointerEvents = 'none';
       const beneath = document.elementFromPoint(x, y);
       button.style.removeProperty('pointer-events');
       if (!beneath || !frame.contains(beneath) || beneath.closest(interactive)) return false;
-      if (blocked === undefined || event.type !== 'pointermove')
-        blocked = obstructed(scroller, button.getBoundingClientRect());
-      return !blocked;
+      // Keep the whole circle inside the corner, even at the outermost pixel.
+      // offsetLeft/Top are the resting position, unaffected by the transition.
+      const left = bounds.left + frame.clientLeft + button.offsetLeft;
+      const top = bounds.top + frame.clientTop + button.offsetTop;
+      const size = button.offsetWidth;
+      const follow = (distance: number) => reduced.matches ? 0 : Math.max(-3, Math.min(18, distance * .7));
+      const dx = -follow(left + size / 2 - x);
+      const dy = follow(y - top - size / 2);
+      const current = button.getBoundingClientRect();
+      // Check the entire sweep before starting a transition. A line or link
+      // under either end (or between them) must stay selectable throughout.
+      const sweep = new DOMRect(Math.min(current.left, left + dx), Math.min(current.top, top + dy),
+        size + Math.abs(current.left - left - dx), size + Math.abs(current.top - top - dy));
+      if (obstructed(scroller, sweep, new DOMRect(x - .5, y - .5, 1, 1))) return false;
+      button.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+      return true;
     }
     function move(e: PointerEvent) {
       hover = e.buttons || e.pointerType === 'touch' ? null : e;
@@ -91,6 +105,7 @@ export function CardClose({ title, close }: { title: string; close: () => void }
     document.addEventListener('dragstart', reset, options);
     document.addEventListener('selectionchange', selection, options);
     document.fonts.addEventListener('loadingdone', invalidate, options);
+    reduced.addEventListener('change', invalidate, options);
     scroller.addEventListener('scroll', invalidate, options);
     scroller.addEventListener('load', invalidate, options);
     const resize = new ResizeObserver(invalidate);
@@ -102,6 +117,6 @@ export function CardClose({ title, close }: { title: string; close: () => void }
   return <button ref={el => {
     ref.current = el;
     return componentRef('canvas.close', button => button.hasAttribute('data-reveal') ? 'visible' : 'hidden')(el);
-  }} className="card-close squircle-sm" aria-label={'Close ' + title}
-    onClick={event => { if (!event.detail) close(); }}>×</button>;
+  }} className="card-close" aria-label={'Close ' + title}
+    onClick={event => { if (!event.detail) close(); }}><Icon name="close" /></button>;
 }

@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { componentRef } from '../learn/registry';
 import { availableBindings, lookupAction, type KeyOptions } from '@activity-logger/core/workspace';
 
@@ -10,7 +11,7 @@ export function WhichKey({ options, hide }: { options: KeyOptions; hide: () => v
   const groups = Map.groupBy(availableBindings(options), row => lookupAction(row.action)!.category);
   return <aside ref={componentRef('keys.help', options.prefix ? 'prefix' : 'open')} className="which-key squircle-lg" aria-label="Keybinding Help">
     <header><h3>{options.prefix ? <>Continue <kbd>{options.prefix.stroke}</kbd></> : 'Keybinding Help'}</h3>
-      <button onClick={hide} aria-label="Close keybinding help">×</button></header>
+      <button className="icon-button" onClick={hide} aria-label="Close keybinding help"><Icon name="close" /></button></header>
     <div>{Array.from(groups, ([category, rows]) => <section key={category}>
       <small>{category}</small>
       {rows.map(row => <div key={row.id}><span>{lookupAction(row.action)!.label}</span>

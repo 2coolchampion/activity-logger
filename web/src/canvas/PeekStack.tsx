@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Summary } from '../goals/goalNavigation';
@@ -53,7 +54,7 @@ export function PeekStack({ peeks, items, promote, children }: {
       <header>
         <div aria-label="Peek breadcrumbs">{items.slice(0, index + 1).map((crumb, i) =>
           <button key={i} onClick={() => peeks.move({ depth: i + 1 })}>{crumb.title}</button>)}</div>
-        <button aria-label="Close Peek" onClick={() => peeks.move('escape')}>×</button>
+        <button className="icon-button" aria-label="Close Peek" onClick={() => peeks.move('escape')}><Icon name="close" /></button>
       </header>
       <h2>{item.title}</h2>
       {children(item)}

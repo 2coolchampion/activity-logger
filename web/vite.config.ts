@@ -8,6 +8,7 @@ export const publicAssets = [
   '/icons/favicon-16.png', '/icons/favicon-32.png', '/icons/favicon-48.png',
   '/icons/apple-touch-icon-180.png', '/icons/app-192.png', '/icons/app-512.png',
   '/icons/app-maskable-192.png', '/icons/app-maskable-512.png',
+  '/fonts/Inter-Variable.woff2', '/fonts/Inter-Variable-Ext.woff2',
 ];
 
 export function shellVersion(assets: string[], read = (path: string) => readFileSync(new URL(path, import.meta.url))) {

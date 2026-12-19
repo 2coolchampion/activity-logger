@@ -249,7 +249,7 @@ test.describe('canonical Static Assets router', () => {
   const dist = fileURLToPath(new URL('../dist/', import.meta.url));
   const types: Record<string, string> = {
     '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
-    '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
+    '.woff2': 'font/woff2', '.png': 'image/png', '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
   };
   let origin: string;
   let assets: string[];
@@ -272,13 +272,14 @@ test.describe('canonical Static Assets router', () => {
     assets = JSON.parse(script.match(/self\.GRAPH_ASSETS=(\[.*?\]);/)![1]);
     expect(assets).not.toContain('/');
     expect(assets).not.toContain('/index.html');
-    expect(assets.slice(0, 10)).toEqual([
+    expect(assets.slice(0, 12)).toEqual([
       '/manifest.webmanifest', '/favicon.ico', '/icons/favicon-16.png', '/icons/favicon-32.png',
       '/icons/favicon-48.png', '/icons/apple-touch-icon-180.png', '/icons/app-192.png', '/icons/app-512.png',
       '/icons/app-maskable-192.png', '/icons/app-maskable-512.png',
+      '/fonts/Inter-Variable.woff2', '/fonts/Inter-Variable-Ext.woff2',
     ]);
     expect(new Set(assets).size).toBe(assets.length);
-    for (const path of assets.slice(10)) expect(path).toMatch(/^\/assets\/[^?]+\.(js|css)$/);
+    for (const path of assets.slice(12)) expect(path).toMatch(/^\/assets\/[^?]+\.(js|css)$/);
     await new Promise<void>((resolve, reject) => router.once('error', reject).listen(0, '127.0.0.1', resolve));
     const address = router.address();
     if (!address || typeof address === 'string') throw Error('Missing router port');
@@ -332,6 +333,9 @@ test.describe('canonical Static Assets router', () => {
       await expect(page).toHaveURL(origin + entry);
       await expect(page.locator('.status-pill')).toHaveAccessibleName('Offline · Cached copy');
     }
+    const loaded = await page.evaluate(async () =>
+      (await document.fonts.load('600 16px Inter', 'Čamac čćđšž')).map(face => face.status));
+    expect(loaded).toEqual(['loaded', 'loaded']);
     await checkOfflineSearch(page, state);
     expect(requests).toEqual([]);
     expect(state.apiRequests).toEqual([]);

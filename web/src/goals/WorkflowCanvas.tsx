@@ -1,3 +1,4 @@
+import { Icon } from '../Icon';
 import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState, type PointerEvent } from 'react';
 import { GoalLinkProps, type GoalMember } from '@activity-logger/core/workspace';
@@ -29,7 +30,11 @@ function Editor({ flow }: { flow: Workflow }) {
   </Modal>;
   const { edge } = dialog;
   return <Modal name={edge.revision ? 'Edit connector' : 'New connector'} close={close}>
-    <p>{name(edge.source_id)} → {name(edge.target_id)}</p>
+    <p className="connector-endpoints">
+      <span>{name(edge.source_id)}</span>
+      <span className="sr-only">to</span><Icon name="forward" size={16} />
+      <span>{name(edge.target_id)}</span>
+    </p>
     <form className="library-form" onSubmit={event => {
       event.preventDefault();
       const fields = new FormData(event.currentTarget);
@@ -133,6 +138,7 @@ export default function WorkflowCanvas({ flow, library, picker, peek }: {
     const active = drag.current;
     if (active && active.type !== 'pan' && (readOnly || !flow.memberIds.has(active.member.target_id))) finish(true);
   }, [readOnly, flow.memberIds]);
+  const displayTitle = title?.value ?? goal.title;
   return <section ref={componentRef('goal.canvas', members.length ? 'selected' : 'empty')} className="workflow" aria-label="Workflow Graph Canvas">
     <div className="workflow-surface" ref={surface} tabIndex={-1}
       style={{ backgroundSize: 20 * zoom + 'px ' + 20 * zoom + 'px', backgroundPosition: panX + 'px ' + panY + 'px' }}
@@ -169,11 +175,12 @@ export default function WorkflowCanvas({ flow, library, picker, peek }: {
       </div>
     </div>
     <header className="workflow-heading">
-      <button aria-label="Back" onClick={() => flow.leave()}>←</button>
-      <div>
-        {flow.stack.length > 1 && <nav aria-label="Goal breadcrumbs">{flow.stack.slice(0, -1).map(f =>
-          <button key={f.goalId} onClick={() => flow.leave(f.goalId)}>{rows.get(f.goalId)?.title}</button>)}</nav>}
-        <input aria-label="Goal title" value={title?.value ?? goal.title} maxLength={120} readOnly={!writable}
+      <button className="icon-button" aria-label="Back" onClick={() => flow.leave()}><Icon name="back" size={20} /></button>
+      {flow.stack.length > 1 && <nav aria-label="Goal breadcrumbs">{flow.stack.slice(0, -1).map(f =>
+        <button key={f.goalId} onClick={() => flow.leave(f.goalId)}>{rows.get(f.goalId)?.title}</button>)}</nav>}
+      <div className="goal-title">
+        <span aria-hidden="true">{displayTitle || ' '}</span>
+        <input aria-label="Goal title" value={displayTitle} maxLength={120} readOnly={!writable}
           onChange={e => setTitle({ value: e.target.value, revision: title?.revision ?? goal.revision })}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return;
@@ -189,9 +196,9 @@ export default function WorkflowCanvas({ flow, library, picker, peek }: {
       </div>
     </header>
     <div className="workflow-tools">
-      <button aria-label="Zoom out" onClick={() => zoomBy(.8)}>−</button>
+      <button className="icon-button" aria-label="Zoom out" onClick={() => zoomBy(.8)}><Icon name="minus" /></button>
       <span>{Math.round(zoom * 100)}%</span>
-      <button aria-label="Zoom in" onClick={() => zoomBy(1.25)}>+</button>
+      <button className="icon-button" aria-label="Zoom in" onClick={() => zoomBy(1.25)}><Icon name="plus" /></button>
       <button onClick={() => patch(initialCamera)}>Reset View</button>
       {!readOnly && <button className="primary" disabled={!writable} onClick={() => picker()}>Add to Workflow</button>}
     </div>
