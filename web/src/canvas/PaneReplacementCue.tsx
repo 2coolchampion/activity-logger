@@ -32,11 +32,3 @@ export function previewHover(change: (id?: string) => void) {
     cancel,
   };
 }
-
-export function PaneReplacementCue({ visible }: { visible: boolean }) {
-  return (
-    <span aria-hidden="true" className="replacement-cue" data-visible={visible}>
-      Click to <span className="replace-word">replace</span>
-    </span>
-  );
-}

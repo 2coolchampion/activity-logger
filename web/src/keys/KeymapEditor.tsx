@@ -250,12 +250,12 @@ export function KeymapEditor({ library, close: onClose, category, filter, resetF
       })}
     </fieldset>
     {error && <div role="alert">{error}</div>}
-    <footer>
+    <div className="key-actions" role="group" aria-label="Shortcut changes">
       <button disabled={busy} onClick={() => { update(defaults.bindings); resetFilters(); }}>Reset all</button>
-      {!!errors.length && <button onClick={() => jump(errors[0].path)}>{errors.length} issues · {errors[0].code}</button>}
+      {!!errors.length && <button className="key-issues" onClick={() => jump(errors[0].path)}>{errors.length} issues · {errors[0].code}</button>}
       <button disabled={busy || !!errors.length || stale} className="primary" onClick={save}>
         {busy ? 'Saving…' : synced ? draft ? 'Publish' : 'Save' : 'Save on this device'}
       </button>
-    </footer>
+    </div>
   </div>;
 }

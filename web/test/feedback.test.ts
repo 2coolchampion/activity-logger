@@ -1,5 +1,5 @@
 import { ActivePanelIndicator, cornerGeometry } from '../src/canvas/ActivePanelIndicator';
-import { PaneReplacementCue, previewHover, replacementTarget } from '../src/canvas/PaneReplacementCue';
+import { previewHover, replacementTarget } from '../src/canvas/PaneReplacementCue';
 import { initialState, navigate } from '../src/canvas/navigation';
 import { alongsidePicker, AlongsideButton } from '../src/canvas/Alongside';
 import { expect, test, vi } from 'vitest';
@@ -51,13 +51,39 @@ test('the same fixed top, tabs, input and scrolling body serve empty and populat
   for (const html of [render('Actions', 'f'), render('Actions', 'fa'), render('Search'), render('Search', 'missing'),
     render('Keyboard Shortcuts'), render('Feature List / Changelog'), render('Second note')]) {
     expect(html.match(/<dialog/g)).toHaveLength(1);
-    expect(html).toMatch(/Command palette.*palette-search.*<svg.*palette-input.*card-close.*palette-head.*palette-body/s);
+    const top = html.split('palette-head')[0];
+    expect(top).toMatch(/Command palette.*palette-search.*<svg.*palette-input.*card-close.*palette-effects.*<canvas.*search-glint.*search-caret/s);
+    expect(top.match(/class="palette-input"/g)).toHaveLength(1);
+    expect(top).not.toContain('<kbd>');
+    expect(html).toContain('palette-body');
   }
   expect(palette).toMatch(/Command palette.*\[open\][^}]*inset-block: 12dvh auto;[^}]*margin-block: 0;/);
   expect(palette).toMatch(/\.palette-body [^}]*overflow-y: auto;[^}]*transition: height/);
   expect(render('Search', 'missing')).toMatch(/No matches.*palette-body" data-empty="true"/s);
-  expect(render('Keyboard Shortcuts')).toMatch(/Filter shortcuts.*key-tabs.*Record Quick Create/s);
+  expect(render('Keyboard Shortcuts')).toMatch(/Filter shortcuts.*Workspace.*Help.*Record Quick Create/s);
   expect(render('Feature List / Changelog')).toMatch(/Find a lesson.*By component.*By user flow.*Watch/s);
+});
+
+test('each tab group has one floating surface and one sliding selection', () => {
+  for (const mode of ['Search', 'Actions', 'Feature List / Changelog', 'Keyboard Shortcuts'] as const) {
+    const header = render(mode).split('palette-head')[1].split('palette-body')[0];
+    expect(header.match(/class="palette-tabs"/g)).toHaveLength(1);
+    expect(header.match(/class="palette-indicator"/g)).toHaveLength(1);
+    expect(header.match(/aria-pressed="true"/g)).toHaveLength(1);
+    expect(header).not.toContain('mode-switch');
+  }
+  expect(render('Second note')).not.toContain('palette-tabs');
+  expect(palette).toMatch(/\.palette-indicator \{[^}]*transition: transform [^}]*width /);
+  expect(palette).toMatch(/prefers-reduced-motion: reduce[^@]*\.palette-indicator \{ transition: none/);
+});
+
+test('shortcut actions float over the list with an accessible reset and device save', () => {
+  const html = render('Keyboard Shortcuts');
+  expect(html).toMatch(/class="key-actions" role="group" aria-label="Shortcut changes">\s*<button[^>]*>Reset all<\/button><button[^>]*>Save on this device<\/button>/);
+  const styles = css('keys/keys');
+  expect(styles).toMatch(/\.key-actions \{[^}]*position: sticky;[^}]*bottom: var\(--action-inset\);[^}]*pointer-events: none/);
+  expect(styles).toMatch(/\.key-actions button \{[^}]*pointer-events: auto/);
+  expect(styles).not.toMatch(/\.key-actions \{[^}]*background: (?!transparent)/);
 });
 
 test('a demo suspends Features in place and restores the exact launch button and list offset', () => {
@@ -120,7 +146,7 @@ test('padded layout keeps fitting cards stationary and scrolls selections clear 
 test('active slots, selections, recording and lesson annotations cannot claim the keyboard ring', () => {
   for (const sheet of [css('canvas/canvas'), palette, css('keys/keys'), css('learn/learn'), css('goals/workflow')]) {
     for (const [, selector, rules] of sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g))
-      if (/var\(--(?:focus-outline|accent-focus)\)/.test(rules) && !['.panel-handles', '.replace-word'].includes(selector.trim()))
+      if (/var\(--(?:focus-outline|accent-focus)\)/.test(rules) && selector.trim() !== '.panel-handles')
         expect(selector).toContain(':focus-visible');
   }
 });
@@ -171,8 +197,8 @@ test('palette children request wider layouts with a fixed gap above the anchored
   expect(palette).toMatch(/Command palette.*\[open\][^}]*gap: 10px;[^}]*background: transparent/);
   expect(palette).toMatch(/body:has.*palette-trigger[^}]*opacity: 0/);
   expect(render('Search').split('palette-head')[0]).not.toContain('<kbd>');
-  expect(css('keys/keys')).toMatch(/key-tabs\) \{ --palette-width: 840px/);
-  expect(css('learn/learn')).toMatch(/feature-tabs\) \{ --palette-width: 720px/);
+  expect(palette).toMatch(/shortcuts.*--palette-width: 840px/);
+  expect(palette).toMatch(/features.*--palette-width: 720px/);
 });
 
 test('replacement cue follows the active slot for new candidates only, including during Search', () => {
@@ -185,13 +211,12 @@ test('replacement cue follows the active slot for new candidates only, including
   expect(replacementTarget(pair, 'c')).toBe('b');
   const left = navigate(pair, { type: 'activate', id: 'a' });
   expect(replacementTarget(navigate(left, { type: 'query', value: 'c' }), 'c')).toBe('a');
-  expect(renderToStaticMarkup(createElement(PaneReplacementCue, { visible: false }))).toContain('data-visible="false"');
-  const sheet = css('canvas/canvas');
-  const pill = renderToStaticMarkup(createElement(PaneReplacementCue, { visible: true }));
-  expect(pill).toContain('Click to <span class="replace-word">replace</span></span>');
-  expect(sheet).toMatch(/\.replace-word \{ color: var\(--accent-focus\)/);
-  expect(sheet.match(/\.replacement-cue \{[^}]*\}/)?.[0]).not.toMatch(/blur|filter|inset:/);
-  expect(sheet).toMatch(/prefers-reduced-motion: reduce\) \{\s*\.replacement-cue[^}]*transition: none/);
+  const handles = renderToStaticMarkup(createElement(ActivePanelIndicator, {
+    isActive: true, paneCount: 2, replacing: replacementTarget(left, 'c') === 'a',
+  }));
+  expect(handles.match(/stroke-dasharray="126 126"/g)).toHaveLength(4);
+  expect(handles).not.toMatch(/Click to|replace/i);
+  expect(css('canvas/canvas')).not.toMatch(/replacement-cue|replace-word/);
 });
 
 test('the shared split button highlights the appended right slot and reveals its accessible label', () => {

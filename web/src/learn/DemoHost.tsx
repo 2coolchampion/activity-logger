@@ -1,4 +1,6 @@
-import { PaneReplacementCue, replacementTarget } from '../canvas/PaneReplacementCue';
+import { ActivePanelIndicator } from '../canvas/ActivePanelIndicator';
+import { replacementTarget } from '../canvas/PaneReplacementCue';
+import { PaletteTabs } from '../commands/PaletteTabs';
 import { PaletteCloseControl } from '../commands/PaletteCloseControl';
 import { Icon } from '../Icon';
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -334,7 +336,8 @@ function Fixture({ scene: s, step, passive }: { scene: Scene; step: LessonStep; 
             {canvas.focusIds.map(name => (
               <div key={name} className="squircle-lg">
                 {name}
-                <PaneReplacementCue visible={replacementTarget(canvas, rows[s.selection]) === name} />
+                <ActivePanelIndicator isActive={canvas.activeId === name} paneCount={canvas.focusIds.length}
+                  replacing={replacementTarget(canvas, rows[s.selection]) === name} />
               </div>
             ))}
           </div>
@@ -342,14 +345,11 @@ function Fixture({ scene: s, step, passive }: { scene: Scene; step: LessonStep; 
         {searching || palette === 'actions' ? (
           <section className="fixture-panel workspace-dialog">
             <PaletteCloseControl back={false} close={() => {}} />
-            <div className="mode-switch" data-mode={searching ? 'Search' : 'Actions'}>
-              <button aria-pressed={searching}>Search</button>
-              <button
-                aria-pressed={!searching}
-                ref={step.action === 'palette.actions' ? componentRef('palette.actions') : undefined}
-              >
-                Actions
-              </button>
+            <div className="palette-head">
+              <PaletteTabs label="Palette mode" options={['Search', 'Actions']}
+                selected={searching ? 'Search' : 'Actions'}
+                buttonRef={name => name === 'Actions' && step.action === 'palette.actions'
+                  ? componentRef('palette.actions') : undefined} />
             </div>
             {searching ? (
               <>

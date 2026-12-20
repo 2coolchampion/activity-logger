@@ -72,16 +72,56 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
   box-shadow: var(--shadow-floating);
   border-radius: var(--radius-pill);
 }
-.palette-search {
+.palette-search { position: relative; flex: 0 0 48px; }
+.palette-controls {
   display: flex;
   align-items: center;
   position: relative;
-  flex: 0 0 48px;
+  height: 100%;
   gap: 10px;
   padding: 0 56px 0 16px;
   color: var(--text-secondary);
 }
 .palette-search:focus-within { border-color: var(--border-strong); }
+.palette-effects {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  user-select: none;
+  font-size: 17px;
+}
+.palette-effects canvas, .search-glint, .search-clip { position: absolute; inset: 0; }
+.palette-effects canvas { width: 100%; height: 100%; border-radius: inherit; }
+.search-glint {
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid #449aff;
+  box-shadow: inset 0 0 8px #479aff32, 0 0 8px #479aff24;
+  opacity: 0;
+}
+.search-clip { overflow: hidden; white-space: pre; }
+.search-clip > * { position: absolute; inset: 0 auto 0 0; margin: auto 0; width: max-content; height: max-content; }
+.search-ruler { visibility: hidden; }
+.search-caret { height: 1.15em; width: 1.5px; background: var(--text-primary); border-radius: 1px; opacity: 0; }
+.palette-search:has(.palette-effects[data-caret]) .palette-input { caret-color: transparent; }
+.search-crest {
+  color: transparent;
+  background: linear-gradient(90deg, transparent calc(var(--x) - 21px), #348dff calc(var(--x) - 3px),
+    #348dff calc(var(--x) + 3px), transparent calc(var(--x) + 21px));
+  background-clip: text;
+}
+.search-crest::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(40px 24px at calc(var(--x) + var(--wake)) 50%, #439fff, transparent);
+  background-clip: text;
+  filter: blur(3px);
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .palette-effects { display: none; }
+}
 .palette-body {
   border-radius: var(--radius-xl);
   overflow-y: auto;
@@ -100,36 +140,50 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 }
 .palette-content { display: flow-root; padding: 9px; }
 .palette-content .lesson-list { padding: 10px; }
-.palette-head .feature-tabs { width: min(280px, 100%); }
-.palette-head .feature-tabs button { font-size: clamp(11px, 3vw, 14px); white-space: nowrap; padding: 2px; }
-
-.palette-head { display: flex; flex: 0 0 42px; width: fit-content; max-width: 100%; padding: 0 2px; align-items: center; justify-content: space-between; gap: 4px; }
+.workspace-dialog:has(> .palette-head[data-page=features]) { --palette-width: 720px; }
+.workspace-dialog:has(> .palette-head[data-page=shortcuts]) { --palette-width: 840px; }
+.palette-head {
+  --tab-radius: 12px;
+  --tab-inset: 4px;
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: fit-content;
+  max-width: 100%;
+  gap: 4px;
+  padding: var(--tab-inset);
+  border-radius: calc(var(--tab-radius) + var(--tab-inset) + 1px);
+}
 .palette-head > button { padding-inline: 6px; }
-.palette-head > strong { padding-inline: 14px; }
+.palette-head > strong { padding-inline: 14px; line-height: 32px; }
 .palette-help { margin-left: auto; }
-.mode-switch {
-  display: grid;
+.palette-tabs {
+  display: flex;
   position: relative;
-  width: min(190px, 100%);
   min-width: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  background: var(--bg-subtle);
-  border-radius: var(--radius-pill);
-  padding: 3px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
-.mode-switch::before {
-  content: '';
+.palette-indicator {
   position: absolute;
-  inset: 3px auto 3px 3px;
-  width: calc(50% - 3px);
-  border-radius: inherit;
-  background: var(--bg-elevated);
-  box-shadow: 0 1px 3px var(--border-strong);
-  transition: transform 220ms var(--ease-out-expo);
+  inset: 0 auto 0 0;
+  background: var(--bg-active);
+  border-radius: var(--tab-radius);
+  pointer-events: none;
+  transition: transform 220ms var(--ease-out-expo), width 220ms var(--ease-out-expo);
 }
-.mode-switch[data-mode=Actions]::before { transform: translateX(100%); }
-.mode-switch button { min-height: 34px; padding-inline: 6px; position: relative; border-radius: inherit; color: var(--text-secondary); }
-.mode-switch button[aria-pressed=true]:enabled { color: var(--text-primary); font-weight: 600; background: transparent; }
+.palette-tabs button {
+  position: relative;
+  flex: none;
+  white-space: nowrap;
+  min-height: 32px;
+  color: var(--text-secondary);
+  border-radius: var(--tab-radius);
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.palette-tabs button[aria-pressed=true]:enabled { background: transparent; color: var(--text-primary); font-weight: 600; }
+.palette-tabs button:focus-visible { outline-offset: -2px; }
 .workspace-dialog .palette-input {
   flex: 1;
   min-width: 0;
@@ -170,7 +224,6 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 .key-guide span { display: inline-flex; align-items: center; gap: 5px; }
 @media (max-width: 440px) {
   .palette-head { font-size: 13px; }
-  .palette-head .mode-switch:not(.feature-tabs) { width: 174px; }
   .workspace-dialog [role=option] { gap: 3px; padding-inline: 8px; }
   [role=option] button { padding-inline: 4px; }
 }
@@ -205,6 +258,7 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 @keyframes appear { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) {
   .workspace-dialog { animation: none; }
+  .palette-indicator { transition: none; }
   .workspace-dialog[aria-label="Command palette"][open], .palette-body { transition: none; }
   [role=tooltip] { transform: none; }
 }

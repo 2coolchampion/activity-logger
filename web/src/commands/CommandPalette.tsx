@@ -9,6 +9,7 @@ import { FeatureList, type Learning } from '../learn/FeatureList';
 import { categories, KeymapEditor } from '../keys/KeymapEditor';
 import type { Library } from '../library/LibraryGate';
 import { AlongsideButton } from '../canvas/Alongside';
+import { PaletteTabs } from './PaletteTabs';
 import { PaletteSearchInput } from './PaletteSearchInput';
 import { PaletteCloseControl } from './PaletteCloseControl';
 import './palette.css';
@@ -209,7 +210,7 @@ export function CommandPalette(props: Props) {
     </div>;
   });
   return <Modal name="Command palette" close={props.close} suspended={props.suspended}>
-    <PaletteSearchInput icon={<Icon name="search" />}
+    <PaletteSearchInput
       closeControl={<PaletteCloseControl back={panel || mode === 'Second note'} close={props.close} />}
       ref={el => {
         input.current = el;
@@ -229,17 +230,13 @@ export function CommandPalette(props: Props) {
         if (search) props.change(event.target.value);
         else setDraft(event.target.value);
       }} />
-    <div className="palette-head">
-      {features ? <div className="mode-switch feature-tabs" data-mode={flows ? 'Actions' : 'Search'}>
-        <button aria-pressed={!flows} onClick={() => group(false)}>By component</button>
-        <button aria-pressed={flows} onClick={() => group(true)}>By user flow</button>
-      </div> : shortcuts ? <div className="key-tabs">
-        {categories.map(name => <button key={name} aria-pressed={category === name}
-          onClick={() => setCategory(name)}>{name}</button>)}
-      </div> : props.picker ? <strong>{props.picker}</strong> : <div className="mode-switch" data-mode={mode}>
-        {(['Search', 'Actions'] as const).map(tab =>
-          <button key={tab} aria-pressed={tab === mode} onClick={() => switchMode(tab)}>{tab}</button>)}
-      </div>}
+    <div className="palette-head" data-page={features ? 'features' : shortcuts ? 'shortcuts' : undefined}>
+      {features ? <PaletteTabs label="Group features" options={['By component', 'By user flow']}
+        selected={flows ? 'By user flow' : 'By component'} onChange={name => group(name === 'By user flow')} /> :
+        shortcuts ? <PaletteTabs label="Shortcut category" options={categories} selected={category} onChange={setCategory} /> :
+        props.picker ? <strong>{props.picker}</strong> :
+        <PaletteTabs<Mode> label="Palette mode" options={['Search', 'Actions']}
+          selected={search ? 'Search' : 'Actions'} onChange={switchMode} />}
       {props.create && <button onClick={props.create}>Quick Create</button>}
       {empty && <small role="status">{search ? 'No matches' : 'No actions found'}</small>}
       {props.help && <button className="icon-button palette-help" onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help"><Icon name="help" /></button>}

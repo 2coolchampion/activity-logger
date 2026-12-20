@@ -44,7 +44,7 @@ import { formatShortcut } from '../keys/shortcut';
 import { selectionScroll, stageViewport } from './viewport';
 import { alongsidePicker, AlongsideButton } from './Alongside';
 import { ActivePanelIndicator } from './ActivePanelIndicator';
-import { PaneReplacementCue, previewHover, replacementTarget } from './PaneReplacementCue';
+import { previewHover, replacementTarget } from './PaneReplacementCue';
 import './canvas.css';
 
 const WorkflowCanvas = lazy(() => import('../goals/WorkflowCanvas'));
@@ -59,7 +59,6 @@ function CenterPane({ placement, isActive, paneCount, replacing, activate, child
     className="canvas-tile center squircle-lg" style={position(placement)}
     onPointerDownCapture={activate} onFocusCapture={activate}>
     {children}
-    <PaneReplacementCue visible={replacing} />
     <ActivePanelIndicator isActive={isActive} paneCount={paneCount} replacing={replacing} />
   </section>;
 }
