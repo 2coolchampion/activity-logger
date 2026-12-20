@@ -44,34 +44,23 @@ import { formatShortcut } from '../keys/shortcut';
 import { selectionScroll, stageViewport } from './viewport';
 import { alongsidePicker, AlongsideButton } from './Alongside';
 import { ActivePanelIndicator } from './ActivePanelIndicator';
-import { PaneReplacementCue, replacementTarget } from './PaneReplacementCue';
+import { PaneReplacementCue, previewHover, replacementTarget } from './PaneReplacementCue';
 import './canvas.css';
 
 const WorkflowCanvas = lazy(() => import('../goals/WorkflowCanvas'));
 function position(p: LayoutPlacement): CSSProperties {
   return { transform: `translate3d(${p.x}px, ${p.y}px, 0)`, width: p.width, height: p.height, zIndex: p.z };
 }
-function CenterPane({ placement, isActive, paneCount, slotIndex, replacing, activate, children }: {
-  placement: LayoutPlacement; isActive: boolean; paneCount: number; slotIndex: number;
+function CenterPane({ placement, isActive, paneCount, replacing, activate, children }: {
+  placement: LayoutPlacement; isActive: boolean; paneCount: number;
   replacing: boolean; activate: () => void; children: ReactNode;
 }) {
-  const cardRef = useRef<HTMLElement>(null);
-  const panel = { cardRef, isActive, paneCount, slotIndex, replacing, geometry() {
-    const card = cardRef.current;
-    if (!card) return;
-    const style = getComputedStyle(card);
-    const radius = parseFloat(style.borderTopLeftRadius);
-    return { bounds: card.getBoundingClientRect(), hovered: card.matches(':hover'), radius, innerRadius: Math.max(0, radius - parseFloat(style.borderLeftWidth)) };
-  }};
-  return <section ref={element => {
-    cardRef.current = element;
-    return componentRef('canvas.card', isActive ? 'active' : 'focused')(element);
-  }} data-entity={placement.entityId} data-slot="center" data-active={isActive}
+  return <section ref={componentRef('canvas.card', isActive ? 'active' : 'focused')} data-entity={placement.entityId} data-slot="center" data-active={isActive}
     className="canvas-tile center squircle-lg" style={position(placement)}
     onPointerDownCapture={activate} onFocusCapture={activate}>
     {children}
-    <PaneReplacementCue visible={replacing} panel={panel} />
-    <ActivePanelIndicator {...panel} />
+    <PaneReplacementCue visible={replacing} />
+    <ActivePanelIndicator isActive={isActive} paneCount={paneCount} replacing={replacing} />
   </section>;
 }
 
@@ -128,6 +117,11 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const [actionQuery, setActionQuery] = useState('');
   const [actionId, selectAction] = useState<string>();
   const [hoveredPreviewId, hoverPreview] = useState<string>();
+  const hover = useMemo(() => previewHover(hoverPreview), []);
+  useLayoutEffect(() => {
+    hover.clear();
+    return hover.cancel;
+  }, [hover, activeId, focusIds, overlay, mode, masked, training, inspect]);
   const [secondQuery, searchSecond] = useState('');
   const [secondId, selectSecond] = useState<string>();
   const second = overlay === 'Second note';
@@ -230,7 +224,6 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     show(next);
   }
   useLayoutEffect(() => {
-    hoverPreview(undefined);
     if (!second) {
       searchSecond('');
       selectSecond(undefined);
@@ -441,7 +434,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   const extent = placements.reduce((end, p) => Math.max(end, p.y + p.height + 16), 0);
 
   useCanvasPresence({
-    state: graphOpen ? initialState : state, masked, peek: graphOpen ? undefined : peeks.path.at(-1),
+    state: graphOpen ? initialState : state, masked, peek: graphOpen ? undefined : peeks.path[peeks.active],
     graph: graphOpen ? new Map() : byId, workflow: graphOpen,
     enabled: !training && library.actions.includes('read_skill'),
     visible: [...(layoutMode === 'focus' ? centers : []), ...visible].map(p => p.entityId),
@@ -578,13 +571,14 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   // Virtualized previews can unmount before a pointerleave event arrives.
   const nearby = hoveredPreviewId && visible.some(p => p.slot === 'periphery' && p.entityId === hoveredPreviewId);
   useLayoutEffect(() => {
-    if (!nearby) hoverPreview(undefined);
-  }, [nearby]);
+    if (!nearby) hover.clear();
+  }, [nearby, hover]);
   const preview = previewSearch ? current : !overlay && mode === 'focus' && nearby ? hoveredPreviewId : undefined;
   const target = permitted && !graphOpen && !training && !inspect && preview && flow.rows.get(preview)?.kind === 'source'
     ? replacementTarget(state, preview) : null;
   const card = !graphOpen && mode === 'focus' && !!activeId && byId.has(activeId);
-  function choose(id: string, how: 'promote' | 'peek' | 'alongside') {
+  function choose(id: string, how: 'promote' | 'peek' | 'alongside', origin?: HTMLElement) {
+    hover.clear();
     const row = flow.rows.get(id);
     if (!row || ((second || how === 'alongside') && !alongside(id))) return;
     closeOverlay();
@@ -592,7 +586,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     if (flow.picker?.from) flow.connect(flow.picker.from, id);
     else if (flow.picker) flow.attach(id);
     else if (row.kind === 'goal') openGoal(id);
-    else if (how === 'peek' || row.kind !== 'source') peeks.open(id);
+    else if (how === 'peek' || row.kind !== 'source') peeks.open(id, origin);
     else promote(id, how === 'alongside');
   }
   const layer = escapeLayer(state, !!overlay, peeks.path.length);
@@ -619,7 +613,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
   });
   commands['goal.back'] = { canRun: () => graphOpen, run: () => flow.leave() };
   commands['goal.open'] = { canRun: () => !masked && !!library.workspace, run: () => {
-    const id = peeks.path.at(-1) ?? flow.frame?.selectedId;
+    const id = peeks.path[peeks.active] ?? flow.frame?.selectedId;
     if (id && flow.rows.get(id)?.kind === 'goal') flow.enter(id, id);
     else filter('#goal');
   } };
@@ -653,7 +647,7 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
     {graphOpen && flow.goal && <Suspense fallback={<p role="status">Opening Workflow…</p>}>
       <WorkflowCanvas key={flow.goal.entityId} flow={flow} library={library} picker={beginPicker} peek={peeks.open} />
     </Suspense>}
-    <div className="canvas-stage" inert={graphOpen} ref={el => {
+    <div className="canvas-stage" onPointerDownCapture={hover.clear} inert={graphOpen} ref={el => {
       stage.current = el;
       return componentRef('canvas', query ? 'search' : activeId ? 'focused' : 'empty')(el);
     }} data-mode={mode} data-ready={!!history && viewport.width > 0}
@@ -672,12 +666,12 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
       <span className="canvas-ruler" ref={ruler} />
       <div className="canvas-plane" style={{ height: extent }}>
         <div hidden={layoutMode !== 'focus'}>
-          {centers.map((p, slotIndex) => {
+          {centers.map(p => {
             const item = byId.get(p.entityId)!;
             const activate = () => dispatch({ type: 'activate', id: p.entityId });
             const close = () => closeCard(p.entityId);
             return <CenterPane key={p.entityId} placement={p} activate={activate} isActive={activeId === p.entityId}
-              paneCount={centers.length} slotIndex={slotIndex} replacing={target === p.entityId}>
+              paneCount={centers.length} replacing={target === p.entityId}>
               <CardClose title={item.title} close={close} />
               <div className="card-scroll" onScroll={e => offsets.current.set(p.entityId, e.currentTarget.scrollTop)}>
                 {content(item, true)}
@@ -697,13 +691,16 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
           const group = p.groupKey && first.get(p.entityId);
           return <div key={item.entityId} className={'canvas-tile ' + p.lod} style={position(p)}
             data-edge={p.x < viewport.width / 2 ? 'left' : 'right'}
-            onPointerEnter={event => { if (event.pointerType !== 'touch' && p.slot === 'periphery') hoverPreview(item.entityId); }}
-            onPointerLeave={() => hoverPreview(undefined)}
+            onPointerEnter={event => {
+              if (event.pointerType !== 'touch' && p.slot === 'periphery' && replacementTarget(state, item.entityId)
+                  && flow.rows.get(item.entityId)?.kind === 'source') hover.enter(item.entityId);
+            }}
+            onPointerLeave={() => hover.leave(item.entityId)}
             data-slot={p.slot} data-lod={p.lod} data-entity={item.entityId}>
             {group && <h2>#{group.key} · {group.entityIds.length}</h2>}
             <button className="tile-open" data-active={active === p} title={p.lod === 'candy' ? item.title : undefined}
               onClick={() => choose(p.entityId, 'promote')}
-              onContextMenu={e => { e.preventDefault(); choose(item.entityId, 'peek'); }}>
+              onContextMenu={e => { e.preventDefault(); choose(item.entityId, 'peek', e.currentTarget); }}>
               {p.lod === 'candy' ? <>
                 {sticker(item)}
                 <span className="sr-only">{item.title}</span>
@@ -767,6 +764,6 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         canRestore={() => library.canRestore(training.partition)} exit={exitDemo} />
     </DemoBoundary>}
     {onboarding.live && !masked && !training && <Banner live={onboarding.live} stop={onboarding.stop}
-      view={{ flow, canvas: state, peek: peeks.path.at(-1), overlay, help: !!keys.hints, debug: !!keys.events, online }} />}
+      view={{ flow, canvas: state, peek: peeks.path[peeks.active], overlay, help: !!keys.hints, debug: !!keys.events, online }} />}
   </>;
 }
