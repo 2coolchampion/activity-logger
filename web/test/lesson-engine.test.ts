@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   actionCatalog,
   availableBindings,
@@ -103,7 +103,11 @@ it('pauses Watch, ignores cancelled callbacks, and requires the correct postcond
   const broken = createEngine(row, 'active', { ...adapter, execute: () => undefined });
   broken.start();
   broken.input(broken.read(), 'query.fill');
-  expect(broken.read().phase).toBe('cancelled');
+  expect(broken.read().phase).toBe('failed');
+  const stopped = createEngine(row, 'active', adapter);
+  stopped.start();
+  stopped.cancel();
+  expect(stopped.read().phase).toBe('cancelled');
 });
 it('never reads edited text aloud, tolerates missing voices and cancels playback', () => {
   const voice = { getVoices: vi.fn(() => [] as string[]), speak: vi.fn(), cancel: vi.fn() };
@@ -178,7 +182,7 @@ it('rewinds exactly once on injected failure, without replaying the action or sa
   run.start();
   run.input(run.read(), 'create.fill');
   run.cancel();
-  expect(phases.slice(-2)).toEqual(['rewind', 'cancelled']);
+  expect(phases.slice(-2)).toEqual(['rewind', 'failed']);
   expect(phases.filter((p) => p === 'rewind')).toHaveLength(1);
 });
 
@@ -212,4 +216,89 @@ it('restores focus, caret and both scroll axes without rehydrating detached cont
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+describe('Watch narration', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    return () => { vi.useRealTimers(); };
+  });
+  function watch(slug = 'related') {
+    const row = lesson(slug);
+    const adapter = practice(row);
+    const run = createEngine(row, 'passive', adapter);
+    const voice = { getVoices: () => ['local'], speak: vi.fn(), cancel: vi.fn() };
+    const fallback = vi.fn();
+    run.start();
+    run.narrate(tutor(voice), fallback);
+    return { run, adapter, voice, fallback };
+  }
+
+  it('waits for both the minimum dwell and narration before performing each action', () => {
+    const { run, voice, adapter } = watch('open-two-notes-side-by-side');
+    vi.advanceTimersByTime(5000);
+    expect(adapter.read().canvas.focusIds).toHaveLength(1);
+    voice.speak.mock.calls[0][1](true);
+    expect(adapter.read().canvas.focusIds).toHaveLength(2);
+    vi.advanceTimersByTime(1800);
+    voice.speak.mock.calls[1][1](true);
+    vi.advanceTimersByTime(2999);
+    expect(run.read().phase).toBe('awaitingInput');
+    vi.advanceTimersByTime(1);
+    expect(run.read().phase).toBe('next');
+    run.dispose();
+  });
+
+  it('cancels stalled narration and continues silently after late callbacks', () => {
+    const { run, voice, fallback } = watch();
+    run.pause();
+    run.resume();
+    run.replay();
+    expect(voice.cancel).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(3000);
+    voice.speak.mock.calls[0][1](false);
+    voice.speak.mock.calls[1][1](true);
+    expect(run.read().phase).toBe('awaitingInput');
+    vi.advanceTimersByTime(12000);
+    expect(voice.cancel).toHaveBeenCalledTimes(3);
+    expect(fallback).toHaveBeenLastCalledWith(true);
+    expect(run.read().phase).toBe('next');
+    vi.advanceTimersByTime(1800);
+    expect(run.read().phase).toBe('complete');
+  });
+
+  it.each(['skip', 'cancel', 'dispose'] as const)('Watch stops speech immediately on %s', (action) => {
+    const { run, voice, fallback } = watch();
+    vi.advanceTimersByTime(4000);
+    run[action]();
+    expect(voice.cancel).toHaveBeenCalledTimes(1);
+    const frame = run.read();
+    voice.speak.mock.calls[0][1](false);
+    expect(run.read()).toBe(frame);
+    expect(fallback).not.toHaveBeenCalledWith(true);
+    run.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['error', 'unavailable', 'disabled'])('keeps the usual silent dwell when voice is %s', (reason) => {
+    const row = lesson('related');
+    const run = createEngine(row, 'passive', practice(row));
+    const voice = {
+      getVoices: () => reason === 'unavailable' ? [] : ['local'],
+      speak: vi.fn(),
+      cancel: vi.fn(),
+    };
+    const fallback = vi.fn();
+    run.start();
+    vi.advanceTimersByTime(2000);
+    run.narrate(tutor(voice), fallback);
+    if (reason === 'error') voice.speak.mock.calls[0][1](false);
+    if (reason === 'disabled') run.narrate(undefined, fallback);
+    expect(fallback).toHaveBeenLastCalledWith(reason !== 'disabled');
+    vi.advanceTimersByTime(999);
+    expect(run.read().phase).toBe('awaitingInput');
+    vi.advanceTimersByTime(1);
+    expect(run.read().phase).toBe('next');
+    run.dispose();
+  });
 });

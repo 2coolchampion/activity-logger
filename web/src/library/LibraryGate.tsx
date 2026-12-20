@@ -14,7 +14,7 @@ import './library.css';
 
 const key = 'canvas-library-session';
 const pendingLogout = 'canvas-library-logout';
-type State = LibrarySnapshot & { searchPartition?: string; actions: string[]; online: boolean; refreshing: boolean };
+type State = LibrarySnapshot & { canDraftText?: boolean; searchPartition?: string; actions: string[]; online: boolean; refreshing: boolean };
 type PullStatus = 'checking' | 'failed' | 'ready';
 export const PullStatusContext = createContext<PullStatus>('ready');
 export type Library = State & ReturnType<typeof projectLibrary> & {
@@ -342,7 +342,8 @@ export function connect(db: IDBDatabase, publish: (state?: State) => void, notic
         authorizedPartition = restored.workspace?.partition;
         cached.workspace = restored.workspace;
         cached.draft = restored.draft;
-        const state = { ...cached, offline: undefined, online: false, actions: [], refreshing: false };
+        const state = { ...cached, offline: undefined, online: false, actions: [], refreshing: false,
+          canDraftText: restored.canDraftText };
         // Lexical search need not wait for integrity checks.
         statusChanged('ready');
         show(state);

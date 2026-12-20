@@ -359,7 +359,7 @@ export const lessons = [
     ...lesson(
       'open-two-notes-side-by-side',
       'Open two notes side-by-side',
-      'With one note open in center view, open Search and select a second note. Press Alt+Enter or click Alongside to see both notes side-by-side.',
+      'With one note open, choose Alongside in Search or use Open a note side-by-side in Actions.',
       'search',
       [
         { ...alongside, prompt: 'Click Open alongside to keep the first note in view.' },

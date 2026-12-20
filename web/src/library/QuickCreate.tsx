@@ -1,3 +1,5 @@
+import { FlatSelect } from './FlatSelect';
+import { PageText } from './PageText';
 import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { ActionConflictError } from '@activity-logger/core';
@@ -154,8 +156,8 @@ function SourceForm({ library, files = [], done, member }: Props) {
     <fieldset disabled={busy}>
       {kind === 'media' ? <p>{file?.name || 'Select an image or recording.'}
         <button type="button" onClick={() => { edit(); setFile(undefined); setKind('text'); }}>Use text</button></p>
-        : !lookup && <textarea data-initial="" aria-label={kind === 'text' ? 'Source text' : 'Ordered turns · JSON array'}
-          rows={6} required value={body} onChange={e => { edit(); setBody(e.target.value); }}
+        : !lookup && <PageText data-initial="" aria-label={kind === 'text' ? 'Source text' : 'Ordered turns · JSON array'}
+          required value={body} onChange={e => { edit(); setBody(e.target.value); }}
           maxLength={kind === 'text' ? 131072 : undefined}
           placeholder={kind === 'conversation' ? '[{"id":"t1","role":"user","text":"Hello"}]' : 'Write a note, paste or drop a file…'} />}
       {!member && <><label className="file-picker">Attach file<input aria-label="Original file" type="file"
@@ -163,17 +165,12 @@ function SourceForm({ library, files = [], done, member }: Props) {
         onChange={e => { attach(Array.from(e.target.files ?? [])); e.target.value = ''; }} /></label>
       <details>
         <summary>Advanced</summary>
-        <label>Source type<select value={kind} onChange={e => { edit(); setName(''); setKind(e.target.value); }}>
-          <option value="text">Text</option>
-          <option value="conversation">Conversation</option>
-          <option value="media">Image or voice</option>
-          {library.actions.includes('text_read') && library.workspace?.choices && <option value="existing">Existing graph text</option>}
-        </select></label>
-        {lookup ? <label>Existing text<select required value={name} onChange={e => { edit(); setName(e.target.value); }}>
-          <option value="">Choose text</option>
-          {library.workspace?.choices?.filter(row => row.kind !== 'entity').map(row =>
-            <option key={row.entity_id} value={row.entity_id}>{row.title}</option>)}
-        </select></label> : <label>Source name<input value={name} maxLength={256}
+        <FlatSelect label="Source type" value={kind} change={value => { edit(); setName(''); setKind(value); }}
+          options={[{value:'text',label:'Text'}, {value:'conversation',label:'Conversation'}, {value:'media',label:'Image or voice'},
+            ...library.actions.includes('text_read') && library.workspace?.choices ? [{value:'existing',label:'Existing graph text'}] : []]} />
+        {lookup ? <FlatSelect label="Existing text" value={name} change={value => { edit(); setName(value); }}
+          options={[{value:'',label:'Choose text'}, ...(library.workspace?.choices ?? []).filter(row => row.kind !== 'entity')
+            .map(row => ({value:row.entity_id,label:row.title}))]} /> : <label>Source name<input value={name} maxLength={256}
           placeholder="Generated automatically" onChange={e => { edit(); setName(e.target.value); }} /></label>}
         {!lookup && <>
           <label>Version<input value={version} maxLength={256} required onChange={e => { edit(); setVersion(e.target.value); }} /></label>

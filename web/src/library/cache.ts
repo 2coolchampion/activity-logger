@@ -91,7 +91,9 @@ export function restoreWorkspace(snapshot: LibrarySnapshot) {
         workspace.choices = saved.choices.filter(row => row && typeof row.entity_id === 'string' &&
           typeof row.title === 'string' && row.title.length <= 240 && ['text', 'code', 'entity'].includes(row.kind));
     }
-    return { workspace, draft: validDraft(snapshot.draft, workspace) };
+    return { workspace, draft: validDraft(snapshot.draft, workspace),
+      // Local drafts may remain editable offline. Never restore live actions.
+      canDraftText: actions.includes('import_text') };
   } catch { return {}; }
 }
 

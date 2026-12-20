@@ -3,13 +3,14 @@ import { useEffect, useState } from 'react';
 import type { Phase2Item } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { MemoryIconEditor } from './Candy';
+import { InlineEditor } from './InlineEditor';
 import { Media } from './Media';
 import { failure } from './client';
 import { facets, facetToken, title } from './projection';
 
-type Props = { library: Library; masked: boolean; open: (id: string) => void; filter: (value: string) => void };
+type Props = { center?: boolean; library: Library; masked: boolean; open: (id: string) => void; filter: (value: string) => void };
 
-export function SourceContent({ library, item, masked, open, filter }: Props & { item: Phase2Item }) {
+export function SourceContent({ center, library, item, masked, open, filter }: Props & { item: Phase2Item }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [children, setChildren] = useState<string[]>();
@@ -25,9 +26,16 @@ export function SourceContent({ library, item, masked, open, filter }: Props & {
     return () => { valid = false; };
   }, [library, masked, item]);
   const sources = (children ?? item.source_ids).flatMap(id => library.byId.get(id) ?? []);
+  // Stream-backed projections without a versioned source cannot be imported in place.
+  const canDraft = library.actions.includes('import_text') || (!library.online && library.canDraftText);
+  const editable = center && !masked && !library.refreshing && item.kind === 'text' && canDraft &&
+    item.source_id && item.captured_at ? { source_id: item.source_id, captured_at: item.captured_at,
+      revision: item.revision, text: item.text } : undefined;
   return <article className="library-source">
+    {center && !editable && <h2>{title(item)}</h2>}
     {!masked && (item.kind === 'voice' || item.kind === 'image') && <Media library={library} item={item} />}
-    {item.text && item.text !== title(item) && <p className="protected">{item.text}</p>}
+    {editable ? <InlineEditor key={library.session + item.entity_id} library={library} note={editable} heading={title(item)} /> :
+      item.text && item.text !== title(item) && <p className="protected">{item.text}</p>}
     {item.visual && <div className="actions">{facets(item).map(value =>
       <button key={value} onClick={() => filter('#' + facetToken(value))}>{value}</button>)}</div>}
     {!!sources.length && <div className="source-links">

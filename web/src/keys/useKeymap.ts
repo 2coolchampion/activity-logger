@@ -1,11 +1,11 @@
 import { useLayoutEffect, useState } from 'react';
 import {
-  eventChord, prefixTimeoutMs, resolveKey, type KeyContext,
+  eventChord, prefixTimeoutMs, type KeyContext,
   type KeyOptions, type KeyPrefix, type KeymapConfig,
 } from '@activity-logger/core/workspace';
 import type { KeyCommands, Overlay } from '../commands/actions';
-import { mac } from '../commands/CommandPalette';
-import { editing, eventContext, keyOptions, recordTrace, type Trace } from './context';
+import { mac } from './shortcut';
+import { editing, eventContext, keyOptions, recordTrace, resolveWorkspaceKey, type Trace } from './context';
 import './keys.css';
 
 export function useKeymap(base: KeyContext, overlay: Overlay, config: KeymapConfig,
@@ -52,13 +52,15 @@ export function useKeymap(base: KeyContext, overlay: Overlay, config: KeymapConf
   useLayoutEffect(() => {
     function keydown(event: KeyboardEvent) {
       if (base.demoActive || base.inspectorActive) return;
-      if (event.keyCode === 229 || event.isComposing || event.defaultPrevented) return;
-      if (!eventChord(event)) {
+      if (event.target instanceof Element && event.target.closest('.inline-editor textarea')) return;
+      if (event.isComposing || event.defaultPrevented) return;
+      if (event.keyCode === 229 && !(event.altKey && /^Key[A-Z]$/.test(event.code) && !editing(event.target))) return;
+      if (!eventChord(event, mac() ? 'mac' : 'other')) {
         if (event.key === 'Dead' || event.getModifierState('AltGraph')) setPrefix(null);
         return;
       }
       const snapshot = eventContext(base, event);
-      const result = resolveKey(event, options(snapshot.context, snapshot.query));
+      const result = resolveWorkspaceKey(event, options(snapshot.context, snapshot.query), overlay);
       const dismiss = result.action === 'layer.dismiss';
       if (dismiss && !prefix && !frozen && !commands['layer.dismiss']?.canRun()) {
         result.action = null;
@@ -68,6 +70,7 @@ export function useKeymap(base: KeyContext, overlay: Overlay, config: KeymapConf
       setPrefix(result.prefix);
       if (!result.consumed) return;
       event.preventDefault();
+      event.stopPropagation();
       if (result.action) {
         freeze(undefined);
         if (dismiss && (prefix || frozen)) return;

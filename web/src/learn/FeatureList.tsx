@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { lookupAction, type FeatureLesson } from '@activity-logger/core/workspace';
 import type { Directory } from './seeds';
 import { supported } from './sandbox';
@@ -33,7 +32,11 @@ export function LessonButtons({ lesson, learn }: { lesson: FeatureLesson; learn:
           key={mode}
           disabled={mode === 'active' && !bound}
           className={i === 0 ? 'primary' : ''}
-          onClick={() => launch(lesson, mode)}
+          onClick={event => {
+            // Safari doesn't focus clicked buttons. Snapshot the exact launch control.
+            event.currentTarget.focus({ preventScroll: true });
+            launch(lesson, mode);
+          }}
         >
           {mode === 'passive' ? 'Watch (Passive)' : 'Practice (Active)'}
         </button>
@@ -55,9 +58,7 @@ export function Shortcuts({ actions, keysFor }: { actions: string[]; keysFor: Le
     </div>
   );
 }
-export function FeatureList({ learn }: { learn: Learning }) {
-  const [flows, group] = useState(false);
-  const [filter, search] = useState('');
+export function FeatureList({ learn, flows, filter }: { learn: Learning; flows: boolean; filter: string }) {
   const {
     directory: { documents, rows },
     keysFor,
@@ -68,7 +69,7 @@ export function FeatureList({ learn }: { learn: Learning }) {
       ? [
           row.title,
           row.summary,
-          ...row.steps.flatMap((s) => keysFor(s.action)),
+          ...row.steps.flatMap((s) => [...keysFor(s.action), ...(lookupAction(s.action)?.defaultKeys ?? [])]),
           ...row.components.flatMap((id) => [documents.get(id)?.title, documents.get(id)?.why]),
         ]
           .join(' ')
@@ -90,24 +91,6 @@ export function FeatureList({ learn }: { learn: Learning }) {
   );
   return (
     <section className="lesson-list" ref={componentRef('learn.list')}>
-      <div className="lesson-filter">
-        <div className="mode-switch" data-mode={flows ? 'Actions' : 'Search'}>
-          <button aria-pressed={!flows} onClick={() => group(false)}>
-            By component
-          </button>
-          <button aria-pressed={flows} onClick={() => group(true)}>
-            By user flow
-          </button>
-        </div>
-        <input
-          type="search"
-          data-initial=""
-          aria-label="Find a lesson"
-          placeholder="Search features or shortcuts"
-          value={filter}
-          onChange={(e) => search(e.target.value)}
-        />
-      </div>
       <p>
         {flows
           ? 'Follow a workflow from start to finish. Onboarding saves your work.'

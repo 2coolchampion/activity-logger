@@ -30,7 +30,8 @@ test('Canvas imports ordered chat turns, persists Memory Icon and retrieves the 
   await page.keyboard.press('Escape');
   await action(page, 'Quick Create');
   await page.getByText('Advanced', { exact: true }).click();
-  await page.getByLabel('Source type').selectOption('conversation');
+  await page.getByRole('combobox', { name: 'Source type' }).click();
+  await page.getByRole('option', { name: 'Conversation' }).click();
   await page.getByLabel('Source name').fill('River trip');
   await page.getByLabel(/Ordered turns/).fill(JSON.stringify(turns));
   const imported = page.waitForResponse('**/v2/actions/import_chat');

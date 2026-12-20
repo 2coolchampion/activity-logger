@@ -1,17 +1,18 @@
-import { Icon } from '../Icon';
+import { formatShortcut } from './shortcut';
+import { CardClose } from '../canvas/CardClose';
 import { componentRef } from '../learn/registry';
 import { availableBindings, lookupAction, type KeyOptions } from '@activity-logger/core/workspace';
 
 export function Keycaps({ keys }: { keys: string[] }) {
   return <span className="keycaps">{keys.map((key, index) =>
-    <kbd key={index}>{key === 'Escape' ? 'Esc' : key}</kbd>)}</span>;
+    <kbd key={index}>{formatShortcut(key)}</kbd>)}</span>;
 }
 
 export function WhichKey({ options, hide }: { options: KeyOptions; hide: () => void }) {
   const groups = Map.groupBy(availableBindings(options), row => lookupAction(row.action)!.category);
   return <aside ref={componentRef('keys.help', options.prefix ? 'prefix' : 'open')} className="which-key squircle-lg" aria-label="Keybinding Help">
-    <header><h3>{options.prefix ? <>Continue <kbd>{options.prefix.stroke}</kbd></> : 'Keybinding Help'}</h3>
-      <button className="icon-button" onClick={hide} aria-label="Close keybinding help"><Icon name="close" /></button></header>
+    <CardClose panel title="keybinding help" close={hide} />
+    <header><h3>{options.prefix ? <>Continue <kbd>{formatShortcut(options.prefix.stroke)}</kbd></> : 'Keybinding Help'}</h3></header>
     <div>{Array.from(groups, ([category, rows]) => <section key={category}>
       <small>{category}</small>
       {rows.map(row => <div key={row.id}><span>{lookupAction(row.action)!.label}</span>

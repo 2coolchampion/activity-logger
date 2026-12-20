@@ -193,7 +193,7 @@ export function Banner({ live, view, stop }: { live: Live; view: View; stop: () 
   const layer = useLayer();
   const frame = useSyncExternalStore(live.run.subscribe, live.run.read);
   useLayoutEffect(() => {
-    if (frame.phase === 'cancelled') stop();
+    if (frame.phase === 'cancelled' || frame.phase === 'failed') stop();
     else if (frame.phase !== 'complete') live.observe(view);
   });
   const done = frame.phase === 'complete';

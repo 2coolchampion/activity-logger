@@ -1,3 +1,7 @@
+import { ActivePanelIndicator } from '../canvas/ActivePanelIndicator';
+import { replacementTarget } from '../canvas/PaneReplacementCue';
+import { PaletteTabs } from '../commands/PaletteTabs';
+import { PaletteCloseControl } from '../commands/PaletteCloseControl';
 import { Icon } from '../Icon';
 import { Component, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
@@ -9,19 +13,20 @@ import {
   type KeyPrefix,
   type LessonStep,
 } from '@activity-logger/core/workspace';
-import { mac, modifier } from '../commands/CommandPalette';
+import { mac, formatShortcut } from '../keys/shortcut';
+import { CardClose } from '../canvas/CardClose';
 import { Keycaps } from '../keys/WhichKey';
 import { snapshot, type Rehearsal } from '../workspace/runtime';
 import { componentRef, resolveTarget, mounted } from './registry';
 import { inspectionBox } from './Inspector';
-import { createEngine } from './engine';
+import { createEngine, type LessonOutcome } from './engine';
 import { practice, keyContext, sampleGoal, type Scene } from './sandbox';
 import { browserVoice, tutor } from './speech';
 
 type Props = {
   runtime: Rehearsal;
   mode: FeatureLesson['defaultMode'];
-  exit: (complete: boolean) => void;
+  exit: (outcome: LessonOutcome) => void;
   canRestore: () => boolean;
 };
 export class DemoBoundary extends Component<{ children: ReactNode; cancel: () => void }> {
@@ -48,9 +53,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
         platform: mac() ? 'mac' : 'other',
         context: keyContext(preview.read()),
       });
-      const keys = available
-        .find((b) => b.action === step.action)
-        ?.keys.map((key) => key.replace(/^Mod\+/, modifier() + '+'));
+      const keys = available.find((b) => b.action === step.action)?.keys;
       preview.execute(step);
       return step.input === 'key' ? keys : undefined;
     });
@@ -68,6 +71,8 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
     trainingAction: lookupAction(step.action)?.id,
   };
   const keys = plan[index];
+  const exiting = phase === 'complete' || phase === 'cancelled' || phase === 'failed';
+  const controls = useRef<HTMLElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const [rect, move] = useState<ReturnType<typeof inspectionBox>>();
   const [missing, report] = useState('');
@@ -82,7 +87,6 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
     function cleanup() {
       try {
         run.dispose();
-        voice.stop();
         el.close();
       } finally {
         if (canRestore()) restore();
@@ -98,8 +102,17 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
     }
   }, []);
   useLayoutEffect(() => {
-    if (phase === 'complete' || phase === 'cancelled') {
-      exit(phase === 'complete');
+    if (exiting) {
+      if (phase === 'failed') return exit(phase);
+      move(undefined);
+      const animation = controls.current?.getAnimations().find(
+        (item) => item instanceof CSSAnimation && item.animationName === 'demo-leave',
+      );
+      const finish = () => {
+        if (!run.signal.aborted) exit(phase);
+      };
+      if (animation && canRestore()) void animation.finished.then(finish, finish);
+      else finish();
       return;
     }
     if (phase !== 'awaitingInput' || paused) {
@@ -128,16 +141,6 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
       window.removeEventListener('scroll', measure, true);
     };
   }, [frame]);
-  useLayoutEffect(() => {
-    if (!passive || !narrate || paused || phase !== 'awaitingInput') return;
-    const play = () => fallback(!voice.play(row, index, () => fallback(true)));
-    play();
-    window.speechSynthesis?.addEventListener?.('voiceschanged', play);
-    return () => {
-      window.speechSynthesis?.removeEventListener?.('voiceschanged', play);
-      voice.stop();
-    };
-  }, [frame, narrate]);
   useLayoutEffect(() => {
     let prefix: KeyPrefix | null = null;
     function key(e: KeyboardEvent) {
@@ -169,7 +172,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
       // the native stroke so neither the live keymap nor the browser sees it.
       const eligible = e.isTrusted && !e.repeat && !e.isComposing;
       const result =
-        eligible && !passive && step.input === 'key' && eventChord(e)
+        eligible && !passive && step.input === 'key' && eventChord(e, mac() ? 'mac' : 'other')
           ? resolveKey(e, { ...options, prefix })
           : undefined;
       e.preventDefault();
@@ -213,7 +216,7 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
             run.input(frame, step.action);
         }}
       >
-        <Fixture step={step} scene={scene} />
+        <Fixture step={step} scene={scene} passive={passive} />
       </div>
       {!retrieval && rect && (
         <>
@@ -234,7 +237,13 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
           )}
         </>
       )}
-      <aside className="demo-controls" data-quiet={retrieval && !missing}>
+      <aside
+        ref={controls}
+        className="demo-controls"
+        data-quiet={retrieval && !missing}
+        data-exiting={exiting}
+        inert={exiting}
+      >
         {!retrieval && (
           <div aria-live="polite">
             <small>
@@ -276,23 +285,28 @@ export function DemoHost({ runtime, mode, exit, canRestore }: Props) {
               </button>
               <button onClick={() => run.replay()}>Replay</button>
               <button onClick={() => run.skip()}>Skip</button>
-              <button aria-pressed={narrate} onClick={() => toggle(!narrate)}>
+              <button
+                aria-pressed={narrate}
+                onClick={() => {
+                  toggle(!narrate);
+                  run.narrate(narrate ? undefined : voice, fallback);
+                }}
+              >
                 Voice tutor
               </button>
               {narrate && silent && <small>Voice unavailable · follow the text</small>}
             </>
           )}
           <button onClick={run.cancel}>{passive ? 'Exit' : 'Stop'}</button>
-          {!passive && !retrieval && <small>Shift+Esc to stop</small>}
+          {!passive && !retrieval && <small>{formatShortcut('Shift+Escape')} to stop</small>}
         </div>
       </aside>
     </dialog>
   );
 }
 
-// No live components with effects mount here. The reducer drives the same
-// fixture for Watch and Practice. Only registered controls accept input.
-function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
+// Watch and Practice share a synthetic scene. Only registered controls accept input.
+function Fixture({ scene: s, step, passive }: { scene: Scene; step: LessonStep; passive: boolean }) {
   const { canvas, palette, peek } = s;
   const searching = palette === 'search';
   const result =
@@ -317,16 +331,25 @@ function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
         <span>{canvas.query || 'Search or run an action'}</span>
       </button>
       <div className="fixture-stage">
+        {searching && canvas.focusIds.length === 2 && (
+          <div className="fixture-pair">
+            {canvas.focusIds.map(name => (
+              <div key={name} className="squircle-lg">
+                {name}
+                <ActivePanelIndicator isActive={canvas.activeId === name} paneCount={canvas.focusIds.length}
+                  replacing={replacementTarget(canvas, rows[s.selection]) === name} />
+              </div>
+            ))}
+          </div>
+        )}
         {searching || palette === 'actions' ? (
           <section className="fixture-panel workspace-dialog">
-            <div className="mode-switch" data-mode={searching ? 'Search' : 'Actions'}>
-              <button aria-pressed={searching}>Search</button>
-              <button
-                aria-pressed={!searching}
-                ref={step.action === 'palette.actions' ? componentRef('palette.actions') : undefined}
-              >
-                Actions
-              </button>
+            <PaletteCloseControl back={false} close={() => {}} />
+            <div className="palette-head">
+              <PaletteTabs label="Palette mode" options={['Search', 'Actions']}
+                selected={searching ? 'Search' : 'Actions'}
+                buttonRef={name => name === 'Actions' && step.action === 'palette.actions'
+                  ? componentRef('palette.actions') : undefined} />
             </div>
             {searching ? (
               <>
@@ -358,18 +381,17 @@ function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
             )}
           </section>
         ) : peek ? (
-          <section className="fixture-panel">
+          <section className="fixture-panel" data-show-close={passive && step.target === 'peek.panel'}>
+            <CardClose panel title="Peek" targetRef={componentRef('peek.panel')} close={() => {}} />
             <header>
               <h2>Peek · {rows[s.selection]}</h2>
-              <button className="icon-button" ref={componentRef('peek.panel')} aria-label="Close Peek">
-                <Icon name="close" />
-              </button>
             </header>
             <p>Jutros smo iznajmili čamac.</p>
           </section>
         ) : field ? (
           <section className="fixture-panel">
-            <h2>Quick Create</h2>
+            <CardClose panel title="dialog" close={() => {}} />
+            <header><h2>Quick Create</h2></header>
             <p>{step.action === 'goal.fill' ? 'Goal title' : 'Source text'}</p>
             <input
               readOnly
@@ -419,17 +441,17 @@ function Fixture({ scene: s, step }: { scene: Scene; step: LessonStep }) {
         ) : (
           <div className="fixture-nodes">
             {canvas.focusIds.map((name, i) => (
-              <section key={name} className="fixture-panel center" data-active={canvas.activeId === name}>
-                <button ref={i === 0 ? componentRef('canvas.card') : undefined}>{name}</button>
-                <button
-                  className="card-close"
-                  data-reveal=""
-                  aria-label="Close card"
-                  ref={componentRef('canvas.close')}
-                >
-                  <Icon name="close" />
-                </button>
-                <p>Saturday · Walk to the lake</p>
+              <section
+                key={name}
+                className="fixture-panel center"
+                data-show-close={passive && i === 0 && step.target === 'canvas.close'}
+              >
+                {/* The workspace captures trusted clicks and routes them to the lesson engine. */}
+                <CardClose title={name} close={() => {}} />
+                <div className="card-scroll">
+                  <button ref={i === 0 ? componentRef('canvas.card') : undefined}>{name}</button>
+                  <p>Saturday · Walk to the lake</p>
+                </div>
               </section>
             ))}
           </div>

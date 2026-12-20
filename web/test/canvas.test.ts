@@ -1,8 +1,12 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { summaries } from '../src/goals/goalNavigation';
 import { expect, test } from 'vitest';
 import { prepareAuthorizedCanvasItems } from '@activity-logger/core/layout';
 import { readPrivacy, togglePrivacy } from '../src/canvas/privacy';
 import { initialState as empty, navigate, escapeLayer } from '../src/canvas/navigation';
-import { peekPath } from '../src/canvas/PeekStack';
+import { peekGeometry } from '../src/canvas/peekGeometry';
+import { peekPath, PeekStack, closeAllShortcut } from '../src/canvas/PeekStack';
 
 const initialState = navigate(empty, { type: 'promote', id: 'field' });
 
@@ -95,4 +99,58 @@ test.each(['streamer', 'narrow'] as const)('%s redacts before a failing tab writ
 test('inaccessible tab storage starts masked and narrowed', () => {
   expect(readPrivacy(() => { throw new DOMException('Denied', 'SecurityError'); }))
     .toEqual({ streamer: true, narrow: true });
+});
+
+test('Peek offers Open alongside only for eligible sources and keeps regular promotion', () => {
+  const cards = prepareAuthorizedCanvasItems([{
+    kind: 'note', entityId: 'route', title: 'Route', traits: [], body: '', updatedAtMs: null, spans: [],
+  }], { streamerMode: false, scopes: ['graph:read'] });
+  const peek = (eligible: string) => renderToStaticMarkup(createElement(PeekStack, {
+    peeks: { path: ['route'], move() {}, open() {} },
+    items: [...summaries(cards).values()], children: () => null, promote() {},
+    alongside: (id: string) => id === eligible, openAlongside() {},
+  }));
+  expect(peek('route')).toContain('Open alongside');
+  expect(peek('route')).toContain('Promote to Center Focus');
+  expect(peek('other')).not.toContain('Open alongside');
+});
+
+test('nested Peek tabs retain their own corner close and share a Close all action', () => {
+  const path = ['Road', 'Hill'];
+  const html = renderToStaticMarkup(createElement(PeekStack, {
+    peeks: { path, move() {}, open() {} },
+    items: path.map(title => ({ kind: 'text' as const, title, entityId: title })),
+    children: () => null, promote() {},
+  }));
+  expect(html.match(/class="card-close"[^>]*aria-label="Close Peek"/g)).toHaveLength(2);
+  expect(html).toContain('>Close all</button>');
+  expect(html).toContain('data-close-clip=""');
+  expect(html).toContain('aria-keyshortcuts="Alt+Shift+W Shift+Escape"');
+  expect(html).toContain('role="tablist"');
+  expect(html.match(/hidden=""/g)).toHaveLength(1);
+  expect(peekPath(path, {close: 0})).toEqual(['Hill']);
+  expect(peekPath(path, {depth: 0})).toEqual([]);
+  expect(html).toContain('title="Hill" tabindex="0" aria-selected="true"');
+});
+
+test('Peek anchors inside the origin-side pane and stays on screen without panes', () => {
+  const screen = {width: 1600, height: 900};
+  const panes = [820, 200].map(left => ({left, top: 80, width: 580, height: 760}));
+  const origin = {left: 10, top: 180, width: 140, height: 70};
+  const left = peekGeometry(screen, panes, origin);
+  expect(left).toMatchObject({left:226, top:150, width:460, height:380});
+  const right = peekGeometry(screen, panes, {...origin, left: 1440, top: 810});
+  expect(right.left + right.width).toBe(1374);
+  expect(right.top + right.height).toBe(814);
+  const small = peekGeometry({width:320,height:640}, [], origin);
+  expect(small.left).toBe(8);
+  expect(small.width).toBe(304);
+});
+
+test('Close all accepts Shift+Escape and Alt+Shift+W while plain Escape remains one level', () => {
+  const hit = (event: Partial<KeyboardEvent>) => closeAllShortcut(event as KeyboardEvent);
+  expect(hit({shiftKey:true, key:'Escape'})).toBe(true);
+  expect(hit({altKey:true, shiftKey:true, code:'KeyW'})).toBe(true);
+  expect(hit({key:'Escape',shiftKey:false})).toBe(false);
+  expect(hit({key:'Escape',shiftKey:true,isComposing:true})).toBe(false);
 });

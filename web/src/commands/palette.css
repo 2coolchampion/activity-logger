@@ -1,4 +1,17 @@
-.palette-entry { position: relative; justify-self: center; }
+.palette-entry {
+  position: fixed;
+  top: env(safe-area-inset-top);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  pointer-events: none;
+}
+.palette-entry .palette-trigger {
+  pointer-events: auto;
+  background: color-mix(in srgb, var(--bg-surface) 76%, transparent);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+}
 .palette-trigger {
   display: flex;
   gap: 10px;
@@ -32,46 +45,159 @@
 .workspace-dialog > header h2 { overflow-wrap: anywhere; }
 .workspace-dialog > header .icon-button, .peek header .icon-button { color: var(--text-secondary); }
 .workspace-dialog::backdrop { background: rgb(0 0 0 / .22); }
-.workspace-dialog[aria-label="Command palette"][open] { display: flex; flex-direction: column; padding: 12px; }
-.palette-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.palette-head > button { padding-inline: 6px; }
-.palette-head > strong { padding-left: 10px; }
-.palette-help { margin-left: auto; }
-.mode-switch {
-  display: grid;
-  position: relative;
-  width: min(190px, 100%);
-  min-width: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  background: var(--bg-subtle);
-  border-radius: var(--radius-pill);
-  padding: 3px;
+.workspace-dialog[aria-label="Command palette"][open] {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  gap: 10px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
+  width: min(var(--palette-width, 580px), calc(100vw - 32px));
+  inset-block: 12dvh auto;
+  margin-inline: auto;
+  margin-block: 0;
+  animation: none;
+  transition: width 220ms cubic-bezier(.2,.8,.2,1), opacity var(--dur-med) var(--ease-standard);
 }
-.mode-switch::before {
-  content: '';
-  position: absolute;
-  inset: 3px auto 3px 3px;
-  width: calc(50% - 3px);
-  border-radius: inherit;
+.workspace-dialog[data-suspended], .workspace-dialog[data-suspended]::backdrop { opacity: 0; }
+body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-trigger {
+  opacity: 0;
+  pointer-events: none;
+}
+.palette-search, .palette-head, .palette-body {
   background: var(--bg-elevated);
-  box-shadow: 0 1px 3px var(--border-strong);
-  transition: transform 220ms var(--ease-out-expo);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-floating);
+  border-radius: var(--radius-pill);
 }
-.mode-switch[data-mode=Actions]::before { transform: translateX(100%); }
-.mode-switch button { min-height: 34px; padding-inline: 6px; position: relative; border-radius: inherit; color: var(--text-secondary); }
-.mode-switch button[aria-pressed=true]:enabled { color: var(--text-primary); font-weight: 600; background: transparent; }
-.workspace-dialog [role=combobox] {
+.palette-search { position: relative; flex: 0 0 48px; }
+.palette-controls {
+  display: flex;
+  align-items: center;
+  position: relative;
+  height: 100%;
+  gap: 10px;
+  padding: 0 56px 0 16px;
+  color: var(--text-secondary);
+}
+.palette-search:focus-within { border-color: var(--border-strong); }
+.palette-effects {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  user-select: none;
+  font-size: 17px;
+}
+.palette-effects canvas, .search-glint, .search-clip { position: absolute; inset: 0; }
+.palette-effects canvas { width: 100%; height: 100%; border-radius: inherit; }
+.search-glint {
+  inset: -1px;
+  border-radius: inherit;
+  border: 1px solid #449aff;
+  box-shadow: inset 0 0 8px #479aff32, 0 0 8px #479aff24;
+  opacity: 0;
+}
+.search-clip { overflow: hidden; white-space: pre; }
+.search-clip > * { position: absolute; inset: 0 auto 0 0; margin: auto 0; width: max-content; height: max-content; }
+.search-ruler { visibility: hidden; }
+.search-caret { height: 1.15em; width: 1.5px; background: var(--text-primary); border-radius: 1px; opacity: 0; }
+.palette-search:has(.palette-effects[data-caret]) .palette-input { caret-color: transparent; }
+.search-crest {
+  color: transparent;
+  background: linear-gradient(90deg, transparent calc(var(--x) - 21px), #348dff calc(var(--x) - 3px),
+    #348dff calc(var(--x) + 3px), transparent calc(var(--x) + 21px));
+  background-clip: text;
+}
+.search-crest::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(40px 24px at calc(var(--x) + var(--wake)) 50%, #439fff, transparent);
+  background-clip: text;
+  filter: blur(3px);
+}
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .palette-effects { display: none; }
+}
+.palette-body {
+  border-radius: var(--radius-xl);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  overflow-anchor: none;
+  scroll-padding-bottom: 40px;
+  transition: height 190ms var(--ease-out-expo), opacity 120ms ease;
+}
+.palette-body[data-empty=true] { opacity: 0; pointer-events: none; border-width: 0; }
+.palette-head [role=status] {
+  color: var(--text-secondary);
+  padding: 0 10px;
+  line-height: 1.2;
+  font-size: 12px;
+}
+.palette-content { display: flow-root; padding: 9px; }
+.palette-content .lesson-list { padding: 10px; }
+.workspace-dialog:has(> .palette-head[data-page=features]) { --palette-width: 720px; }
+.workspace-dialog:has(> .palette-head[data-page=shortcuts]) { --palette-width: 840px; }
+.palette-head {
+  --tab-radius: 12px;
+  --tab-inset: 4px;
+  display: flex;
+  align-items: center;
+  flex: none;
+  width: fit-content;
+  max-width: 100%;
+  gap: 4px;
+  padding: var(--tab-inset);
+  border-radius: calc(var(--tab-radius) + var(--tab-inset) + 1px);
+}
+.palette-head > button { padding-inline: 6px; }
+.palette-head > strong { padding-inline: 14px; line-height: 32px; }
+.palette-help { margin-left: auto; }
+.palette-tabs {
+  display: flex;
+  position: relative;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.palette-indicator {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--bg-active);
+  border-radius: var(--tab-radius);
+  pointer-events: none;
+  transition: transform 220ms var(--ease-out-expo), width 220ms var(--ease-out-expo);
+}
+.palette-tabs button {
+  position: relative;
+  flex: none;
+  white-space: nowrap;
+  min-height: 32px;
+  color: var(--text-secondary);
+  border-radius: var(--tab-radius);
+  padding: 4px 10px;
+  font-size: 13px;
+}
+.palette-tabs button[aria-pressed=true]:enabled { background: transparent; color: var(--text-primary); font-weight: 600; }
+.palette-tabs button:focus-visible { outline-offset: -2px; }
+.workspace-dialog .palette-input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  font-size: 17px;
+  color: var(--text-primary);
   background: transparent;
   border: none;
-  border-bottom: 1px solid var(--border-hairline);
-  padding: 14px 10px;
-  min-width: 0;
-  flex: none;
-  font-size: 17px;
-  /* The active descendant carries the focus ring while the input owns the caret. */
   outline: none;
 }
-.workspace-dialog [role=listbox] { overflow-y: auto; margin-top: 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; overscroll-behavior: contain; }
+@media (forced-colors: active) {
+  .palette-search:focus-within { outline: 2px solid Highlight; }
+}
+.workspace-dialog [role=listbox] { margin-top: 6px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; overscroll-behavior: contain; }
 .workspace-dialog [role=option] {
   display: flex;
   align-items: center;
@@ -85,20 +211,19 @@
 }
 [role=option]:hover { background: var(--bg-hover); }
 [role=option]:is([aria-selected=true],[data-checked=true],:active) { background: var(--bg-active); }
-[role=option]:is([aria-selected=true], :active) { box-shadow: inset 0 0 0 2px var(--accent-focus); }
 .result-group { padding: 9px 12px 4px; color: var(--text-secondary); font-size: 12px; font-weight: 600; letter-spacing: .01em; }
 [role=option] kbd { flex: none; }
 .option-text { flex: 1; min-width: 0; }
 .option-text span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+[role=listbox][aria-label=Actions] .option-text span { white-space: normal; overflow-wrap: anywhere; }
 .option-text small { display: block; }
 .check { display: inline-flex; justify-content: center; width: 20px; flex: none; }
 [role=option] button { padding: 5px; font-size: 12px; color: var(--text-secondary); }
-.key-guide { display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 8px 0; }
+.key-guide { position: sticky; bottom: 0; background: var(--bg-elevated); display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 8px 0; }
 .key-guide:empty { display: none; }
-.key-guide span, .palette-entry [role=tooltip] { display: inline-flex; align-items: center; gap: 5px; }
+.key-guide span { display: inline-flex; align-items: center; gap: 5px; }
 @media (max-width: 440px) {
-  .palette-head { font-size: 13px; flex-wrap: wrap; }
-  .palette-head .mode-switch { width: min(174px, 100% - 94px); }
+  .palette-head { font-size: 13px; }
   .workspace-dialog [role=option] { gap: 3px; padding-inline: 8px; }
   [role=option] button { padding-inline: 4px; }
 }
@@ -128,11 +253,12 @@
   transform: translateY(3px);
   transition: opacity var(--dur-fast) var(--ease-out-expo), transform var(--dur-fast) var(--ease-out-expo);
 }
-.palette-entry [role=tooltip] { top: 60px; bottom: auto; left: auto; right: 0; z-index: 10; }
-:is(.status-pill,.palette-trigger):is(:hover,:focus-visible) + [role=tooltip] { opacity: 1; transform: none; }
+.status-pill:is(:hover,:focus-visible) + [role=tooltip] { opacity: 1; transform: none; }
 .storage-error { position: fixed; bottom: 60px; left: 16px; background: var(--bg-surface); }
 @keyframes appear { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) {
   .workspace-dialog { animation: none; }
+  .palette-indicator { transition: none; }
+  .workspace-dialog[aria-label="Command palette"][open], .palette-body { transition: none; }
   [role=tooltip] { transform: none; }
 }

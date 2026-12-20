@@ -128,7 +128,13 @@ test('debugger shows blocked candidates, ignores private typing and clears on cl
   await debug.getByRole('button', { name: 'Copy redacted summary' }).click();
   const summary = await page.evaluate(() => navigator.clipboard.readText());
   expect(summary).not.toMatch(/secret|ArrowDown|River/);
-  await page.getByLabel('Close debugger').click();
+  const close = debug.getByRole('button', { name: 'Close debugger' });
+  const corner = await close.boundingBox();
+  if (!corner) throw Error('Debugger close target is missing');
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await expect(close).toHaveAttribute('data-reveal', '');
+  await close.click();
+  await expect(debug).toHaveCount(0);
   await toggle();
   await expect(debug.locator('li')).toHaveCount(0);
   await action(page, 'Streamer Mode');

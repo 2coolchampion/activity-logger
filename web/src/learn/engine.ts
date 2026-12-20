@@ -1,3 +1,4 @@
+import type { tutor } from './speech';
 import type { FeatureLesson, LessonStep, LessonExpectation } from '@activity-logger/core/workspace';
 
 type Phase =
@@ -9,8 +10,8 @@ type Phase =
   | 'next'
   | 'retrieval'
   | 'rewind'
-  | 'complete'
-  | 'cancelled';
+  | LessonOutcome;
+export type LessonOutcome = 'complete' | 'cancelled' | 'failed';
 export type Frame = {
   runId: number;
   stepId: number;
@@ -56,19 +57,54 @@ export function createEngine(
   const listeners = new Set<() => void>();
   let clear: () => void = () => {};
   const lifetime = new AbortController();
-  const ended = () => lifetime.signal.aborted || frame.phase === 'cancelled' || frame.phase === 'complete';
+  const ended = () => lifetime.signal.aborted || frame.phase === 'cancelled' || frame.phase === 'failed' || frame.phase === 'complete';
+  let voice: ReturnType<typeof tutor> | undefined;
+  let fallback: (silent: boolean) => void;
+  let dwelled = false;
+  let cancelTimeout: (() => void) | undefined;
+  function stopSpeech() {
+    voice?.stop();
+    cancelTimeout?.();
+    cancelTimeout = undefined;
+  }
+  function playPrompt() {
+    const token = frame;
+    if (!passive || token.phase !== 'awaitingInput' || token.paused || ended()) return;
+    const execute = () => input(token, row.steps[token.index].action);
+    if (voice) {
+      fallback(false);
+      // Some browsers never dispatch either speech event. Stop waiting for
+      // this voice for the rest of Watch unless the user turns it back on.
+      cancelTimeout = schedule(() => {
+        if (token !== frame || ended()) return;
+        stopSpeech();
+        voice = undefined;
+        fallback(true);
+        if (dwelled) execute();
+      }, 15000);
+      const finishSpeech = (ok: boolean) => {
+        stopSpeech();
+        fallback(!ok);
+        if (dwelled) execute();
+      };
+      if (!voice.play(row, token.index, finishSpeech)) finishSpeech(false);
+      return;
+    }
+    if (dwelled) execute();
+  }
   function transition(phase: Phase, patch?: Parameters<typeof reduce>[2]) {
     clear();
+    stopSpeech();
     frame = reduce(frame, phase, patch);
     listeners.forEach((notify) => notify());
   }
-  function finish(cancelled = false) {
+  function finish(outcome: LessonOutcome = 'complete') {
     if (ended()) return;
     if (row.kind === 'demo') {
       transition('rewind');
       adapter.reset();
     }
-    transition(cancelled ? 'cancelled' : 'complete');
+    transition(outcome);
   }
   function timer(fn: () => void, ms: number) {
     const token = frame;
@@ -79,7 +115,14 @@ export function createEngine(
   function prompt(index: number) {
     transition('prompting', { index, paused: false });
     transition('awaitingInput');
-    if (passive) timer(() => input(frame, row.steps[index].action), 3000);
+    if (passive) {
+      dwelled = false;
+      timer(() => {
+        dwelled = true;
+        if (!cancelTimeout) input(frame, row.steps[index].action);
+      }, 3000);
+      playPrompt();
+    }
   }
   function advance() {
     if (frame.index + 1 < row.steps.length) prompt(frame.index + 1);
@@ -102,12 +145,12 @@ export function createEngine(
       return;
     transition('verifying');
     try {
-      if (adapter.execute(step) !== step.expect) return finish(true);
+      if (adapter.execute(step) !== step.expect) return finish('failed');
       transition('next');
       if (passive || (!repeat && row.kind === 'demo')) timer(advance, passive ? 1800 : 1200);
       else advance();
     } catch {
-      finish(true);
+      finish('failed');
     }
   }
   return {
@@ -124,6 +167,12 @@ export function createEngine(
         transition('preparing');
         prompt(index);
       }
+    },
+    narrate(next: typeof voice, onFallback: typeof fallback) {
+      stopSpeech();
+      voice = next;
+      fallback = onFallback;
+      playPrompt();
     },
     input,
     pause() {
@@ -148,10 +197,11 @@ export function createEngine(
         else input(frame, row.steps[frame.index].action);
       }
     },
-    cancel: () => finish(true),
+    cancel: () => finish('cancelled'),
     dispose() {
       if (lifetime.signal.aborted) return;
       clear();
+      stopSpeech();
       lifetime.abort();
       listeners.clear();
     },

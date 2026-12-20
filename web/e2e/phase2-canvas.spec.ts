@@ -196,7 +196,8 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await action(page, 'Quick Create');
   await page.getByText('Advanced', { exact: true }).click();
-  await page.getByLabel('Source type').selectOption('media');
+  await page.getByRole('combobox', { name: 'Source type' }).click();
+  await page.getByRole('option', { name: 'Image or voice' }).click();
   await page.getByLabel(/Original file/).setInputFiles({ name: 'Photo', mimeType: 'image/png', buffer: png });
   await button('Save source').click();
   await expect(page.locator('.center .source-media img')).toHaveAttribute('src', /^blob:/);
@@ -270,7 +271,8 @@ test('restricted login, lost chat receipt, ordered Peek and logout across tabs',
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await action(page, 'Quick Create');
   await page.getByText('Advanced', { exact: true }).click();
-  await page.getByLabel('Source type').selectOption('conversation');
+  await page.getByRole('combobox', { name: 'Source type' }).click();
+  await page.getByRole('option', { name: 'Conversation' }).click();
   await page.getByLabel('Source name').fill('Field study');
   await page.getByLabel(/Ordered turns/).fill(JSON.stringify(children.map(({ role, text }, i) => ({ id: 't' + i, role, text }))));
   await button('Save source').click();

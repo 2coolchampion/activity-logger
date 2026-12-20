@@ -1,7 +1,8 @@
-import { defaultContext, eventChord, type KeyContext, type KeyResolution } from '@activity-logger/core/workspace';
+import { mac } from './shortcut';
+import { defaultContext, eventChord, resolveKey, type KeyContext, type KeyResolution } from '@activity-logger/core/workspace';
 import type { ActionId, KeyOptions, KeyPrefix, KeymapConfig, Platform } from '@activity-logger/core/workspace';
 import { defaults } from '../workspace/defaults';
-import type { KeyCommands, Overlay } from '../commands/actions';
+import { isPalettePage, type KeyCommands, type Overlay } from '../commands/actions';
 
 export function editing(target: EventTarget | null) {
   return target instanceof HTMLElement && (target.isContentEditable ||
@@ -10,7 +11,7 @@ export function editing(target: EventTarget | null) {
 
 export function contextFor(overlay: Overlay, card: boolean, peek: boolean, results: number,
   query: string, online: boolean, masked: boolean, goalGraphOpen = false): KeyContext {
-  const paletteMode = overlay === 'Search' ? 'search' : overlay === 'Actions' ? 'actions' : 'closed';
+  const paletteMode = overlay === 'Search' || overlay === 'Second note' ? 'search' : overlay === 'Actions' ? 'actions' : 'closed';
   return { ...defaultContext, goalGraphOpen, canvas: !goalGraphOpen, cardFocused: card, peekOpen: peek, paletteOpen: paletteMode !== 'closed',
     paletteMode, hasQuery: !!query, hasResults: paletteMode !== 'closed' && results > 0, online, masked };
 }
@@ -32,7 +33,7 @@ export function keyOptions(context: KeyContext, overlay: Overlay, config: Keymap
   // Never evaluate tenant bindings while masked.
   const recovery = context.masked;
   let overlayActions: ActionId[] | undefined;
-  if (modal) overlayActions = [];
+  if (modal) overlayActions = isPalettePage(overlay) ? switches : [];
   else if (context.paletteOpen) {
     const allowResults = query && (!recovery || context.paletteMode === 'actions');
     overlayActions = allowResults ? [...switches, ...navigation] : switches;
@@ -45,6 +46,19 @@ export function keyOptions(context: KeyContext, overlay: Overlay, config: Keymap
   };
 }
 
+export function resolveWorkspaceKey(event: Parameters<typeof resolveKey>[0], options: KeyOptions, overlay: Overlay) {
+  // The picker borrows Search navigation, but it isn't the root Search tab.
+  // Resolve tab switches separately so Search's own guard doesn't block Mod+/.
+  if (overlay === 'Second note') {
+    const tab = resolveKey(event, {
+      ...options, overlayActions: switches,
+      context: { ...options.context, paletteOpen: false, paletteMode: 'closed' },
+    });
+    if (tab.consumed) return tab;
+  }
+  return resolveKey(event, options);
+}
+
 export type Trace = ReturnType<typeof trace>;
 export function trace(chord: string, result: KeyResolution) {
   return { chord, action: result.action, blocked: result.blocked.map(({ action, reason }) =>
@@ -54,7 +68,7 @@ export function trace(chord: string, result: KeyResolution) {
 
 export function recordTrace(history: Trace[], event: KeyboardEvent, context: KeyContext, result: KeyResolution) {
   if (context.masked || context.editorFocused || event.isComposing || event.keyCode === 229) return history;
-  const chord = eventChord(event);
+  const chord = eventChord(event, mac() ? 'mac' : 'other');
   if (!chord) return history;
   return [...history.slice(-99), trace(chord, result)];
 }

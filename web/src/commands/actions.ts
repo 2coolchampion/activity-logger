@@ -74,7 +74,26 @@ export function debugSnapshot({ mode, focusIds }: CanvasState, candidates: numbe
 }
 
 export type Panel = 'Feature List / Changelog' | 'Keyboard Shortcuts' | 'Enable synced workspace' | 'Quick Create' | 'Memory Icon settings' | 'Workflow dialog' | 'Diagnostics';
-export type Overlay = Panel | 'Search' | 'Actions' | 'Status' | null;
+export type Overlay = Panel | 'Search' | 'Actions' | 'Second note' | 'Status' | null;
+export type PalettePage = 'Feature List / Changelog' | 'Keyboard Shortcuts' | 'Second note';
+
+export function isPalettePage(overlay: Overlay): overlay is PalettePage {
+  return overlay === 'Feature List / Changelog' || overlay === 'Keyboard Shortcuts' || overlay === 'Second note';
+}
+
+export function suspendCanvasMatches(overlay: Overlay, query: string, training: boolean) {
+  // These filters are local. Keep a pending focus recommendation paused
+  // even after Practice ends and returns to the same Features page.
+  return training || (!query && (overlay === 'Feature List / Changelog' || overlay === 'Keyboard Shortcuts'));
+}
+
+export function splitAction(run: () => void, available: boolean): Action {
+  return {
+    id: 'alongside', label: 'Open a note side-by-side', group: 'Canvas',
+    aliases: ['split', 'alongside', 'two'], run, defaultKeys: [],
+    when: () => available, canRun: () => available,
+  };
+}
 
 type Command = { run: () => void; canRun: () => boolean };
 export type KeyCommands = Partial<Record<ActionId, Command>>;
