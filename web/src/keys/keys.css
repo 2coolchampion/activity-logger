@@ -1,15 +1,16 @@
 .palette-body:has(.key-editor) {
-  /* 24px outer radius = 12px button radius + 11px padding + 1px border. */
-  --action-inset: calc(var(--radius-xl) - var(--radius-md) - 1px);
-  scroll-padding-bottom: calc(50px + var(--action-inset));
+  scroll-padding-bottom: calc(50px + var(--panel-inset));
 }
-.palette-content:has(> .key-editor) { padding: 0; }
 .key-editor {
   display: flex;
   flex-direction: column;
   gap: 12px;
   min-height: 0;
-  padding: 18px var(--action-inset) var(--action-inset);
+}
+.key-editor > small:first-child {
+  text-box: trim-start cap alphabetic;
+  --extra: calc(var(--text-inset) - var(--panel-inset));
+  padding: var(--extra) var(--extra) 0;
 }
 .key-editor input, .key-editor select {
   width: 100%;
@@ -82,13 +83,13 @@
    final shortcut can scroll above the actions even when labels wrap. */
 .key-actions {
   position: sticky;
-  bottom: var(--action-inset);
+  bottom: var(--panel-inset);
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 6px;
   pointer-events: none;
 }
-.key-actions button {
+.key-editor .key-actions button {
   pointer-events: auto;
   min-height: 38px;
   padding: 8px 14px;
@@ -107,7 +108,7 @@
   .key-row input { grid-column: 1 / 3; grid-row: 2; }
   .key-row > button:last-of-type { grid-column: 3; grid-row: 2; padding-inline: 0; }
   .key-labels { display: none; }
-  .key-actions button { font-size: 13px; padding-inline: 9px; }
+  .key-editor .key-actions button { font-size: 13px; padding-inline: 9px; }
   .key-actions .key-issues { grid-row: 1; grid-column: 1 / -1; }
   .palette-body:has(.key-issues) { scroll-padding-bottom: 110px; }
 }

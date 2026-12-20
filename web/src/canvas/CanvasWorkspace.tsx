@@ -684,7 +684,6 @@ export default function CanvasWorkspace({ library }: { library: Library }) {
         </div>
         {mode === 'focus' && !items.length && <p role="status">{library.refreshing ? 'Refreshing…'
           : streamer ? 'Hidden in Streamer Mode' : narrow ? 'Hidden by Narrow access' : 'Use Quick Create to get started.'}</p>}
-        {layoutMode !== 'focus' && !results.rows.length && <p role="status">No matches</p>}
         {visible.map(p => {
           const item = byId.get(p.entityId)!;
           const group = p.groupKey && first.get(p.entityId);

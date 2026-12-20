@@ -87,7 +87,9 @@ test('flat phone login, live system colors, persisted overrides and private stat
 test('palette drafts stay separate, keyboard wraps and Escape unwinds nested Peeks then search', async ({ page }) => {
   const { queries } = await start(page);
   await searchFor(page, 'absent');
-  await expect(page.locator('dialog')).toContainText('No matches');
+  await expect(page.getByText('No matches', { exact: true })).toHaveCount(1);
+  await expect(page.locator('.palette-body [role=status]')).toHaveText('No matches');
+  await expect(page.locator('.palette-body [role=status]')).toBeVisible();
   await searchFor(page, '');
   const search = page.getByLabel('Search canvas');
   await search.press('ArrowUp');
