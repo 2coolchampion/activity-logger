@@ -16,7 +16,7 @@ export function KeyDebugger({ context, events, close }: {
       setMessage('Summary copied');
     } catch { setMessage('Clipboard unavailable'); }
   }
-  return <aside ref={componentRef('keys.debugger')} className="key-debugger squircle-lg" aria-label="Context & Key Debugger">
+  return <aside ref={componentRef('keys.debugger')} className="key-debugger squircle-xl" aria-label="Context & Key Debugger">
     <CardClose panel title="debugger" close={close} />
     <header><h3>Context &amp; Key Debugger</h3></header>
     <div>{Object.entries(context).map(([key, value]) =>

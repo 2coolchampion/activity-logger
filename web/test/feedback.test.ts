@@ -3,6 +3,8 @@ import { previewHover, replacementTarget } from '../src/canvas/PaneReplacementCu
 import { initialState, navigate } from '../src/canvas/navigation';
 import { alongsidePicker, AlongsideButton } from '../src/canvas/Alongside';
 import { expect, test, vi } from 'vitest';
+import { KeyDebugger } from '../src/keys/KeyDebugger';
+import { WhichKey } from '../src/keys/WhichKey';
 import { formatShortcut } from '../src/keys/shortcut';
 import { createElement, type ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -32,13 +34,14 @@ test('shortcut labels preserve stroke boundaries and platform-specific modifiers
   expect(formatShortcut('Mod+K Shift+Enter', false)).toBe('Ctrl+K Shift+Enter');
 });
 
-function render(mode: ComponentProps<typeof CommandPalette>['mode'], query = '', suspended = false) {
+type PaletteProps = ComponentProps<typeof CommandPalette>;
+function render(mode: PaletteProps['mode'], query = '', suspended = false, hints?: PaletteProps['hints']) {
   const { cards } = projectLibrary([{ kind: 'text', entity_id: 'a', revision: 1,
     source_ids: [], status: 'ready', text: 'Journal' }]);
   const registry = actionRegistry();
   registry.registerAction(splitAction(() => {}, true));
   return renderToStaticMarkup(createElement(CommandPalette, {
-    mode, draft: query, query, suspended, registry,
+    mode, draft: query, query, suspended, registry, help: mode === 'Search' ? () => {} : undefined, hints,
     learn: { directory: directory(undefined), keysFor: () => [], launch() {}, liveReady: false },
     library: { workspace: { partition: 'one', status: 'empty', records: [], diagnostics: [] } } as unknown as Library,
     results: query ? [] : [...summaries(cards).values()],
@@ -61,6 +64,24 @@ test('the same fixed top, tabs, input and scrolling body serve empty and populat
   expect(palette).toMatch(/\.palette-body [^}]*overflow-y: auto;[^}]*transition: height/);
   expect(render('Keyboard Shortcuts')).toMatch(/Filter shortcuts.*Workspace.*Help.*Record Quick Create/s);
   expect(render('Feature List / Changelog')).toMatch(/Find a lesson.*By component.*By user flow.*Watch/s);
+});
+
+test('Keybinding Help docks after the results inside the rounded palette card', () => {
+  const context = contextFor('Search', true, false, 1, '', true, false);
+  const options = keyOptions(context, 'Search', defaults, {}, 'other', true, null, true);
+  const help = createElement(WhichKey, { options, hide() {} });
+  const html = render('Search', '', false, help);
+  expect(html).toMatch(/class="palette-body">.*class="palette-content".*<aside class="which-key .*<\/aside><\/div><\/dialog>$/s);
+  expect(html).toMatch(/palette-help"[^>]*aria-pressed="true"/);
+  expect(render('Search')).toMatch(/palette-help"[^>]*aria-pressed="false"/);
+  const keys = css('keys/keys');
+  expect(keys).toMatch(/\.palette-body \.which-key \{[^}]*border-top: 1px solid var\(--border-hairline\)/);
+  expect(keys).toMatch(/\.which-key, \.key-debugger \{[^}]*padding: 20px;/);
+  expect(keys).toMatch(/\.palette-body \.which-key \{[^}]*max-height: 30dvh;/);
+  expect(renderToStaticMarkup(help)).toContain('class="which-key squircle-xl"');
+  const debuggerPanel = createElement(KeyDebugger, { context, events: [], close() {} });
+  expect(renderToStaticMarkup(debuggerPanel)).toContain('class="key-debugger squircle-xl"');
+  expect(css('styles')).toContain('.squircle-xl { border-radius: var(--radius-xl); }');
 });
 
 test('only empty Search shows No matches, inside the visible results panel', () => {
