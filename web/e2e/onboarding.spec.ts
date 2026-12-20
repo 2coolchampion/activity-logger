@@ -120,8 +120,14 @@ test('owner completes sprint including nested drill, inspection and a sandbox re
   await expect(banner(page)).toContainText('Keyboard Shortcuts');
   await action(page, 'Keyboard Shortcuts');
   await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
   await action(page, 'Context & Key Debugger');
-  await button(page, 'Close debugger').click();
+  const closeDebugger = button(page, 'Close debugger');
+  const corner = await closeDebugger.boundingBox();
+  if (!corner) throw Error('Debugger close target is missing');
+  await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+  await expect(closeDebugger).toHaveAttribute('data-reveal', '');
+  await closeDebugger.click();
   await graph(page, 'Walking kit', 'Rain boots');
   await button(page, 'Add to Workflow').click();
   await button(page, 'Quick Create').click();
