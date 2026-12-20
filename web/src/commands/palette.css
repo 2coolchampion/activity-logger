@@ -158,7 +158,15 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 }
 .palette-head > button { padding-inline: 6px; }
 .palette-head > strong { padding-inline: 14px; line-height: 32px; }
-.palette-help { margin-left: auto; }
+.palette-head .palette-help {
+  margin-left: auto;
+  height: 100%;
+  width: auto;
+  aspect-ratio: 1;
+  padding: 0;
+  color: var(--text-secondary);
+}
+.palette-help[aria-pressed=true] { color: var(--text-primary); background: var(--bg-active); }
 .palette-tabs {
   align-self: stretch;
   border-radius: var(--radius-pill);

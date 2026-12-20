@@ -10,7 +10,7 @@ export function Keycaps({ keys }: { keys: string[] }) {
 
 export function WhichKey({ options, hide }: { options: KeyOptions; hide: () => void }) {
   const groups = Map.groupBy(availableBindings(options), row => lookupAction(row.action)!.category);
-  return <aside ref={componentRef('keys.help', options.prefix ? 'prefix' : 'open')} className="which-key squircle-lg" aria-label="Keybinding Help">
+  return <aside ref={componentRef('keys.help', options.prefix ? 'prefix' : 'open')} className="which-key squircle-xl" aria-label="Keybinding Help">
     <CardClose panel title="keybinding help" close={hide} />
     <header><h3>{options.prefix ? <>Continue <kbd>{formatShortcut(options.prefix.stroke)}</kbd></> : 'Keybinding Help'}</h3></header>
     <div>{Array.from(groups, ([category, rows]) => <section key={category}>

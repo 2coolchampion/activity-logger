@@ -55,7 +55,7 @@
 .recorder[aria-pressed=true] { background: var(--bg-active); }
 .which-key, .key-debugger {
   position: fixed;
-  padding: 16px;
+  padding: 20px;
   z-index: 210;
   background: var(--bg-elevated);
   color: var(--text-primary);
@@ -66,9 +66,26 @@
   animation: appear var(--dur-med) var(--ease-out-expo);
 }
 .which-key { bottom: 24px; width: min(660px, 94vw); left: 50%; translate: -50%; }
-.workspace-dialog .which-key { position: relative; bottom: auto; left: auto; width: auto; translate: none; flex-shrink: 0; max-height: 30dvh; box-shadow: none; border: none; border-top: 1px solid var(--border-hairline); border-radius: 0; margin-top: 10px; padding: 10px 4px 4px; }
-.which-key header { margin-bottom: 10px; }
-.which-key section > small { font-weight: 600; }
+.palette-body:has(> .which-key) { display: flex; flex-direction: column; }
+.palette-body:has(> .which-key) > .palette-content { overflow-y: auto; scroll-padding-bottom: inherit; }
+.palette-body .which-key {
+  position: relative;
+  inset: auto;
+  translate: none;
+  width: auto;
+  flex: none;
+  max-height: 30dvh;
+  padding: 16px var(--text-inset) var(--text-inset);
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+  border-top: 1px solid var(--border-hairline);
+  border-radius: 0;
+  animation: none;
+}
+.which-key h3, .key-debugger h3 { text-box: trim-start cap alphabetic; }
+.which-key header { margin-bottom: 16px; }
+.which-key section > small { display: block; margin-bottom: 4px; font-weight: 600; }
 .which-key > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr)); gap: 20px; }
 .which-key section div { flex-wrap: wrap; padding-block: 5px; font-size: 13px; }
 .key-debugger { top: 64px; right: 12px; width: min(360px, 94vw); }

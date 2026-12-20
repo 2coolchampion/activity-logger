@@ -129,11 +129,12 @@ export function CommandPalette(props: Props) {
   const empty = !panel && !(search ? results.length : actions.length);
   const body = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  // Size the scrolling region from its unconstrained child. A flex cap keeps
-  // long results inside the dialog even mid-transition or on a short screen.
+  // Measure both sections. Results can shrink while help is docked, so use
+  // their full scroll height even during the card's height transition.
   useLayoutEffect(() => {
     const region = body.current!;
     const inner = content.current!;
+    const hints = region.querySelector<HTMLElement>('.which-key');
     const dialog = region.closest('dialog')!;
     const measure = () => {
       if (!dialog.open) return;
@@ -144,11 +145,13 @@ export function CommandPalette(props: Props) {
         height + (child === region ? 0 : child.getBoundingClientRect().height),
         chrome + parseFloat(style.rowGap) * (dialog.children.length - 1));
       const available = Math.max(0, parseFloat(style.maxHeight) - fixed);
-      region.style.height = Math.min(available, inner.offsetHeight) + 'px';
+      const height = hints ? inner.scrollHeight + hints.offsetHeight : inner.offsetHeight;
+      region.style.height = Math.min(available, height) + 'px';
     };
     const observer = new ResizeObserver(measure);
     measure();
     observer.observe(inner);
+    if (hints) observer.observe(hints);
     window.addEventListener('resize', measure);
     return () => {
       observer.disconnect();
@@ -178,7 +181,7 @@ export function CommandPalette(props: Props) {
     if (selected !== active) select(active);
     if (!active) body.current!.scrollTop = 0;
     else document.getElementById(rowId(index))?.scrollIntoView({ block: 'nearest' });
-  }, [active, index, mode, selected]);
+  }, [active, index, mode, selected, !!props.hints]);
 
   const goalCount = search ? results.filter(item => item.kind === 'goal').length : 0;
   const options = ids.map((id, i) => {
@@ -238,7 +241,7 @@ export function CommandPalette(props: Props) {
         <PaletteTabs<Mode> label="Palette mode" options={['Search', 'Actions']}
           selected={search ? 'Search' : 'Actions'} onChange={switchMode} />}
       {props.create && <button onClick={props.create}>Quick Create</button>}
-      {props.help && <button className="icon-button palette-help" onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help"><Icon name="help" /></button>}
+      {props.help && <button className="icon-button palette-help" aria-pressed={!!props.hints} onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help"><Icon name="help" /></button>}
     </div>
     <div className="palette-body" ref={body}>
       <div className="palette-content" ref={content}>
@@ -267,7 +270,7 @@ export function CommandPalette(props: Props) {
           </small>}
         </>}
       </div>
+      {props.hints}
     </div>
-    {props.hints}
   </Modal>;
 }
