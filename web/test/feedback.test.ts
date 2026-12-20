@@ -59,9 +59,34 @@ test('the same fixed top, tabs, input and scrolling body serve empty and populat
   }
   expect(palette).toMatch(/Command palette.*\[open\][^}]*inset-block: 12dvh auto;[^}]*margin-block: 0;/);
   expect(palette).toMatch(/\.palette-body [^}]*overflow-y: auto;[^}]*transition: height/);
-  expect(render('Search', 'missing')).toMatch(/No matches.*palette-body" data-empty="true"/s);
   expect(render('Keyboard Shortcuts')).toMatch(/Filter shortcuts.*Workspace.*Help.*Record Quick Create/s);
   expect(render('Feature List / Changelog')).toMatch(/Find a lesson.*By component.*By user flow.*Watch/s);
+});
+
+test('only empty Search shows No matches, inside the visible results panel', () => {
+  const [header, body] = render('Search', 'missing').split('class="palette-body"');
+  expect(header).not.toContain('No matches');
+  expect(body).toMatch(/^><div class="palette-content">.*role="status">No matches</s);
+  expect(render('Search')).not.toContain('No matches');
+  for (const mode of ['Actions', 'Feature List / Changelog', 'Keyboard Shortcuts', 'Second note'] as const) {
+    expect(render(mode, 'missing')).not.toContain('No matches');
+  }
+  expect(render('Actions', 'missing')).toContain('No actions found');
+  expect(readFileSync(new URL('../src/canvas/CanvasWorkspace.tsx', import.meta.url), 'utf8')).not.toContain('No matches');
+});
+
+test('palette panels nest rounded items concentrically and inset introductory text equally', () => {
+  const tokens = css('styles');
+  expect(tokens).toContain('--radius-xl: 24px');
+  expect(tokens).toContain('--radius-md: 12px');
+  expect(palette).toMatch(/\.palette-body \{[^}]*--panel-inset: calc\(var\(--radius-xl\) - var\(--radius-md\)\);[^}]*border-radius: var\(--radius-xl\);[^}]*border: 0;/);
+  expect(palette).toMatch(/\.palette-content \{[^}]*padding: var\(--panel-inset\);/);
+  expect(palette).toMatch(/\[role=option\] \{[^}]*border-radius: var\(--radius-md\)/);
+  expect(palette).not.toMatch(/\[role=listbox\] \{[^}]*margin/);
+  expect(palette).toContain('--text-inset: 20px');
+  expect(palette).toMatch(/\.palette-content:has\(> \.lesson-list[^}]*padding: var\(--text-inset\)/);
+  expect(palette).toContain('.lesson-list > p:first-child { margin: 0; }');
+  expect(css('keys/keys')).toMatch(/\.key-editor > small:first-child \{[^}]*calc\(var\(--text-inset\) - var\(--panel-inset\)\);[^}]*padding: var\(--extra\) var\(--extra\) 0;/);
 });
 
 test('each tab group has one floating surface and one sliding selection', () => {
@@ -73,6 +98,11 @@ test('each tab group has one floating surface and one sliding selection', () => 
     expect(header).not.toContain('mode-switch');
   }
   expect(render('Second note')).not.toContain('palette-tabs');
+  expect(palette).toContain('.palette-search, .palette-head { height: 48px; flex: none; }');
+  expect(palette).toMatch(/\.palette-search, \.palette-head, \.palette-body \{[^}]*border-radius: var\(--radius-pill\)/);
+  expect(palette).toMatch(/\.palette-head \{[^}]*padding: 4px;/);
+  expect(palette).toMatch(/\.palette-tabs \{[^}]*align-self: stretch;[^}]*overflow-x: auto;/);
+  expect(palette).toMatch(/\.palette-indicator \{[^}]*border-radius: var\(--radius-pill\)/);
   expect(palette).toMatch(/\.palette-indicator \{[^}]*transition: transform [^}]*width /);
   expect(palette).toMatch(/prefers-reduced-motion: reduce[^@]*\.palette-indicator \{ transition: none/);
 });
@@ -81,8 +111,8 @@ test('shortcut actions float over the list with an accessible reset and device s
   const html = render('Keyboard Shortcuts');
   expect(html).toMatch(/class="key-actions" role="group" aria-label="Shortcut changes">\s*<button[^>]*>Reset all<\/button><button[^>]*>Save on this device<\/button>/);
   const styles = css('keys/keys');
-  expect(styles).toMatch(/\.key-actions \{[^}]*position: sticky;[^}]*bottom: var\(--action-inset\);[^}]*pointer-events: none/);
-  expect(styles).toMatch(/\.key-actions button \{[^}]*pointer-events: auto/);
+  expect(styles).toMatch(/\.key-actions \{[^}]*position: sticky;[^}]*bottom: var\(--panel-inset\);[^}]*pointer-events: none/);
+  expect(styles).toMatch(/\.key-actions button \{[^}]*pointer-events: auto[^}]*border-radius: var\(--radius-md\)/);
   expect(styles).not.toMatch(/\.key-actions \{[^}]*background: (?!transparent)/);
 });
 

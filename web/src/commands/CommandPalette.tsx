@@ -144,7 +144,7 @@ export function CommandPalette(props: Props) {
         height + (child === region ? 0 : child.getBoundingClientRect().height),
         chrome + parseFloat(style.rowGap) * (dialog.children.length - 1));
       const available = Math.max(0, parseFloat(style.maxHeight) - fixed);
-      region.style.height = (empty ? 0 : Math.min(available, inner.offsetHeight + 2)) + 'px';
+      region.style.height = Math.min(available, inner.offsetHeight) + 'px';
     };
     const observer = new ResizeObserver(measure);
     measure();
@@ -154,7 +154,7 @@ export function CommandPalette(props: Props) {
       observer.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [!!props.hints, empty]);
+  }, [!!props.hints]);
   const ids = search ? results.map(item => item.entityId) : actions.map(action => action.id);
   const selected = props.selected;
   const index = Math.max(0, ids.indexOf(selected ?? ''));
@@ -238,10 +238,9 @@ export function CommandPalette(props: Props) {
         <PaletteTabs<Mode> label="Palette mode" options={['Search', 'Actions']}
           selected={search ? 'Search' : 'Actions'} onChange={switchMode} />}
       {props.create && <button onClick={props.create}>Quick Create</button>}
-      {empty && <small role="status">{search ? 'No matches' : 'No actions found'}</small>}
       {props.help && <button className="icon-button palette-help" onClick={() => { input.current?.focus(); props.help?.(); }} aria-label="Keybinding Help"><Icon name="help" /></button>}
     </div>
-    <div className="palette-body" ref={body} data-empty={empty} aria-hidden={empty || undefined}>
+    <div className="palette-body" ref={body}>
       <div className="palette-content" ref={content}>
         {features ? <FeatureList learn={props.learn} flows={flows} filter={filter} /> :
           shortcuts ? props.library.workspace ?
@@ -256,14 +255,16 @@ export function CommandPalette(props: Props) {
             {goalCount > 0 && goalCount < options.length && <h3 className="result-group">Other Entities</h3>}
             {options.slice(goalCount)}
           </div>
-          <small className="key-guide">
+          {empty ? <div className="palette-empty" role="status">
+            {mode === 'Search' && !props.picker ? 'No matches' : mode === 'Actions' ? 'No actions found' : 'No notes found'}
+          </div> : <small className="key-guide">
             {search && active && !props.picker && <>
               {props.keysFor('result.open').map(key => <span key={key}><kbd>{key}</kbd> Open</span>)}
               {results[index]?.kind !== 'goal' && props.keysFor('result.peek').map(key => <span key={key}><kbd>{key}</kbd> Peek</span>)}
               {alongside(active) && props.keysFor('result.alongside').map(key => <span key={key}><kbd>{key}</kbd> Alongside</span>)}
             </>}
             {!search && props.keysFor('palette.search').map(key => <span key={key}><kbd>{key}</kbd> Search</span>)}
-          </small>
+          </small>}
         </>}
       </div>
     </div>
