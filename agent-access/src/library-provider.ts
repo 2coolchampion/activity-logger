@@ -1,24 +1,37 @@
 import { Buffer } from 'node:buffer';
-import type { ActionAuthContext, Phase2Provider, PrivateAsset } from '@activity-logger/core';
+import type { ActionAuthContext, LibraryProvider, PrivateAsset } from '@activity-logger/core';
 import { z } from 'zod';
-import { generateCandy, type GeminiBindings } from './phase2-gemini.ts';
-import { bounded, bucket, locate, original, publish, signUpload, storeAsset, variant } from './phase2-media.ts';
+import { generateCandy, type GeminiBindings } from './gemini-enrichment.ts';
+import { bounded, bucket, locate, original, publish, signUpload, storeAsset, variant } from './library-media.ts';
 
-export type Phase2Env = GeminiBindings & {
-  PHASE2_ENABLED?: string;
-  PHASE3_ENABLED?: string;
+export type LibraryEnv = GeminiBindings & {
+  LIBRARY_ENABLED?: string;
+  PLAYBOOKS_ENABLED?: string;
   UI_PRESENCE?: DeployEnv['UI_PRESENCE'];
+  AI_ENRICHMENT_ENABLED?: string;
+  SEARCH_RECALL_CONFIG?: string;
+  AI?: Ai;
+  // Older Worker deployments may still supply these bindings. Destructuring
+  // defaults apply only to undefined, so explicit settings always win.
+  PHASE2_ENABLED?: string;
   PHASE2_AI_ENABLED?: string;
   PHASE2_RECALL?: string;
-  AI?: Ai;
+  PHASE3_ENABLED?: string;
 };
 
-export function phase2Enabled(env: Phase2Env) {
-  return env.PHASE2_ENABLED === 'true';
+export function libraryEnabled(env: LibraryEnv) {
+  const { LIBRARY_ENABLED = env.PHASE2_ENABLED } = env;
+  return LIBRARY_ENABLED === 'true';
 }
 
-export function phase3Configured(env: Phase2Env) {
-  return phase2Enabled(env) && env.PHASE3_ENABLED === 'true' && !!env.MEDIA;
+export function aiEnrichmentEnabled(env: LibraryEnv) {
+  const { AI_ENRICHMENT_ENABLED = env.PHASE2_AI_ENABLED } = env;
+  return AI_ENRICHMENT_ENABLED === 'true';
+}
+
+export function playbooksConfigured(env: LibraryEnv) {
+  const { PLAYBOOKS_ENABLED = env.PHASE3_ENABLED } = env;
+  return libraryEnabled(env) && PLAYBOOKS_ENABLED === 'true' && !!env.MEDIA;
 }
 
 function permissionKey(auth: ActionAuthContext, kind: 'providers' | 'admin' | 'playbooks') {
@@ -27,20 +40,21 @@ function permissionKey(auth: ActionAuthContext, kind: 'providers' | 'admin' | 'p
 
 // Connection IDs are never reused. Strongly consistent objects allow revocation
 // while a provider request is in flight, independently of graph permissions.
-export async function recordConsent(env: Phase2Env, auth: ActionAuthContext, providers: boolean, admin: boolean,
+export async function recordConsent(env: LibraryEnv, auth: ActionAuthContext, providers: boolean, admin: boolean,
   playbooks = false) {
-  if (!phase2Enabled(env)) return;
-  if (providers && env.PHASE2_AI_ENABLED === 'true')
+  if (!libraryEnabled(env)) return;
+  if (providers && aiEnrichmentEnabled(env))
     await bucket(env).put(permissionKey(auth, 'providers'), '1');
-  if (playbooks && auth.scopes.includes('graph:write') && await phase3Active(env, auth))
+  if (playbooks && auth.scopes.includes('graph:write') && await playbooksActive(env, auth))
     await bucket(env).put(permissionKey(auth, 'playbooks'), '1');
   if (admin) await bucket(env).put(permissionKey(auth, 'admin'), '1');
 }
 
-async function phase3Active(env: Phase2Env, auth: ActionAuthContext, execution = false) {
-  if (!phase3Configured(env) || !env.MEDIA || auth.actorId !== auth.tenantId || auth.revokedAtMs !== null ||
+async function playbooksActive(env: LibraryEnv, auth: ActionAuthContext, execution = false) {
+  if (!playbooksConfigured(env) || !env.MEDIA || auth.actorId !== auth.tenantId || auth.revokedAtMs !== null ||
       !auth.scopes.includes('graph:read') || (execution && !auth.scopes.includes('graph:write'))) return false;
   try {
+    // Keep the persisted pause marker effective across Worker versions.
     const [off, paused, granted] = await Promise.all([
       env.MEDIA.head('control/disabled'), env.MEDIA.head('control/phase3-disabled'),
       execution ? env.MEDIA.head(permissionKey(auth, 'playbooks')) : true,
@@ -57,10 +71,10 @@ async function phase3Active(env: Phase2Env, auth: ActionAuthContext, execution =
   }
 }
 
-async function allowed(env: Phase2Env, auth: ActionAuthContext, kind: 'providers' | 'admin') {
-  return phase2Enabled(env) && !!env.MEDIA && auth.revokedAtMs === null && auth.actorId === auth.tenantId &&
+async function allowed(env: LibraryEnv, auth: ActionAuthContext, kind: 'providers' | 'admin') {
+  return libraryEnabled(env) && !!env.MEDIA && auth.revokedAtMs === null && auth.actorId === auth.tenantId &&
     (auth.expiresAtMs === null || auth.expiresAtMs > Date.now()) &&
-    (kind === 'admin' || env.PHASE2_AI_ENABLED === 'true') &&
+    (kind === 'admin' || aiEnrichmentEnabled(env)) &&
     !!await env.MEDIA.head(permissionKey(auth, kind)) && !await env.MEDIA.head('control/disabled');
 }
 
@@ -71,10 +85,11 @@ const gate = z.strictObject({
   k: z.literal(5), version: z.string().min(1).max(64), model: z.enum(['@cf/google/embeddinggemma-2','@cf/baai/bge-m3']),
   dimensions: z.union([z.literal(512),z.literal(1024)]), hr: recall, en: recall, code: recall, visual: recall,
 });
-function embedding(env: Phase2Env): Phase2Provider['embedding'] {
-  if (!env.AI || !env.PHASE2_RECALL) return;
+function embedding(env: LibraryEnv): LibraryProvider['embedding'] {
+  const { SEARCH_RECALL_CONFIG = env.PHASE2_RECALL } = env;
+  if (!env.AI || !SEARCH_RECALL_CONFIG) return;
   try {
-    const { model, version, dimensions } = gate.parse(JSON.parse(env.PHASE2_RECALL));
+    const { model, version, dimensions } = gate.parse(JSON.parse(SEARCH_RECALL_CONFIG));
     if (dimensions === (model === '@cf/baai/bge-m3' ? 1024 : 512)) return { model, version, dimensions };
   } catch {
     // Absent or malformed operator evidence leaves lexical search available.
@@ -85,7 +100,7 @@ function requireInput(value: unknown): asserts value {
   if (!value) throw new Error('Provider unavailable');
 }
 
-async function derivative(env: Phase2Env, image: PrivateAsset) {
+async function derivative(env: LibraryEnv, image: PrivateAsset) {
   const file = await variant(env, image.tenantId, image.sha256, 'webp', 512);
   return Buffer.from(await bounded(file.body, 512 * 1024)).toString('base64');
 }
@@ -109,7 +124,7 @@ const ideas = z.array(z.strictObject({
   text: z.string().trim().min(1).max(4096), turn_ids: z.array(label).min(1).max(128),
 })).min(1).max(32);
 
-export function phase2Provider(env: Phase2Env, auth: ActionAuthContext, requireGraph = false): Phase2Provider {
+export function createLibraryProvider(env: LibraryEnv, auth: ActionAuthContext, requireGraph = false): LibraryProvider {
   const space = embedding(env);
   const authorize = async () => requireInput(await allowed(env, auth, 'providers'));
   async function dispatch(fresh: () => Promise<void>) {
@@ -131,16 +146,16 @@ export function phase2Provider(env: Phase2Env, auth: ActionAuthContext, requireG
     return JSON.parse(z.string().max(65536).parse(result.response));
   }
   return {
-    enabled: () => phase2Enabled(env),
-    phase3Enabled: current => phase3Active(env, current),
-    phase3Execute: current => phase3Active(env, current, true),
+    enabled: () => libraryEnabled(env),
+    playbooksEnabled: current => playbooksActive(env, current),
+    canExecutePlaybooks: current => playbooksActive(env, current, true),
     consent: current => allowed(env, current, 'providers'),
     admin: current => allowed(env, current, 'admin'),
     sign: intent => signUpload(env, intent),
     async finalize(intent) {
       requireInput(intent.mime.startsWith('audio/') || env.IMAGES);
       await publish(bucket(env), intent, Date.now, env.IMAGES);
-      requireInput(phase2Enabled(env) && !await bucket(env).head('control/disabled'));
+      requireInput(libraryEnabled(env) && !await bucket(env).head('control/disabled'));
     },
     read: asset => locate(asset, !auth.scopes.includes('graph:read-secret')),
     storeSvg: (asset, svg) => storeAsset(env, asset, svg),

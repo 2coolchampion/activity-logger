@@ -3,8 +3,8 @@ import { registerHooks } from 'node:module';
 import { test } from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server';
-import { executeAction, phase3ActionModule } from '@activity-logger/core';
-import { phase2Provider, recordConsent } from '../src/phase2-provider.ts';
+import { executeAction, playbookActionModule } from '@activity-logger/core';
+import { createLibraryProvider, recordConsent } from '../src/library-provider.ts';
 
 // Run the real attachment and heartbeat code with an in-memory socket pair.
 const hooks = registerHooks({
@@ -19,7 +19,7 @@ const hooks = registerHooks({
   },
 });
 const { UiPresenceDurableObject } = await import('../src/ui-presence-do.ts');
-const { graphActions } = await import('../src/phase2-actions.ts');
+const { graphActions } = await import('../src/library-actions.ts');
 const { registerGraphTools } = await import('../src/v2-actions-mcp.ts');
 hooks.deregister();
 
@@ -56,13 +56,13 @@ test('a masked socket vetoes deployment and capture through blur, hibernation an
   let presence = new UiPresenceDurableObject(ctx);
   const objects = new Set();
   const env = {
-    PHASE2_ENABLED: 'true', PHASE3_ENABLED: 'true',
+    LIBRARY_ENABLED: 'true', PLAYBOOKS_ENABLED: 'true',
     MEDIA: { head: async key => objects.has(key), put: async key => objects.add(key) },
     UI_PRESENCE: { idFromName: id => id, get: () => presence },
   };
-  const provider = phase2Provider(env, auth);
+  const provider = createLibraryProvider(env, auth);
   await recordConsent(env, auth, false, false, true);
-  const applyAllowed = () => provider.phase3Execute(auth);
+  const applyAllowed = () => provider.canExecutePlaybooks(auth);
   const connect = () => {
     const identity = {
       tab: crypto.randomUUID(), connectionId: crypto.randomUUID(), credentialEpoch: 1, expiresAtMs: Date.now() + 60000,
@@ -133,7 +133,7 @@ test('a masked socket vetoes deployment and capture through blur, hibernation an
   assert.deepEqual((await presence.captureSession()).snapshot, snapshot);
 });
 
-test('HTTP and MCP registries require independent R2 execution consent for every Phase 3 action except read_skill', async () => {
+test('HTTP and MCP registries require independent R2 execution consent for every Playbook action except read_skill', async () => {
   const tenantId = crypto.randomUUID();
   const auth = {
     actorId: tenantId, tenantId, connection: { id: crypto.randomUUID() },
@@ -141,10 +141,10 @@ test('HTTP and MCP registries require independent R2 execution consent for every
   };
   const objects = new Set();
   const env = {
-    PHASE2_ENABLED: 'true', PHASE2_AI_ENABLED: 'true', PHASE3_ENABLED: 'true',
+    LIBRARY_ENABLED: 'true', AI_ENRICHMENT_ENABLED: 'true', PLAYBOOKS_ENABLED: 'true',
     MEDIA: { head: async key => objects.has(key), put: async key => objects.add(key) },
   };
-  const gated = phase3ActionModule.actions.map(a => a.name).filter(name => name !== 'read_skill');
+  const gated = playbookActionModule.actions.map(a => a.name).filter(name => name !== 'read_skill');
   const check = async authorized => {
     for (const sync of [false, true]) {
       const { registry } = await graphActions(env, {}, auth, {}, sync);

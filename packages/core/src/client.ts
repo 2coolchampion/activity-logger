@@ -2,7 +2,7 @@ import { assertSafeJsonInput } from './actions/shared.ts';
 import { z } from 'zod';
 import {
   actionRegistry,
-  phase3ActionModule,
+  playbookActionModule,
   createActionRegistry,
   syncActionRegistry,
   ActionError,
@@ -12,7 +12,7 @@ import {
   type RegisteredAction,
 } from './actions/index.ts';
 
-const phase3Schemas = createActionRegistry([phase3ActionModule]);
+const playbookSchemas = createActionRegistry([playbookActionModule]);
 type Action<Name> = Extract<RegisteredAction, { name: Name }>;
 type ActionName = RegisteredAction['name'];
 type Input<Name> = z.input<Action<Name>['inputSchema']>;
@@ -54,7 +54,7 @@ export function createUiActionClient(options: ClientOptions) {
       return discovery.parse(await request('?sync=1'));
     },
     async invoke<Name extends ActionName>(name: Name, input: Input<Name>): Promise<Output<Name>> {
-      const normal = actionRegistry.get(name) ?? phase3Schemas.get(name);
+      const normal = actionRegistry.get(name) ?? playbookSchemas.get(name);
       const sync = !normal;
       const action = normal ?? syncActionRegistry.get(name);
       if (!action) throw new ActionNotFoundError();

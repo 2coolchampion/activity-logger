@@ -1,6 +1,6 @@
 import { componentRef } from '../learn/registry';
 import { useEffect, useState } from 'react';
-import { ActionError, type Phase2Item } from '@activity-logger/core';
+import { ActionError, type LibraryItem } from '@activity-logger/core';
 import CandySticker from '../candy/CandySticker';
 import { materials } from '../candy/materials';
 import { failure, type Client } from './client';
@@ -8,7 +8,7 @@ import type { Library } from './LibraryGate';
 import { usePrivateMedia } from './Media';
 import { title } from './projection';
 
-type Props = { library: Library; item: Phase2Item };
+type Props = { library: Library; item: LibraryItem };
 
 export function SourceSticker({ item, library, masked }: Props & { masked: boolean }) {
   const candy = masked ? undefined : item.candy;

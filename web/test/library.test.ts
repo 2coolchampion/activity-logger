@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import { rankCandidates, searchCanvas } from '@activity-logger/core/layout';
 import { createWebActions } from '../src/v2-actions';
 import { clearAllReplicas, openReplica } from '../src/library/replica-db';
@@ -9,11 +9,11 @@ import { projectLibrary } from '../src/library/projection';
 import { currentHits } from '../src/library/useMatches';
 import { upload } from '../src/library/upload';
 
-const voice: Phase2Item = { entity_id: crypto.randomUUID(), kind: 'voice', text: 'Čamac je ovdje',
+const voice: LibraryItem = { entity_id: crypto.randomUUID(), kind: 'voice', text: 'Čamac je ovdje',
   source_ids: [], revision: 1, status: 'ready' };
-const image: Phase2Item = { ...voice, entity_id: crypto.randomUUID(), kind: 'image', text: '',
+const image: LibraryItem = { ...voice, entity_id: crypto.randomUUID(), kind: 'image', text: '',
   visual: { style: 'Modern', composition: 'Rule of thirds', palette: ['indigo'] } };
-const note: Phase2Item = { ...voice, entity_id: crypto.randomUUID(), kind: 'text', text: 'Code' };
+const note: LibraryItem = { ...voice, entity_id: crypto.randomUUID(), kind: 'text', text: 'Code' };
 
 it.each([
   ['image/png', 20_000_000, true],
@@ -54,7 +54,7 @@ describe('Canvas library', () => {
     try {
       const expires = Date.now() + 60000;
       const epoch = await libraryEpoch(db);
-      const put = (session: string, items: Phase2Item[]) => libraryTransaction(db,
+      const put = (session: string, items: LibraryItem[]) => libraryTransaction(db,
         old => replaceLibrary(old, session, expires, items), epoch);
       await put('one', [voice, image, note]);
       await recordPair(db, 'one', voice.entity_id, image.entity_id);

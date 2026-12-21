@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { encode } from 'fast-png';
 import { stillJxl } from '../src/still-jxl.ts';
-import { generateCandy } from '../src/phase2-gemini.ts';
-import { original, publish, serveAsset, signUpload, storeAsset, sweep, variant } from '../src/phase2-media.ts';
-import { phase2Provider, recordConsent } from '../src/phase2-provider.ts';
+import { generateCandy } from '../src/gemini-enrichment.ts';
+import { original, publish, serveAsset, signUpload, storeAsset, sweep, variant } from '../src/library-media.ts';
+import { createLibraryProvider, recordConsent } from '../src/library-provider.ts';
 
 const tenantId = crypto.randomUUID();
 const auth = { tenantId, actorId: tenantId, connection: { id: crypto.randomUUID() }, scopes: [], expiresAtMs: null, revokedAtMs: null };
@@ -50,7 +50,7 @@ function setup() {
     },
   };
   return {
-    MEDIA, IMAGES, calls, PHASE2_ENABLED: 'true', PHASE2_AI_ENABLED: 'true',
+    MEDIA, IMAGES, calls, LIBRARY_ENABLED: 'true', AI_ENRICHMENT_ENABLED: 'true',
     R2_ACCOUNT_ID: '1'.repeat(32), R2_BUCKET_NAME: 'private', R2_ACCESS_KEY_ID: 'local', R2_SECRET_ACCESS_KEY: 'local',
   };
 }
@@ -172,11 +172,11 @@ test('AI uses bounded media, checks consent per dispatch and rejects malformed f
     }
     return { response: JSON.stringify([{ text: 'decision', turn_ids: ['invented'] }]) };
   } };
-  const make = () => phase2Provider(env, auth);
+  const make = () => createLibraryProvider(env, auth);
   assert.equal(make().embedding, undefined);
-  env.PHASE2_RECALL = JSON.stringify({ ...evidence, hr: { lexical: 0.9, recall: 0.8 } });
+  env.SEARCH_RECALL_CONFIG = JSON.stringify({ ...evidence, hr: { lexical: 0.9, recall: 0.8 } });
   assert.equal(make().embedding, undefined);
-  env.PHASE2_RECALL = JSON.stringify(evidence);
+  env.SEARCH_RECALL_CONFIG = JSON.stringify(evidence);
   const p = make();
   await assert.rejects(p.transcribe(voice));
   assert.equal(calls, 0);
@@ -236,7 +236,7 @@ function box(type, ...fields) {
 
 test('M4A publication accepts an audio track and rejects video, truncated boxes and MIME spoofing', async () => {
   const env = setup();
-  const p = phase2Provider(env, auth);
+  const p = createLibraryProvider(env, auth);
   const movie = kind => Buffer.concat([
     box('ftyp', Buffer.from('isom'), Buffer.alloc(4)),
     box('mdat', Buffer.alloc(64)),
@@ -272,7 +272,7 @@ test('delivery checks the attachment after transform and keeps shared originals 
   assert.ok(await env.MEDIA.head(original(tenantId, asset.sha256)));
   const svg = '<svg xmlns="http://www.w3.org/2000/svg">' + ' '.repeat(8192) + '</svg>';
   const sticker = { tenantId, sha256: hash(svg), mime: 'image/svg+xml' };
-  await phase2Provider(env, auth).storeSvg(sticker, svg);
+  await createLibraryProvider(env, auth).storeSvg(sticker, svg);
   const response = await serveAsset(env, 'candy', async () => sticker);
   assert.match(response.headers.get('Content-Security-Policy'), /sandbox/);
   assert.equal(response.headers.get('X-Content-Type-Options'), 'nosniff');
@@ -283,7 +283,7 @@ test('text fallback is isolated, consent is connection-specific and malformed pr
   const env = setup();
   const score = { recall: 0.9, lexical: 0.8 };
   const model = '@cf/baai/bge-m3';
-  env.PHASE2_RECALL = JSON.stringify({ k: 5, model, version: 'fixture', dimensions: 1024,
+  env.SEARCH_RECALL_CONFIG = JSON.stringify({ k: 5, model, version: 'fixture', dimensions: 1024,
     hr: score, en: score, code: score, visual: score });
   env.AI = { async run(name, input) {
     if (name === model) {
@@ -292,7 +292,7 @@ test('text fallback is isolated, consent is connection-specific and malformed pr
     }
     return { response: JSON.stringify([{ text: 'idea', turn_ids: ['t'] }]) };
   } };
-  const p = phase2Provider(env, auth);
+  const p = createLibraryProvider(env, auth);
   await recordConsent(env, auth, true, true);
   assert.ok(await p.admin(auth));
   assert.equal(await p.consent({ ...auth, connection: { id: 'other' } }), false);
@@ -302,7 +302,7 @@ test('text fallback is isolated, consent is connection-specific and malformed pr
   assert.deepEqual(await p.distill(turns), [{ text: 'idea', turn_ids: ['t'] }]);
   env.AI.run = async () => { throw Error('sensitive input'); };
   await assert.rejects(p.distill(turns), { message: 'Provider unavailable' });
-  env.PHASE2_ENABLED = 'false';
+  env.LIBRARY_ENABLED = 'false';
   assert.equal(p.enabled(), false);
   assert.equal(await p.consent(auth), false);
   assert.equal(await p.admin(auth), false);

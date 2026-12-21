@@ -1,5 +1,5 @@
-import { trace } from './phase3-trace.ts';
-import { pinCandy } from './phase3-candy.ts';
+import { trace } from './playbooks-trace.ts';
+import { pinCandy } from './playbooks-candy.ts';
 import {
   ActionForbiddenError,
   ActionNotFoundError,
@@ -8,11 +8,11 @@ import {
   stepCandy,
   type CandyPolicy,
   type CandyState,
-  type Phase2Provider,
+  type LibraryProvider,
   sanitizeCandySvg,
   sha256Hex,
 } from '../index.ts';
-import { permitted, conflict, requireMatch, type PhaseGraph, type Document } from './phase2-graph.ts';
+import { permitted, conflict, requireMatch, type LibraryGraph, type Document } from './library-graph.ts';
 
 interface Book extends CandyState {
   entity_id: string;
@@ -20,7 +20,7 @@ interface Book extends CandyState {
   sensor: string;
   spent_micros: number;
 }
-export async function book(g: PhaseGraph) {
+export async function book(g: LibraryGraph) {
   const row = (
     await g.db.query<{ state: Book; policy: CandyPolicy }>(
       `SELECT b.data_jsonb state,p.data_jsonb policy
@@ -45,19 +45,19 @@ export async function book(g: PhaseGraph) {
   }
   return row;
 }
-export async function audit(g: PhaseGraph, state: Book, event: string, model: string) {
+export async function audit(g: LibraryGraph, state: Book, event: string, model: string) {
   const log = await g.create();
   await g.trait(log, '#run-log', { event, model, at: new Date().toISOString() });
   await g.edge(state.entity_id, log, 'has_resource', 0, { event, guard: 'audit', priority: 0 });
   await g.trait(state.entity_id, '#playbook', { ...state });
   await g.trait(state.entity_id, '#health', { health: state.health });
 }
-export async function requireAdmin(p: Phase2Provider, g: PhaseGraph) {
+export async function requireAdmin(p: LibraryProvider, g: LibraryGraph) {
   if (!(await p.admin?.(g.auth))) throw new ActionForbiddenError();
 }
 export async function control(
-  g: PhaseGraph,
-  p: Phase2Provider,
+  g: LibraryGraph,
+  p: LibraryProvider,
   name: string,
   input: { base_revision?: number; policy?: CandyPolicy; candidate?: string },
 ) {
@@ -76,7 +76,7 @@ export async function control(
       [...g.permissions, entity_id],
     );
     let visibleHealth = health;
-    if (health === 'pending' && (await p.phase3Enabled?.(g.auth))) {
+    if (health === 'pending' && (await p.playbooksEnabled?.(g.auth))) {
       const pending = (
         await g.db.query(
           `SELECT job_id,created_at FROM source_jobs WHERE tenant_id=$1 AND entity_id=$2
@@ -152,8 +152,8 @@ export async function control(
   return { entity_id: state.entity_id, revision: state.revision, status: state.health, job_id };
 }
 async function reserve(
-  g: PhaseGraph,
-  p: Phase2Provider,
+  g: LibraryGraph,
+  p: LibraryProvider,
   state: Book,
   policy: CandyPolicy,
   id: string,
@@ -184,8 +184,8 @@ interface Manual {
   unlock?: boolean;
 }
 export async function changeCandy(
-  g: PhaseGraph,
-  p: Phase2Provider,
+  g: LibraryGraph,
+  p: LibraryProvider,
   doc: Document,
   input: Manual,
   generate: boolean,

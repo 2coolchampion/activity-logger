@@ -1,6 +1,6 @@
 import { isPresence, presenceAction } from './v2-presence';
 import { textResponse } from './v2-text-http';
-import { graphActions } from './phase2-actions';
+import { graphActions } from './library-actions';
 import {
   ActionError,
   ActionConflictError,

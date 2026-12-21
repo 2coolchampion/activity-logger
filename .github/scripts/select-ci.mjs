@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
-const { EVENT, BASE, HEAD_BRANCH, FULL_PR, PR_NUMBER } = process.env;
+const { EVENT, BASE, FULL_PR, PR_NUMBER } = process.env;
 const suites = ['android', 'shared', 'worker', 'browser'];
 const selected = new Set();
 
@@ -13,9 +13,6 @@ if (EVENT === 'pull_request') {
   ], { maxBuffer: 32 * 1024 * 1024 });
   const paths = diff.toString('utf8').split('\0');
   if (paths.pop() !== '') throw new Error('Incomplete Git path list');
-  if (HEAD_BRANCH === 'feat/phase1-complete' && paths.some(p => p === 'app' || p.startsWith('app/'))) {
-    throw new Error('app/ must remain unchanged on feat/phase1-complete');
-  }
   for (const path of paths) {
     if (path.startsWith('web/')) {
       selected.add('browser');

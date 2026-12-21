@@ -1,4 +1,4 @@
-import { phase2Enabled, recordConsent, type Phase2Env } from './phase2-provider';
+import { libraryEnabled, recordConsent, type LibraryEnv } from './library-provider';
 import {
   ActionAuthError,
   ActionForbiddenError,
@@ -13,7 +13,7 @@ import { revokeSockets } from './sync-sockets';
 import { matchesOwnerCode, ownerId } from './owner-auth';
 
 type GraphEnv = Partial<Pick<DeployEnv, 'GRAPH_ACTIONS_ENABLED' | 'GRAPH_DB' | 'TENANT_SYNC' | 'UI_PRESENCE'>>;
-type SessionEnv = Phase2Env & GraphEnv & Pick<DeployEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & { OWNER_ACCESS_CODE?: string };
+type SessionEnv = LibraryEnv & GraphEnv & Pick<DeployEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & { OWNER_ACCESS_CODE?: string };
 
 export function graphDatabase(env: GraphEnv) {
   return env.GRAPH_ACTIONS_ENABLED === 'true' ? env.GRAPH_DB : undefined;
@@ -123,7 +123,7 @@ export async function sessionRoute(request: Request, env: SessionEnv, db: Hyperd
     db,
     await ownerId(body.data.code),
     graphScopes.filter(scope => (scope !== 'graph:read-secret' || body.data.allow_secret === true) &&
-      (scope !== 'media:write' || (phase2Enabled(env) && body.data.allow_media === true))),
+      (scope !== 'media:write' || (libraryEnabled(env) && body.data.allow_media === true))),
     {
       id: crypto.randomUUID(),
       clientName: 'Activity Logger',

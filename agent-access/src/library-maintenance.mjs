@@ -1,7 +1,7 @@
 // Offline operator entry point. Never mount this on a Worker route.
 import { AwsClient } from 'aws4fetch';
 import { cleanExpiredPublications, withPgClient } from '@activity-logger/core/postgres';
-import { original } from './phase2-media.ts';
+import { original } from './library-media.ts';
 
 async function main() {
   const { DATABASE_URL, R2_ACCOUNT_ID, R2_BUCKET_NAME, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY } = process.env;

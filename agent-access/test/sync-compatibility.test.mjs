@@ -12,6 +12,10 @@ test('the installed phone and existing OAuth clients retain the release bindings
   assert.equal(config.main, 'src/index.ts');
   assert.equal(config.vars.PUBLIC_ORIGIN, 'https://activity-logger-agent-access.franvidicek.workers.dev');
   assert.equal(config.vars.GRAPH_ACTIONS_ENABLED, 'false');
+  assert.equal(config.vars.LIBRARY_ENABLED, 'false');
+  assert.equal(config.vars.AI_ENRICHMENT_ENABLED, 'false');
+  assert.equal(config.vars.SEARCH_RECALL_CONFIG, '');
+  assert.equal(config.vars.PLAYBOOKS_ENABLED, 'false');
   assert.equal(config.vars.RELEASE_SYNC_JOURNAL, 'primary-journal');
   assert.equal(config.vars.RELEASE_SYNC_READS, 'true');
   assert.equal(config.vars.RELEASE_SYNC_STAGING, 'true');

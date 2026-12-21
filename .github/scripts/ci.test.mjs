@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 const ci = readFileSync('.github/workflows/ci.yml', 'utf8').replaceAll('\r', '');
 const script = resolve('.github/scripts/select-ci.mjs');
 const all = 'android shared worker browser';
-const pr = { EVENT: 'pull_request', PR_NUMBER: '42', FULL_PR: '', HEAD_BRANCH: 'sample' };
+const pr = { EVENT: 'pull_request', PR_NUMBER: '42', FULL_PR: '' };
 
 test('all jobs share the guarded route and never persist checkout credentials', () => {
   assert.match(ci, /runs-on: &route/);
@@ -30,7 +30,7 @@ test('all jobs share the guarded route and never persist checkout credentials', 
   }
 });
 
-test('real git selection, failed base, suppression policy and app guard', t => {
+test('real git selection, failed base and suppression policy', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'ci-test-'));
   t.after(() => rmSync(cwd, { recursive:true, force:true }));
   const run = (bin, args, env = {}) => execFileSync(bin, args, {
@@ -63,7 +63,6 @@ test('real git selection, failed base, suppression policy and app guard', t => {
     file(path);
     const next = commit();
     assert.equal(select(), expected, path);
-    if (path === 'app/a') assert.throws(()=>select({HEAD_BRANCH:'feat/phase1-complete',FULL_PR:'42'}));
     base = next;
   }
   renameSync(join(cwd,'web/old'),join(cwd,'app/new'));

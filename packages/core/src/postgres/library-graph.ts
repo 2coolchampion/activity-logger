@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { managedSchema } from './phase2-traits.ts';
+import { managedSchema } from './library-traits.ts';
 import type { Client } from 'pg';
 import {
   ActionConflictError,
   ActionForbiddenError,
   ActionNotFoundError,
   type ActionAuthContext,
-  type Phase2Item,
+  type LibraryItem,
   type PrivateAsset,
 } from '../index.ts';
 import type { PostgresActionStore } from './index.ts';
@@ -69,7 +69,7 @@ export const permitted = visibility();
 
 export interface Document {
   entity_id: string;
-  item: Phase2Item;
+  item: LibraryItem;
   digest: string | null;
   mime: string | null;
   generation: string;
@@ -84,7 +84,7 @@ export function requireMatch(a: unknown, b: unknown) {
   if (a !== b) conflict();
 }
 
-export class PhaseGraph {
+export class LibraryGraph {
   readonly db: Client;
   readonly auth: ActionAuthContext;
   readonly operation: string;
@@ -191,7 +191,7 @@ export class PhaseGraph {
           trait_name === '#run-step' || trait_name === '#run-log' || trait_name === '#policy'
             ? 'lazy'
             : 'eager',
-        description: 'Managed by Phase 2',
+        description: 'Managed by the library',
       });
       await this.db.query('INSERT INTO managed_trait_schemas VALUES($1,$2)', params);
       await this.log({ trait_name }, 'schema_apply');

@@ -4,7 +4,7 @@ import fc from 'fast-check';
 import { nextStep, verifyTrace, chooseTransition, type Plan, type Step } from '../src/playbook.ts';
 import { z } from 'zod';
 import {
-  phase3ActionModule,
+  playbookActionModule,
   actionRegistry,
   listAuthorizedActions,
   createActionRegistry,
@@ -79,8 +79,8 @@ test('bounded DFS checks legal prefixes and deadlocks, retries never authorize t
   expect(verifyTrace({ ...plan, feed: id() }, steps)).toBe(false);
   expect(chooseTransition([...plan.rules, ...plan.rules], 10)).toBeUndefined();
 });
-test('Phase 3 is opt-in with strict MCP-compatible contracts', () => {
-  const registry = createActionRegistry([phase3ActionModule]);
+test('The Playbook module is opt-in with strict MCP-compatible contracts', () => {
+  const registry = createActionRegistry([playbookActionModule]);
   for (const action of registry.values()) {
     expect(actionRegistry.has(action.name)).toBe(false);
     expect(z.toJSONSchema(action.outputSchema)).toMatchObject({ additionalProperties: false });
@@ -155,7 +155,7 @@ test('metadata injection and the combined UTF-8 byte ceiling fail closed', async
   ).rejects.toThrow();
 });
 
-test('UI and CLI validate Phase 3 locally and invoke through the gated HTTP route', async () => {
+test('UI and CLI validate Playbook actions locally and invoke through the gated HTTP route', async () => {
   const { createUiActionClient, syncActionRegistry } = await import('../src/index.ts');
   const { runCli } = await import('../src/cli/index.ts');
   const skill_id = id(),

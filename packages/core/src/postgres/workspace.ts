@@ -8,7 +8,7 @@ import {
   ActionValidationError,
   WorkspaceValidationError,
   type ActionAuthContext,
-  type Phase2Request,
+  type LibraryRequest,
 } from '../index.ts';
 import {
   GoalEdge,
@@ -31,7 +31,7 @@ import {
   isWorkspaceEdge,
 } from './workspace-visibility.ts';
 
-type Input<N> = Extract<Phase2Request, { name: N }>['input'];
+type Input<N> = Extract<LibraryRequest, { name: N }>['input'];
 function permissions(auth: ActionAuthContext) {
   if (!satisfiesScopes(auth.scopes, ['graph:read'])) throw new ActionForbiddenError();
   return [auth.tenantId, auth.excludedEntityIds];

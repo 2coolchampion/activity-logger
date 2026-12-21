@@ -1,5 +1,5 @@
-import { graphActions } from './phase2-actions';
-import { phase2Enabled, phase3Configured, recordConsent, type Phase2Env } from './phase2-provider';
+import { graphActions } from './library-actions';
+import { aiEnrichmentEnabled, libraryEnabled, playbooksConfigured, recordConsent, type LibraryEnv } from './library-provider';
 import { handlePresence } from './v2-presence';
 import { handleText } from './v2-text-http';
 import { handleSync } from './v2-sync-http';
@@ -28,7 +28,7 @@ import {
 } from './synced-query-store';
 
 // Secrets, local overrides, and the helper injected by OAuthProvider are not Wrangler bindings.
-export type AccessEnv = Phase2Env & Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
+export type AccessEnv = LibraryEnv & Pick<DeployEnv | LocalEnv | QueryFixtureEnv, 'OAUTH_KV' | 'PUBLIC_ORIGIN'> & {
   OAUTH_PROVIDER: OAuthHelpers;
   GRAPH_ACTIONS_ENABLED?: string;
   GRAPH_DB?: Hyperdrive;
@@ -194,7 +194,7 @@ export function createAccessWorker<Env extends AccessEnv>(
         tokenEndpoint: '/oauth/token',
         clientRegistrationEndpoint: env.ENABLE_DCR === 'true' ? '/oauth/register' : undefined,
         clientIdMetadataDocumentEnabled: true,
-        scopesSupported: db ? [...(sync ? syncedScopes : [offlineScope]), ...graphScopes.filter(s => s !== 'media:write' || phase2Enabled(env))] : sync ? syncedScopes : [],
+        scopesSupported: db ? [...(sync ? syncedScopes : [offlineScope]), ...graphScopes.filter(s => s !== 'media:write' || libraryEnabled(env))] : sync ? syncedScopes : [],
         requiredScopes: sync ? [syncedScope] : [],
         accessTokenTTL: 15 * 60,
         refreshTokenTTL: 7 * 24 * 60 * 60,
@@ -250,7 +250,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
     if (request.method === 'GET') {
       const authorization = await oauth.parseAuthRequest(request);
       const requested = requestedScopes(authorization.scope, sync, db);
-      if (!requested || (requested.graph.includes('media:write') && !phase2Enabled(env))) {
+      if (!requested || (requested.graph.includes('media:write') && !libraryEnabled(env))) {
         return Response.redirect(authorizationErrorRedirect(authorization, 'invalid_scope'), 302);
       }
       const details = await oauth.describeConsent(authorization);
@@ -300,7 +300,7 @@ async function consent(request: Request, env: AccessEnv, sync: SyncedAccess | un
 
     const approved = await oauth.approveConsent(request, handle);
     const requested = requestedScopes(approved.request.scope, sync, db);
-    if (!requested || (requested.graph.includes('media:write') && !phase2Enabled(env))) {
+    if (!requested || (requested.graph.includes('media:write') && !libraryEnabled(env))) {
       return new Response('This sign-in scope is unavailable.', { status: 400 });
     }
     if ((requested.graph.includes('graph:read-secret') && form.get('grant_secret') !== '1') ||
@@ -382,9 +382,9 @@ function consentPage(details: ConsentDescription, handle: string, requested: Req
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <p><label>Connection or device label (optional) <input name="connection_label" type="text" maxlength="120" placeholder="e.g. MacBook Air"></label></p>
     ${requested.graph.includes('media:write') ? '<p><label><input name="grant_media" type="checkbox" value="1" required> Allow private media uploads</label></p>' : ''}
-    ${phase2Enabled(env) && env.PHASE2_AI_ENABLED === 'true' && requested.graph.includes('graph:read') ? '<p><label><input name="grant_providers" type="checkbox" value="1"> Allow Cloudflare Workers AI and Google Gemini to process permitted text, queries and media for this connection. Generation may incur charges.</label></p>' : ''}
-    ${phase3Configured(env) && requested.graph.includes('graph:read') && requested.graph.includes('graph:write') ? '<p><label><input name="grant_playbooks" type="checkbox" value="1"> Allow automation execution, including Sensor refresh and skill deployment</label> to the configured harness. Eligible Memory Icon generation and canaries also require media, provider and administration consent.</p>' : ''}
-    ${phase2Enabled(env) && requested.graph.includes('graph:read') && requested.graph.includes('graph:write') ? '<p><label><input name="grant_candy_admin" type="checkbox" value="1"> Allow changing Memory Icon models, prompts, spending limits and promotion policy</label></p>' : ''}
+    ${libraryEnabled(env) && aiEnrichmentEnabled(env) && requested.graph.includes('graph:read') ? '<p><label><input name="grant_providers" type="checkbox" value="1"> Allow Cloudflare Workers AI and Google Gemini to process permitted text, queries and media for this connection. Generation may incur charges.</label></p>' : ''}
+    ${playbooksConfigured(env) && requested.graph.includes('graph:read') && requested.graph.includes('graph:write') ? '<p><label><input name="grant_playbooks" type="checkbox" value="1"> Allow automation execution, including Sensor refresh and skill deployment</label> to the configured harness. Eligible Memory Icon generation and canaries also require media, provider and administration consent.</p>' : ''}
+    ${libraryEnabled(env) && requested.graph.includes('graph:read') && requested.graph.includes('graph:write') ? '<p><label><input name="grant_candy_admin" type="checkbox" value="1"> Allow changing Memory Icon models, prompts, spending limits and promotion policy</label></p>' : ''}
     ${requested.graph.includes('graph:read-secret') ? '<p><label><input name="grant_secret" type="checkbox" value="1"> Also allow access to #secret graph data</label></p>' : ''}
     ${requested.read && !requested.write ? '<p><label><input name="grant_write" type="checkbox" value="1"> Allow creating and editing synced notes (notes:synced-write)</label></p>' : ''}
     <p><label>Owner access code <input name="code" type="password" autocomplete="current-password" maxlength="64"></label></p>

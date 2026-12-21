@@ -16,9 +16,9 @@ export interface PrivateAsset {
 export type EmbeddingModel = '@cf/google/embeddinggemma-2' | '@cf/baai/bge-m3';
 /** Invoke after all asynchronous preparation, immediately before external dispatch. */
 type AuthorizeDispatch = () => Promise<void>;
-export interface Phase2Provider {
-  phase3Enabled?(auth: ActionAuthContext): Promise<boolean>;
-  phase3Execute?(auth: ActionAuthContext): Promise<boolean>;
+export interface LibraryProvider {
+  playbooksEnabled?(auth: ActionAuthContext): Promise<boolean>;
+  canExecutePlaybooks?(auth: ActionAuthContext): Promise<boolean>;
   enabled(): boolean;
   /** Live independent consent checks. Missing callbacks deny. */
   consent?(auth: ActionAuthContext): Promise<boolean>;

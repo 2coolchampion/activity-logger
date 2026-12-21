@@ -2,19 +2,19 @@ import {
   ActionForbiddenError,
   canonicalJson,
   generatedImage,
-  type Phase2Provider,
+  type LibraryProvider,
   type Plan,
 } from '../index.ts';
-import type { PhaseGraph } from './phase2-graph.ts';
-import { allowedInputs, fingerprint } from './phase3-projection.ts';
-import { appendStep, gate, invalid, trace } from './phase3-trace.ts';
+import type { LibraryGraph } from './library-graph.ts';
+import { allowedInputs, fingerprint } from './playbooks-projection.ts';
+import { appendStep, gate, invalid, trace } from './playbooks-trace.ts';
 
-export async function candyGate(g: PhaseGraph, p: Phase2Provider) {
+export async function candyGate(g: LibraryGraph, p: LibraryProvider) {
   await gate(g, p);
   if (!g.auth.scopes.includes('media:write') || !(await p.admin?.(g.auth)) || !(await p.consent?.(g.auth)))
     throw new ActionForbiddenError();
 }
-async function candyPlan(g: PhaseGraph, run: string, operation: string): Promise<Plan> {
+async function candyPlan(g: LibraryGraph, run: string, operation: string): Promise<Plan> {
   const job = (
     await g.db.query(
       `SELECT j.entity_id,j.kind,j.generation,j.model,j.policy_revision,j.reserved,j.created_at,b.entity_id book,
@@ -90,20 +90,20 @@ async function candyPlan(g: PhaseGraph, run: string, operation: string): Promise
     },
   };
 }
-export async function pinCandy(g: PhaseGraph, p: Phase2Provider, run: string) {
-  if (!(await p.phase3Enabled?.(g.auth))) return;
+export async function pinCandy(g: LibraryGraph, p: LibraryProvider, run: string) {
+  if (!(await p.playbooksEnabled?.(g.auth))) return;
   await candyGate(g, p);
   await appendStep(g, await candyPlan(g, run, g.operation), 'intent');
   await candyGate(g, p);
 }
 export async function checkCandy(
-  g: PhaseGraph,
-  p: Phase2Provider,
+  g: LibraryGraph,
+  p: LibraryProvider,
   job: { job_id: string; runtime_plan?: unknown },
   claim: boolean,
 ) {
   if (!job.runtime_plan) {
-    if (await p.phase3Enabled?.(g.auth)) invalid();
+    if (await p.playbooksEnabled?.(g.auth)) invalid();
     return;
   }
   await candyGate(g, p);
@@ -118,7 +118,7 @@ export async function checkCandy(
   if (claim) await appendStep(g, plan, 'dispatch');
   return plan;
 }
-export async function finishCandy(g: PhaseGraph, plan: Plan, failed: boolean, result: unknown) {
+export async function finishCandy(g: LibraryGraph, plan: Plan, failed: boolean, result: unknown) {
   if (failed) return appendStep(g, plan, 'failure');
   const { sha256: _, ...metrics } = generatedImage.parse(result);
   await appendStep(g, plan, 'canary', {

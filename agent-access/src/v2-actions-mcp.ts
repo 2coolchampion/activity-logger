@@ -1,6 +1,6 @@
 import { isPresence, presenceAction } from './v2-presence';
 import { textAction } from './v2-text-http';
-import type { GraphActions } from './phase2-actions';
+import type { GraphActions } from './library-actions';
 import {
   ActionError,
   actionRegistry,

@@ -1,6 +1,6 @@
 import { validDraft, validateDocuments, workspacePartition, type Draft, type Workspace } from '../workspace/documents';
 import type { OfflineIndex } from './offline-search';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import type { CoOpenAffinity } from '@activity-logger/core/layout';
 import { clearAllReplicas, openReplica, PartitionChanged } from './replica-db';
 
@@ -11,7 +11,7 @@ export interface LibrarySnapshot {
   workspace?: Workspace;
   draft?: Draft;
   offline?: { partition: string; generation: string; index?: OfflineIndex };
-  items: Phase2Item[];
+  items: LibraryItem[];
   history: CoOpenAffinity[];
 }
 
@@ -62,7 +62,7 @@ export async function clearLibrary() {
   channel.close();
 }
 
-export function replaceLibrary(previous: LibrarySnapshot | undefined, session: string, expires: number, items: Phase2Item[],
+export function replaceLibrary(previous: LibrarySnapshot | undefined, session: string, expires: number, items: LibraryItem[],
   workspace?: Workspace): LibrarySnapshot {
   const ids = new Set(items.map(item => item.entity_id));
   const history = previous?.session === session

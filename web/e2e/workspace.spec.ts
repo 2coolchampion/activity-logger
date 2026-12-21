@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import { preview } from 'vite';
 import { port } from './harness';
 import { action, searchFor } from './palette';
@@ -10,7 +10,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await server?.close(); });
 
-function note(source_id: string, text = 'Content'): Phase2Item {
+function note(source_id: string, text = 'Content'): LibraryItem {
   return { entity_id: crypto.randomUUID(), revision: 1, kind: 'text', source_id, text, source_ids: [], status: 'ready' };
 }
 

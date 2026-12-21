@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, test } from 'vitest';
 import {
   actionRegistry,
   listAuthorizedActions,
-  phase2ActionModule,
+  libraryActionModule,
   syncActionRegistry,
   WorkspaceValidationError,
   executeAction,
@@ -18,7 +18,7 @@ test('workspace reads require graph:read and validate UUID cursors, page bounds 
   expect(reads.filter((a) => a.name.startsWith('workspace_')).map((a) => a.name)).toEqual(names);
   for (const name of names) {
     const action = syncActionRegistry.get(name)!;
-    expect(phase2ActionModule.actions).toContain(action);
+    expect(libraryActionModule.actions).toContain(action);
     expect(action.requiredScopes).toEqual(['graph:read']);
   }
   const list = syncActionRegistry.get('workspace_list')!.inputSchema;

@@ -10,7 +10,7 @@ import {
   type CandyState,
   actionRegistry,
   listAuthorizedActions,
-  phase2ActionModule,
+  libraryActionModule,
   reciprocalRankFusion,
   recallGate,
   type RetrievalTrial,
@@ -32,7 +32,7 @@ test.each([
 });
 
 test('strict discoverable actions and isolated media consent', async () => {
-  for (const a of phase2ActionModule.actions) {
+  for (const a of libraryActionModule.actions) {
     expect(actionRegistry.get(a.name)).toBe(a);
     expect(z.toJSONSchema(a.inputSchema).additionalProperties).toBe(false);
     expect(z.toJSONSchema(a.outputSchema).additionalProperties).toBe(false);

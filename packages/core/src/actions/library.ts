@@ -103,7 +103,7 @@ const policyState = z.strictObject({
   spent_micros: z.int().nonnegative(),
   audit: z.array(z.strictObject({ event: label, at: timestamp, model })),
 });
-export interface Phase2Store {
+export interface LibraryStore {
   prepare?(name: string, input: Record<string, unknown>, auth: ActionAuthContext): Promise<unknown>;
   run(name: string, input: Record<string, unknown>, ctx: ActionContext): Promise<unknown>;
   replay(
@@ -135,7 +135,7 @@ function action<const N extends string, I extends Strict, O extends Strict>(
     streamReceipt: name === 'media_stage',
     async prepare(input, auth, store) {
       if (name === 'hybrid_search' || name === 'media_finalize')
-        return store.phase2?.prepare?.(name, input, auth);
+        return store.library?.prepare?.(name, input, auth);
     },
     annotations: {
       readOnlyHint: !write && name !== 'media_stage',
@@ -144,11 +144,11 @@ function action<const N extends string, I extends Strict, O extends Strict>(
       openWorldHint: false,
     },
     async canReplay(receipt, ctx, meta) {
-      return (await ctx.store.phase2?.replay(name, receipt, ctx.auth, meta)) ?? false;
+      return (await ctx.store.library?.replay(name, receipt, ctx.auth, meta)) ?? false;
     },
     async handler(input, ctx) {
-      if (!ctx.store.phase2) throw new ActionForbiddenError();
-      return (await ctx.store.phase2.run(name, input, ctx)) as z.input<O>;
+      if (!ctx.store.library) throw new ActionForbiddenError();
+      return (await ctx.store.library.run(name, input, ctx)) as z.input<O>;
     },
   });
 }
@@ -175,8 +175,8 @@ const goalMember = z.strictObject({
   ...goalEdge, relation_type: z.literal('goal_member'), props: GoalMemberProps,
   links: z.array(z.strictObject({ ...goalEdge, relation_type: z.literal('goal_link'), props: GoalLinkProps })),
 });
-export const phase2ActionModule = {
-  id: 'phase2',
+export const libraryActionModule = {
+  id: 'library',
   actions: [
     action(
       'workspace_list',
@@ -353,10 +353,10 @@ export const phase2ActionModule = {
     action('candy_status', 'Inspect Candy health and audit.', z.strictObject({}), policyState, read),
   ] as const,
 };
-export type Phase2Item = z.output<typeof item>;
-export type Phase2Hit = z.output<typeof hit>;
+export type LibraryItem = z.output<typeof item>;
+export type SearchHit = z.output<typeof hit>;
 
-type Phase2Definition = (typeof phase2ActionModule.actions)[number];
-export type Phase2Request = {
-  [A in Phase2Definition as A['name']]: { name: A['name']; input: z.output<A['inputSchema']> };
-}[Phase2Definition['name']];
+type LibraryDefinition = (typeof libraryActionModule.actions)[number];
+export type LibraryRequest = {
+  [A in LibraryDefinition as A['name']]: { name: A['name']; input: z.output<A['inputSchema']> };
+}[LibraryDefinition['name']];

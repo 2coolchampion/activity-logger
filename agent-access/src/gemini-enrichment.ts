@@ -1,13 +1,13 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
-import type { Phase2Provider } from '@activity-logger/core';
+import type { LibraryProvider } from '@activity-logger/core';
 import { GoogleGenAI, type Fetch } from '@google/genai/web';
 import { decode } from 'fast-png';
 import { z } from 'zod';
-import { bounded, storeAsset, variant, type MediaBindings } from './phase2-media.ts';
+import { bounded, storeAsset, variant, type MediaBindings } from './library-media.ts';
 
-type Generation = Parameters<NonNullable<Phase2Provider['generate']>>[0];
+type Generation = Parameters<NonNullable<LibraryProvider['generate']>>[0];
 export type GeminiBindings = MediaBindings & {
   GEMINI_API_KEY?: string;
   GEMINI_PRICES?: string;

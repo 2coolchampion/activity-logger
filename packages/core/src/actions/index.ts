@@ -1,7 +1,7 @@
-import { phase3ActionModule } from './phase3.ts';
-import { phase2ActionModule } from './phase2.ts';
-export * from './phase2.ts';
-export * from './phase2-provider.ts';
+import { playbookActionModule } from './playbooks.ts';
+import { libraryActionModule } from './library.ts';
+export * from './library.ts';
+export * from './library-provider.ts';
 import { presenceActionModule } from './presence.ts';
 export * from './presence.ts';
 import { viewActionModule } from './views.ts';
@@ -42,7 +42,7 @@ export const actionModules = [
   containerActionModule,
   viewActionModule,
   presenceActionModule,
-  phase2ActionModule,
+  libraryActionModule,
 ] as const;
 export const actionRegistry = createActionRegistry(actionModules);
 export const syncActionRegistry: typeof actionRegistry = new Map([
@@ -50,8 +50,8 @@ export const syncActionRegistry: typeof actionRegistry = new Map([
   ...syncActions.map((action) => [action.name, action] as const),
 ]);
 export type RegisteredAction =
-  | (typeof phase3ActionModule.actions)[number]
+  | (typeof playbookActionModule.actions)[number]
   | (typeof actionModules)[number]['actions'][number]
   | (typeof syncActions)[number];
 export { viewActionModule };
-export * from './phase3.ts';
+export * from './playbooks.ts';

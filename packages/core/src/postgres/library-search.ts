@@ -1,7 +1,7 @@
-import { reciprocalRankFusion, type Phase2Provider, type Phase2Hit, type Phase2Item } from '../index.ts';
-import { permitted, type PhaseGraph, type Document } from './phase2-graph.ts';
+import { reciprocalRankFusion, type LibraryProvider, type SearchHit, type LibraryItem } from '../index.ts';
+import { permitted, type LibraryGraph, type Document } from './library-graph.ts';
 
-export function space(provider: Phase2Provider) {
+export function space(provider: LibraryProvider) {
   const s = provider.embedding;
   if (
     !s?.version ||
@@ -25,7 +25,7 @@ export function vector(values: number[], dimensions: number) {
   return JSON.stringify(values);
 }
 export async function indexVector(
-  g: PhaseGraph,
+  g: LibraryGraph,
   doc: Document,
   s: NonNullable<ReturnType<typeof space>>,
   embedding: string,
@@ -46,7 +46,7 @@ interface Search {
   limit: number;
   include_turns?: boolean;
 }
-export async function search(g: PhaseGraph, p: Phase2Provider, input: Search, prepared?: unknown) {
+export async function search(g: LibraryGraph, p: LibraryProvider, input: Search, prepared?: unknown) {
   const s = space(p);
   const focus = input.entity_id ? await g.document(input.entity_id) : undefined;
   const query = input.query ?? focus?.item.text.slice(0, 512) ?? '';
@@ -108,12 +108,12 @@ export async function search(g: PhaseGraph, p: Phase2Provider, input: Search, pr
     lexical.map((r) => r.entity_id),
     [...similarities.keys()],
   );
-  const { rows } = await g.db.query<{ item: Phase2Item }>(
+  const { rows } = await g.db.query<{ item: LibraryItem }>(
     permitted + ' SELECT item FROM permitted WHERE entity_id=ANY($3::uuid[])',
     [...g.permissions, ranks.map((r) => r.id)],
   );
   const lookup = new Map(rows.map(({ item }) => [item.entity_id, item]));
-  const hits: Phase2Hit[] = [];
+  const hits: SearchHit[] = [];
   for (const { id, score } of ranks) {
     const item = lookup.get(id);
     if (!item) continue;

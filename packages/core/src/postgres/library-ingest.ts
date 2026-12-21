@@ -4,14 +4,14 @@ import {
   ActionNotFoundError,
   canonicalJson,
   sha256Hex,
-  type Phase2Provider,
+  type LibraryProvider,
   type UploadIntent,
   type MediaVariant,
   type PrivateAsset,
-  type Phase2Item,
+  type LibraryItem,
 } from '../index.ts';
-import { type Document, type PhaseGraph, requireMatch, conflict } from './phase2-graph.ts';
-import { space } from './phase2-search.ts';
+import { type Document, type LibraryGraph, requireMatch, conflict } from './library-graph.ts';
+import { space } from './library-search.ts';
 
 interface Stage {
   operation_id: string;
@@ -40,7 +40,7 @@ export function upload(row: Record<string, unknown>): UploadIntent {
     expiresAt: (row.expires_at as Date).toISOString(),
   };
 }
-export async function stage(g: PhaseGraph, p: Phase2Provider, input: Stage) {
+export async function stage(g: LibraryGraph, p: LibraryProvider, input: Stage) {
   if (!p.sign) throw new ActionForbiddenError();
   const fingerprint = await sha256Hex(canonicalJson(input));
   const { actorId, connection } = g.auth;
@@ -92,7 +92,7 @@ export function asset(doc: Document, tenantId: string, variant: MediaVariant): P
   return { tenantId, sha256: doc.digest, mime: doc.mime };
 }
 export function document(
-  item: Phase2Item,
+  item: LibraryItem,
   parent_id: string | null = null,
   ordinal: number | null = null,
 ): Document {
@@ -112,7 +112,7 @@ export function receipt(doc: Document, job_id?: string) {
 }
 // Rebind only vectors from the exact snapshot being refreshed. Replacement
 // imports and changed projections must never revive an earlier embedding.
-export async function refresh(g: PhaseGraph, p: Phase2Provider, doc: Document) {
+export async function refresh(g: LibraryGraph, p: LibraryProvider, doc: Document) {
   const previous = doc.generation;
   doc.generation = crypto.randomUUID();
   await g.db.query(
@@ -121,7 +121,7 @@ export async function refresh(g: PhaseGraph, p: Phase2Provider, doc: Document) {
   );
   return enqueue(g, p, doc);
 }
-async function enqueue(g: PhaseGraph, p: Phase2Provider, doc: Document) {
+async function enqueue(g: LibraryGraph, p: LibraryProvider, doc: Document) {
   await g.db.query(
     `WITH superseded AS (
       UPDATE source_jobs SET state='failed' WHERE tenant_id=$1 AND entity_id=$2
@@ -136,7 +136,7 @@ async function enqueue(g: PhaseGraph, p: Phase2Provider, doc: Document) {
   await g.save(doc);
   return receipt(doc, allowed ? await g.job(doc.entity_id, doc.generation, 'enrich') : undefined);
 }
-export async function ingest(g: PhaseGraph, p: Phase2Provider, input: Source, verified?: unknown) {
+export async function ingest(g: LibraryGraph, p: LibraryProvider, input: Source, verified?: unknown) {
   const { source_id, source_version, turns, captured_at, base_revision } = input;
   if (
     turns &&
@@ -266,8 +266,8 @@ export async function ingest(g: PhaseGraph, p: Phase2Provider, input: Source, ve
 // Backfill never reads snapshots or edits the source stream. The projection
 // integrity view seals anchored ranges, and Streamer Mode is unconditional.
 export async function backfill(
-  g: PhaseGraph,
-  p: Phase2Provider,
+  g: LibraryGraph,
+  p: LibraryProvider,
   id: string,
   revision: number,
   textRevision: number,

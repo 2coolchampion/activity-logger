@@ -8,7 +8,7 @@ const names = ['workspace_choices', 'workspace_list', 'workspace_validate'];
 const op = () => ({ operation_id: crypto.randomUUID() });
 
 test('restricted workspace HTTP and MCP share discovery, validation, errors and revocation', { timeout: 120000 }, async t => {
-  const { worker } = await startGraph(t, { phase2: true });
+  const { worker } = await startGraph(t, { library: true });
   const registration = await registerClient(worker.origin);
   const grant = scopes => authorize(t, worker, registration, scopes);
   const reader = await grant('graph:read');
@@ -68,7 +68,7 @@ test('restricted workspace HTTP and MCP share discovery, validation, errors and 
   assert.deepEqual(await parity('workspace_validate', document),
     await parity('workspace_validate', { ...document, entity_id: crypto.randomUUID() }));
   assert.deepEqual((await parity('graph_search', { trait_name: keymap })).matches, []);
-  await worker.start({ PHASE2_ENABLED: 'false' });
+  await worker.start({ LIBRARY_ENABLED: 'false' });
   const legacy = await grant('graph:read');
   const legacyNames = await discovery(legacy);
   assert.ok(legacyNames.includes('trait_list'));

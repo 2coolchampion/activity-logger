@@ -44,7 +44,7 @@ const history = z.strictObject({
   diagnostic: z.enum(['invalid_trace', 'failed', 'incomplete']).nullable(),
 });
 type Strict = z.ZodObject<z.core.$ZodShape, z.core.$strict>;
-export interface Phase3Store {
+export interface PlaybookStore {
   prepare(name: string, input: Record<string, unknown>, auth: ActionAuthContext): Promise<unknown>;
   run(name: string, input: Record<string, unknown>, ctx: ActionContext): Promise<unknown>;
   replay(name: string, receipt: Record<string, unknown>, ctx: ActionContext): Promise<boolean>;
@@ -74,19 +74,19 @@ function action<const N extends string, I extends Strict, O extends Strict>(
     compoundMutation: write,
     streamReceipt: mode === 'execute',
     async prepare(input, auth, store) {
-      if (mode === 'execute') return store.phase3?.prepare(name, input, auth);
+      if (mode === 'execute') return store.playbooks?.prepare(name, input, auth);
     },
     async canReplay(receipt, ctx) {
-      return (await ctx.store.phase3?.replay(name, receipt, ctx)) ?? false;
+      return (await ctx.store.playbooks?.replay(name, receipt, ctx)) ?? false;
     },
     async handler(input, ctx) {
-      if (!ctx.store.phase3) throw new ActionForbiddenError();
-      return (await ctx.store.phase3.run(name, input, ctx)) as z.input<O>;
+      if (!ctx.store.playbooks) throw new ActionForbiddenError();
+      return (await ctx.store.playbooks.run(name, input, ctx)) as z.input<O>;
     },
   });
 }
-export const phase3ActionModule = {
-  id: 'phase3',
+export const playbookActionModule = {
+  id: 'playbooks',
   actions: [
     action('read_skill', 'Compile the permitted skill View and shared resources.', skill, bundle),
     action(
@@ -177,7 +177,7 @@ export const phase3ActionModule = {
     ),
   ] as const,
 };
-type Def = (typeof phase3ActionModule.actions)[number];
-export type Phase3Request = {
+type Def = (typeof playbookActionModule.actions)[number];
+export type PlaybookRequest = {
   [A in Def as A['name']]: { name: A['name']; input: z.output<A['inputSchema']> };
 }[Def['name']];

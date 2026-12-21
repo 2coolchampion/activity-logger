@@ -3,17 +3,17 @@ import {
   ActionForbiddenError,
   canonicalJson,
   sha256Hex,
-  type Phase3Request,
-  type Phase2Provider,
+  type PlaybookRequest,
+  type LibraryProvider,
 } from '../index.ts';
 import { chooseTransition, rule, type Plan } from '../playbook.ts';
-import { conflict, requireMatch, type PhaseGraph } from './phase2-graph.ts';
-import { Projection, fingerprint, unavailable } from './phase3-projection.ts';
-import { appendStep, gate, invalid, trace } from './phase3-trace.ts';
+import { conflict, requireMatch, type LibraryGraph } from './library-graph.ts';
+import { Projection, fingerprint, unavailable } from './playbooks-projection.ts';
+import { appendStep, gate, invalid, trace } from './playbooks-trace.ts';
 
-type Input<N extends Phase3Request['name']> = Extract<Phase3Request, { name: N }>['input'];
+type Input<N extends PlaybookRequest['name']> = Extract<PlaybookRequest, { name: N }>['input'];
 type Request = Input<'sensor_refresh' | 'playbook_deploy'>;
-export async function defineRunner(g: PhaseGraph, i: Input<'playbook_define'>) {
+export async function defineRunner(g: LibraryGraph, i: Input<'playbook_define'>) {
   const { scope, sensor_id: sensor, policy_id: policy, view_id: view } = i;
   if (new Set([sensor, policy, view]).size !== 3) unavailable();
   const p = new Projection(g, scope);
@@ -41,7 +41,7 @@ export async function defineRunner(g: PhaseGraph, i: Input<'playbook_define'>) {
   await resolveRunner(g, book, scope);
   return { playbook_id: book, executor_id: executor, revision: 1 };
 }
-export async function resolveRunner(g: PhaseGraph, book: string, scope: string, shadow?: number) {
+export async function resolveRunner(g: LibraryGraph, book: string, scope: string, shadow?: number) {
   const p = new Projection(g, scope);
   const inputs = await p.links([book], ['triggers', 'feeds'], true);
   const links = await p.links([book], ['executed_by', 'transition', 'has_resource']);
@@ -164,7 +164,7 @@ export async function resolveRunner(g: PhaseGraph, book: string, scope: string, 
   return { bindings, raw, preview: { before, after, fact, health, last_run, revision, source_revision } };
 }
 type Resolved = Awaited<ReturnType<typeof resolveRunner>>;
-export async function delivery(g: PhaseGraph, current: Resolved) {
+export async function delivery(g: LibraryGraph, current: Resolved) {
   const { executor, scope, book, graph } = current.bindings;
   const row = (
     await g.db.query(
@@ -188,14 +188,14 @@ export async function delivery(g: PhaseGraph, current: Resolved) {
     unavailable();
   return { run_id: row.run, digest: row.digest, document: row.document };
 }
-async function receipt(g: PhaseGraph, name: string, i: Request) {
+async function receipt(g: LibraryGraph, name: string, i: Request) {
   const op = await g.store.lockOperation(g.tenant, g.operation);
   const payload = await fingerprint([g.auth.actorId, g.auth.connection.id, g.auth.credentialEpoch, i]);
   if (op && (op.actionName !== name || op.payloadSha256 !== payload)) conflict();
   return { op, payload };
 }
 export async function reserveRunner(
-  g: PhaseGraph,
+  g: LibraryGraph,
   name: string,
   i: Request,
   prior: Awaited<ReturnType<typeof receipt>>,
@@ -228,8 +228,8 @@ export async function reserveRunner(
 }
 export { receipt };
 export async function finishRunner(
-  g: PhaseGraph,
-  p: Phase2Provider,
+  g: LibraryGraph,
+  p: LibraryProvider,
   name: string,
   i: Request,
   prior: Awaited<ReturnType<typeof receipt>>,

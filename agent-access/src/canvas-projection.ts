@@ -1,6 +1,6 @@
 import type { Client } from 'pg';
 import type { ActionAuthContext } from '@activity-logger/core';
-import { visibility } from '../../packages/core/src/postgres/phase2-graph.ts';
+import { visibility } from '../../packages/core/src/postgres/library-graph.ts';
 
 // Use the same dependency closure as skill compilation, including native
 // streams. A protected Span also removes the enclosing card and its consumers.

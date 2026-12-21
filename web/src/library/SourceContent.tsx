@@ -1,6 +1,6 @@
 import { componentRef } from '../learn/registry';
 import { useEffect, useState } from 'react';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { MemoryIconEditor } from './Candy';
 import { InlineEditor } from './InlineEditor';
@@ -10,7 +10,7 @@ import { facets, facetToken, title } from './projection';
 
 type Props = { center?: boolean; library: Library; masked: boolean; open: (id: string) => void; filter: (value: string) => void };
 
-export function SourceContent({ center, library, item, masked, open, filter }: Props & { item: Phase2Item }) {
+export function SourceContent({ center, library, item, masked, open, filter }: Props & { item: LibraryItem }) {
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
   const [children, setChildren] = useState<string[]>();

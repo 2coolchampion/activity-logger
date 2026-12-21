@@ -1,4 +1,4 @@
-import { checkCandy, finishCandy, candyGate } from './phase3-candy.ts';
+import { checkCandy, finishCandy, candyGate } from './playbooks-candy.ts';
 import { z } from 'zod';
 import {
   ActionForbiddenError,
@@ -7,16 +7,16 @@ import {
   passesCanary,
   stepCandy,
   visualMeta,
-  type Phase2Provider,
-  type Phase2Item,
+  type LibraryProvider,
+  type LibraryItem,
   type PrivateAsset,
 } from '../index.ts';
-import { requireMatch, type Document, type PhaseGraph } from './phase2-graph.ts';
-import { audit, book, requireAdmin } from './phase2-candy.ts';
-import { asset, document } from './phase2-ingest.ts';
-import { indexVector, space, vector } from './phase2-search.ts';
+import { requireMatch, type Document, type LibraryGraph } from './library-graph.ts';
+import { audit, book, requireAdmin } from './library-candy.ts';
+import { asset, document } from './library-ingest.ts';
+import { indexVector, space, vector } from './library-search.ts';
 
-type Transaction = <T>(fn: (g: PhaseGraph) => Promise<T>) => Promise<T>;
+type Transaction = <T>(fn: (g: LibraryGraph) => Promise<T>) => Promise<T>;
 interface Job {
   runtime_plan?: unknown;
   entity_id: string;
@@ -42,10 +42,10 @@ const ideas = z
   .max(32);
 type Facts = {
   voice?: z.output<typeof transcript>;
-  visual?: Phase2Item['visual'];
+  visual?: LibraryItem['visual'];
   ideas?: z.output<typeof ideas>;
 };
-async function snapshot(g: PhaseGraph, p: Phase2Provider, job: Job, claiming = false) {
+async function snapshot(g: LibraryGraph, p: LibraryProvider, job: Job, claiming = false) {
   if (!p.enabled() || !(await p.consent?.(g.auth))) throw new ActionForbiddenError();
   const doc = job.kind !== 'canary' ? await g.document(job.entity_id) : undefined;
   if (doc) requireMatch(doc.generation, job.generation);
@@ -78,7 +78,7 @@ async function snapshot(g: PhaseGraph, p: Phase2Provider, job: Job, claiming = f
   const plan = config ? await checkCandy(g, p, job, claiming) : undefined;
   return { doc, config, plan };
 }
-async function claim(g: PhaseGraph, p: Phase2Provider, id: string) {
+async function claim(g: LibraryGraph, p: LibraryProvider, id: string) {
   const { actorId, connection, credentialEpoch } = g.auth;
   // Keep Postgres microseconds intact. A reclaimed job keeps its public ID,
   // but only the current start timestamp may dispatch or commit.
@@ -101,7 +101,7 @@ async function claim(g: PhaseGraph, p: Phase2Provider, id: string) {
   if (doc?.item.kind === 'conversation') requireMatch(turns.length, doc.item.source_ids.length);
   return { job, doc, config, turns };
 }
-async function visualClaim(g: PhaseGraph, doc: Document, id: string) {
+async function visualClaim(g: LibraryGraph, doc: Document, id: string) {
   const row = (
     await g.db.query(
       `INSERT INTO visual_cache(tenant_id,digest,claim,expires_at)
@@ -121,7 +121,7 @@ async function visualClaim(g: PhaseGraph, doc: Document, id: string) {
   return { owned: false, facts: cached?.facts };
 }
 
-export async function processJob(tx: Transaction, p: Phase2Provider, id: string) {
+export async function processJob(tx: Transaction, p: LibraryProvider, id: string) {
   const claimed = await tx((g) => claim(g, p, id));
   if (!claimed) return;
   const { job, doc, config, turns } = claimed;
