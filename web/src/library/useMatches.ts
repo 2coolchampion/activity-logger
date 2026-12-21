@@ -1,15 +1,15 @@
 import { searchCanvas, type AuthorizedCanvasItem } from '@activity-logger/core/layout';
 import { related } from './offline-search';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { Phase2Hit, Phase2Item } from '@activity-logger/core';
+import type { SearchHit, LibraryItem } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { facetToken, facets } from './projection';
 import { splitQuery } from './search';
 import { libraryClient } from './client';
 
-const none: Phase2Hit[] = [];
+const none: SearchHit[] = [];
 
-export function currentHits(hits: Phase2Hit[], items: Map<string, Phase2Item>) {
+export function currentHits(hits: SearchHit[], items: Map<string, LibraryItem>) {
   return hits.filter(hit => {
     const item = items.get(hit.entity_id);
     return item && item.revision === hit.revision && item.kind === hit.kind &&
@@ -23,7 +23,7 @@ export function useMatches(library: Library, masked: boolean, query: string, foc
   const paused = useRef(suspended);
   useLayoutEffect(() => { paused.current = suspended; }, [suspended]);
   const { terms, filters } = splitQuery(query);
-  const [result, setResult] = useState<{ key: string; snapshot: Library; hits: Phase2Hit[] }>();
+  const [result, setResult] = useState<{ key: string; snapshot: Library; hits: SearchHit[] }>();
   const key = JSON.stringify([query, focus]);
   useEffect(() => {
     setResult(undefined);

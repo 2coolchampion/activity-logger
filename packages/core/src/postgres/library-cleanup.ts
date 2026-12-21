@@ -11,7 +11,7 @@ interface MaintenanceBucket {
 // Keep staging receipts intact so an expired operation cannot be reused.
 export async function cleanExpiredPublications(db: Client, bucket: MaintenanceBucket, apply = false) {
   async function requireShutdown() {
-    if (!(await bucket.disabled())) throw Error('Phase 2 must remain disabled');
+    if (!(await bucket.disabled())) throw Error('The library must remain disabled');
   }
   await requireShutdown();
   let eligible = 0;

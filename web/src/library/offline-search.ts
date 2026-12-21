@@ -1,4 +1,4 @@
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import { completeSources, facets } from './projection';
 
 // Local feature hashing only. Never interpret provider embeddings in this space.
@@ -73,7 +73,7 @@ export interface OfflineIndex {
   digest: string;
 }
 
-function documents(items: Phase2Item[]) {
+function documents(items: LibraryItem[]) {
   const ready = completeSources(items.filter(item => item.status === 'ready' && item.source_ids.length <= 64));
   const revisions = new Map(ready.map(item => [item.entity_id, item.revision]));
   return ready.slice(0, limit).map(item => ({
@@ -92,7 +92,7 @@ async function digest(index: OfflineIndex, docs: ReturnType<typeof documents>) {
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-export async function buildIndex(items: Phase2Item[], partition: string, generation: string, signal?: AbortSignal) {
+export async function buildIndex(items: LibraryItem[], partition: string, generation: string, signal?: AbortSignal) {
   const docs = documents(items);
   const rows: Row[] = [];
   for (const [i, { text, ...lineage }] of docs.entries()) {
@@ -108,7 +108,7 @@ export async function buildIndex(items: Phase2Item[], partition: string, generat
   return index;
 }
 
-export async function validIndex(index: OfflineIndex, items: Phase2Item[], partition: string, generation: string) {
+export async function validIndex(index: OfflineIndex, items: LibraryItem[], partition: string, generation: string) {
   try {
     return typeof generation === 'string' && generation.length > 0 &&
       index.model === model && index.version === version && index.dimensions === dimensions &&

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { persistEdit, draftStore, changeDraft, moveHistory, snapshot } from '../src/library/drafts';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import type { Library } from '../src/library/LibraryGate';
 import { SourceContent } from '../src/library/SourceContent';
 
@@ -77,8 +77,8 @@ it('retries the same snapshot until edited and never advances its revision on re
 });
 
 it('offers direct editing on writable center text only, even when the title is the whole note', () => {
-  function card(kind: Phase2Item['kind'], center = true, masked = false, actions = ['import_text']) {
-    const item: Phase2Item = { ...note, source_id: 'quick-a', entity_id: 'one', status: 'ready', source_ids: [], kind };
+  function card(kind: LibraryItem['kind'], center = true, masked = false, actions = ['import_text']) {
+    const item: LibraryItem = { ...note, source_id: 'quick-a', entity_id: 'one', status: 'ready', source_ids: [], kind };
     const library = { session: '["account",1]', actions, byId: new Map() } as Library;
     return renderToStaticMarkup(createElement(SourceContent, { library, item, center, masked, open() {}, filter() {} }));
   }

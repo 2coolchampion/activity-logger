@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ActionValidationError } from './actions/contract.ts';
-import type { candyPolicy } from './actions/phase2.ts';
+import type { candyPolicy } from './actions/library.ts';
 
 export const generatedImage = z.strictObject({
   sha256: z.string().regex(/^[a-f0-9]{64}$/),

@@ -1,6 +1,6 @@
 import { runStep } from '../playbook.ts';
 import { z } from 'zod';
-import { candyPolicy, visualMeta } from '../actions/phase2.ts';
+import { candyPolicy, visualMeta } from '../actions/library.ts';
 
 // The graph owns the policy and state. Typed schemas protect the internal
 // writer too, including provider output and subsequent state transitions.

@@ -1,7 +1,7 @@
 import { action, searchFor, details } from './palette';
 import { parseHeartbeat, type PresenceSnapshot } from '@activity-logger/core/presence';
 import { expect, test } from '@playwright/test';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import { preview } from 'vite';
 import { port } from './harness';
 
@@ -12,10 +12,10 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await server?.close(); });
 
-const source = (kind: Phase2Item['kind'], text: string): Phase2Item => ({
+const source = (kind: LibraryItem['kind'], text: string): LibraryItem => ({
   entity_id: crypto.randomUUID(), revision: 1, kind, text, source_ids: [], status: 'ready',
 });
-const hit = ({ entity_id, revision, kind, source_ids }: Phase2Item) =>
+const hit = ({ entity_id, revision, kind, source_ids }: LibraryItem) =>
   ({ entity_id, revision, kind, source_ids, score: 1, similarity: 0.94, snippet: 'Never render remote snippets' });
 
 test('Canvas shows sync status and returns to sign-in when access changes', async ({ page }) => {
@@ -133,7 +133,7 @@ test('hybrid search keeps keyboard selection, filters offline and withdraws revo
 test('upload, authenticated Peek, generated bitmap, manual lock and one-click rollback', async ({ page }) => {
   const image = { ...source('image', ''), source_id: 'Photo' };
   const expires_at = new Date(Date.now() + 600000).toISOString();
-  const items: Phase2Item[] = [];
+  const items: LibraryItem[] = [];
   const book = { entity_id: crypto.randomUUID(), revision: 1, active_model_id: 'first', previous_model_id: null as string | null,
     candidate: null, health: 'ready', spent_micros: 0, audit: [] };
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg/M9QDwADhQGA0ysgVAAAAABJRU5ErkJggg==', 'base64');
@@ -161,7 +161,7 @@ test('upload, authenticated Peek, generated bitmap, manual lock and one-click ro
       return route.fulfill(asset ?? { status: 404 });
     }
     const input = route.request().postDataJSON();
-    const receipt = (row: typeof book | Phase2Item) => send({ entity_id: row.entity_id, revision: row.revision, status: 'ready' });
+    const receipt = (row: typeof book | LibraryItem) => send({ entity_id: row.entity_id, revision: row.revision, status: 'ready' });
     switch (path.split('/').at(-1)) {
       case 'source_list': return send({ items, next: null });
       case 'media_stage': return send({ upload_id: crypto.randomUUID(), expires_at, headers: {},
@@ -297,7 +297,7 @@ test('silent socket checks keep the last safe offline copy and remove protected 
   const photo = { ...source('image', 'Private harbor'), visual: {
     palette: ['Vermilion'], style: 'Modern', composition: 'Radial',
   } };
-  let items: Phase2Item[] = [note, photo];
+  let items: LibraryItem[] = [note, photo];
   const expires_at = new Date(Date.now() + 600000).toISOString();
   let pause: Promise<void> | undefined;
   await page.routeWebSocket('**/v2/sync/ws', () => {});
@@ -391,7 +391,7 @@ test('a session switch during a background list cannot publish or cache mixed so
 });
 
 test('pending enrichment can be retried manually once per click against the displayed revision', async ({ page }) => {
-  const item: Phase2Item = { ...source('text', 'Interrupted'), revision: 7, status: 'pending' };
+  const item: LibraryItem = { ...source('text', 'Interrupted'), revision: 7, status: 'pending' };
   const expires_at = new Date(Date.now() + 600000).toISOString();
   const retries: unknown[] = [];
   let resume!: () => void;
@@ -423,7 +423,7 @@ test('pending enrichment can be retried manually once per click against the disp
   expect(retries).toEqual([{ entity_id: item.entity_id, base_revision: 7, operation_id: expect.any(String) }]);
 });
 
-test('Phase 3 library publishes graph presence and clears focus on blur without dropping its mask socket', async ({ page, context }) => {
+test('Canvas publishes graph presence and clears focus on blur without dropping its mask socket', async ({ page, context }) => {
   const items = [source('text', 'River'), source('text', 'Hill')];
   const [first, second] = items.map(item => item.entity_id);
   const expires_at = new Date(Date.now() + 600000).toISOString();

@@ -1,4 +1,4 @@
-import { ActionError, type Phase2Item } from '@activity-logger/core';
+import { ActionError, type LibraryItem } from '@activity-logger/core';
 import { completeSources } from './projection';
 import { createWebActions } from '../v2-actions';
 
@@ -17,7 +17,7 @@ export function libraryClient(signal?: AbortSignal, denied?: (status: number) =>
 export type Client = ReturnType<typeof libraryClient>;
 
 export async function listSources(client: Client) {
-  const items: Phase2Item[] = [];
+  const items: LibraryItem[] = [];
   const cursors = new Set<string>();
   let after: string | undefined;
   do {

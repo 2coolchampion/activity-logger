@@ -10,20 +10,20 @@ import {
   type ReplayMeta,
   type ActionAuthContext,
   type ActionContext,
-  type Phase2Request,
-  type Phase2Provider,
-  type Phase2Store,
+  type LibraryRequest,
+  type LibraryProvider,
+  type LibraryStore,
   type MediaVariant,
 } from '../index.ts';
 import type { PostgresActionStore } from './index.ts';
 import { lockSequence, type SyncWriter } from './sync-write.ts';
-import { PhaseGraph, permitted, requireMatch, visibility } from './phase2-graph.ts';
-import { changeCandy, control, requireAdmin } from './phase2-candy.ts';
-import { asset, stage, ingest, refresh, backfill, upload } from './phase2-ingest.ts';
-import { candyGate } from './phase3-candy.ts';
-import { trace } from './phase3-trace.ts';
-import { processJob } from './phase2-jobs.ts';
-import { search, space, vector } from './phase2-search.ts';
+import { LibraryGraph, permitted, requireMatch, visibility } from './library-graph.ts';
+import { changeCandy, control, requireAdmin } from './library-candy.ts';
+import { asset, stage, ingest, refresh, backfill, upload } from './library-ingest.ts';
+import { candyGate } from './playbooks-candy.ts';
+import { trace } from './playbooks-trace.ts';
+import { processJob } from './library-jobs.ts';
+import { search, space, vector } from './library-search.ts';
 
 // waitUntil may end without a final transaction. Surface a retryable state
 // on the next authorized read without letting a read mutate the journal.
@@ -34,7 +34,7 @@ const status = `CASE WHEN d.item->>'status'='pending' AND NOT EXISTS (
 ) THEN jsonb_set(d.item,'{status}','"failed"') ELSE d.item END AS item`;
 
 const adminActions = ['candy_configure', 'candy_propose', 'candy_rollback'];
-export function phase2Store(db: Client, store: PostgresActionStore, writer: SyncWriter, p: Phase2Provider) {
+export function libraryStore(db: Client, store: PostgresActionStore, writer: SyncWriter, p: LibraryProvider) {
   function check(auth: ActionAuthContext) {
     if (
       !p.enabled() ||
@@ -46,13 +46,13 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
   async function graph(auth: ActionAuthContext, operation: string) {
     check(auth);
     await lockSequence(db, auth.tenantId);
-    return new PhaseGraph(db, auth, operation, store, writer);
+    return new LibraryGraph(db, auth, operation, store, writer);
   }
   async function transaction<T>(
     auth: ActionAuthContext,
     id: string,
     write: boolean,
-    fn: (g: PhaseGraph) => Promise<T>,
+    fn: (g: LibraryGraph) => Promise<T>,
   ) {
     return store.transaction(async () => {
       const verified = await store.verifyConnectionPolicy(auth);
@@ -63,7 +63,7 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
       return result;
     });
   }
-  async function dispatch({ name, input: i }: Phase2Request, g: PhaseGraph, prepared?: unknown) {
+  async function dispatch({ name, input: i }: LibraryRequest, g: LibraryGraph, prepared?: unknown) {
     if (name === 'workspace_list') return workspaceList(db, g.auth, i);
     if (name === 'workspace_validate') return workspaceValidate(db, g.auth, i);
     if (name === 'workspace_choices') return workspaceChoices(db, g.auth, i);
@@ -179,11 +179,11 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
       try {
         const g =
           name === 'media_stage'
-            ? new PhaseGraph(db, ctx.auth, String(i.operation_id), store, writer)
+            ? new LibraryGraph(db, ctx.auth, String(i.operation_id), store, writer)
             : await graph(ctx.auth, String(i.operation_id ?? ''));
         check(ctx.auth);
         // The action registry validated this pair with the selected schema.
-        const result = await dispatch({ name, input: i } as Phase2Request, g, ctx.prepared);
+        const result = await dispatch({ name, input: i } as LibraryRequest, g, ctx.prepared);
         if (i.operation_id && 'entity_id' in result && !adminActions.includes(name)) {
           const doc = await g.document(String(result.entity_id));
           ctx.replayMeta = { sourceGeneration: doc.generation, entityIds: [doc.entity_id] };
@@ -192,6 +192,7 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
         return result;
       } catch (e) {
         if (e instanceof ActionError) throw e;
+        // Existing HTTP clients receive this error code on a failed library operation.
         throw new ActionError(503, 'phase2_unavailable', 'Operation unavailable.');
       }
     },
@@ -213,7 +214,7 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
           await candyGate(g, p);
           const prior = await trace(g, receipt.job_id);
           if (!prior.valid || !prior.owned) return false;
-        } else if (await p.phase3Enabled?.(g.auth)) return false;
+        } else if (await p.playbooksEnabled?.(g.auth)) return false;
       }
       if (adminActions.includes(name)) {
         await requireAdmin(p, g);
@@ -230,5 +231,5 @@ export function phase2Store(db: Client, store: PostgresActionStore, writer: Sync
     resolve(auth: ActionAuthContext, id: string, variant: MediaVariant) {
       return transaction(auth, '', false, async (g) => asset(await g.document(id), g.tenant, variant));
     },
-  } satisfies Phase2Store & Record<string, unknown>;
+  } satisfies LibraryStore & Record<string, unknown>;
 }

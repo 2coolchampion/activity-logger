@@ -1,10 +1,10 @@
 import { workspaceVisibility, visibleDocument, isWorkspaceEdge, isWorkspaceTrait } from './workspace-visibility.ts';
 import { checkWorkspaceAccess, lockGoalRemoval, validateWorkspaceWrite } from './workspace.ts';
 export { workspaceList, workspaceValidate, workspaceChoices } from './workspace.ts';
-import {phase3Store} from './phase3.ts';
-export { cleanExpiredPublications } from './phase2-cleanup.ts';
-import type { Phase2Provider, MediaVariant } from '../index.ts';
-import { phase2Store } from './phase2.ts';
+import { playbookStore } from './playbooks.ts';
+export { cleanExpiredPublications } from './library-cleanup.ts';
+import type { LibraryProvider, MediaVariant } from '../index.ts';
+import { libraryStore } from './library.ts';
 import { containerStore } from './containers.ts';
 import { publishGraphEdit } from './android-graph.ts';
 import { PostgresTextStreams } from './text-streams.ts';
@@ -133,22 +133,22 @@ export class PostgresActionStore implements ActionStore {
     result.meta.sawSecret ||= sawSecret;
     return result;
   }
-  readonly phase2;
-  readonly phase3;
-  async processPhase2Job(auth: ActionAuthContext, id: string) {
-    if (!this.phase2) throw new ActionForbiddenError();
-    return this.phase2.process(auth, id);
+  readonly library;
+  readonly playbooks;
+  async processEnrichmentJob(auth: ActionAuthContext, id: string) {
+    if (!this.library) throw new ActionForbiddenError();
+    return this.library.process(auth, id);
   }
   async resolveMedia(auth: ActionAuthContext, id: string, variant: MediaVariant) {
-    if (!this.phase2) throw new ActionForbiddenError();
-    return this.phase2.resolve(auth, id, variant);
+    if (!this.library) throw new ActionForbiddenError();
+    return this.library.resolve(auth, id, variant);
   }
-  constructor(db: Client, provider?: Phase2Provider) {
+  constructor(db: Client, provider?: LibraryProvider) {
     this.writer = new SyncWriter(db);
     this.text = new PostgresTextStreams(db, this.writer, this);
     this.db = db;
-    this.phase2 = provider ? phase2Store(db, this, this.writer, provider) : undefined;
-    this.phase3 = provider ? phase3Store(db,this,this.writer,provider) : undefined;
+    this.library = provider ? libraryStore(db, this, this.writer, provider) : undefined;
+    this.playbooks = provider ? playbookStore(db, this, this.writer, provider) : undefined;
     this.graphRead = {
       entities: async (auth: ActionAuthContext, ids: string[]) => {
         const { rows } = await db.query<Row>(

@@ -10,7 +10,7 @@ import {
 } from '../index.ts';
 import { skillBundle } from '../skill.ts';
 import { sourceText } from './container-text.ts';
-import { visibility, type PhaseGraph } from './phase2-graph.ts';
+import { visibility, type LibraryGraph } from './library-graph.ts';
 
 export function unavailable(): never {
   throw new ActionNotFoundError();
@@ -40,7 +40,7 @@ type Field = {
 
 // Called under the tenant sequence lock. Resolve the complete input set, including
 // rejected candidates. A filtered list alone cannot distinguish hidden from absent.
-export async function allowedInputs(g: PhaseGraph, ids: string[]) {
+export async function allowedInputs(g: LibraryGraph, ids: string[]) {
   if (!ids.length) return;
   const rows = (
     await g.db.query(
@@ -60,13 +60,13 @@ export async function allowedInputs(g: PhaseGraph, ids: string[]) {
   return rows;
 }
 export class Projection {
-  readonly g: PhaseGraph;
+  readonly g: LibraryGraph;
   readonly scope: string;
   readonly scopes: string[];
   readonly ids = new Set<string>();
   readonly revisions: unknown[] = [];
   readonly topology: unknown[] = [];
-  constructor(g: PhaseGraph, scope: string) {
+  constructor(g: LibraryGraph, scope: string) {
     this.g = g;
     this.scope = scope;
     this.scopes = scope === 'global' ? ['global'] : ['global', scope];
@@ -207,7 +207,7 @@ export class Projection {
     return doc?.body as string | undefined;
   }
 }
-export async function compileSkill(g: PhaseGraph, id: string, scope: string) {
+export async function compileSkill(g: LibraryGraph, id: string, scope: string) {
   const p = new Projection(g, scope);
   let count = 0,
     bytes = 0,
@@ -248,7 +248,7 @@ export async function compileSkill(g: PhaseGraph, id: string, scope: string) {
   const bundle = await skillBundle(metadata, body, resources);
   return { bundle, projection: p };
 }
-export async function compileHarness(g: PhaseGraph, id: string, scope: string) {
+export async function compileHarness(g: LibraryGraph, id: string, scope: string) {
   const { bundle, projection: p } = await compileSkill(g, id, scope);
   // Keep indirect contributors pinned even after the corresponding source
   // link disappears. A later permission check must still cover those IDs.

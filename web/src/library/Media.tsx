@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { MediaVariant, Phase2Item } from '@activity-logger/core';
+import type { MediaVariant, LibraryItem } from '@activity-logger/core';
 import type { Library } from './LibraryGate';
 import { libraryClient } from './client';
 
@@ -60,8 +60,8 @@ async function bitmap(url: string) {
   return canvas.toDataURL('image/png') as `data:image/png;base64,${string}`;
 }
 
-export function usePrivateMedia(library: Library, item: Phase2Item, variant?: MediaVariant) {
-  const [result, set] = useState<{ item: Phase2Item; variant: MediaVariant; src?: string;
+export function usePrivateMedia(library: Library, item: LibraryItem, variant?: MediaVariant) {
+  const [result, set] = useState<{ item: LibraryItem; variant: MediaVariant; src?: string;
     sticker?: Awaited<ReturnType<typeof bitmap>> }>();
   useEffect(() => {
     if (!variant || !library.online) return;
@@ -78,7 +78,7 @@ export function usePrivateMedia(library: Library, item: Phase2Item, variant?: Me
   return library.online && result?.item === item && result.variant === variant ? result : undefined;
 }
 
-export function Media({ library, item }: { library: Library; item: Phase2Item }) {
+export function Media({ library, item }: { library: Library; item: LibraryItem }) {
   const voice = item.kind === 'voice';
   const [variant, choose] = useState<MediaVariant>(voice ? 'original' : 'webp');
   const result = usePrivateMedia(library, item, variant);

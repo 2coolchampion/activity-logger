@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import { preview } from 'vite';
 import { port } from './harness';
 import type { LibrarySnapshot } from '../src/library/cache';
@@ -16,7 +16,7 @@ test.beforeAll(async () => {
 });
 test.afterAll(async () => { await server?.close(); });
 
-const source = (text: string): Phase2Item => ({
+const source = (text: string): LibraryItem => ({
   entity_id: crypto.randomUUID(), kind: 'text', revision: 1, source_ids: [], status: 'ready', text,
 });
 

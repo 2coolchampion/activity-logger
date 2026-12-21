@@ -152,7 +152,7 @@ clear the workspace cache. Presence omits Workflow focus and members.
 ## Local verification
 
 Run `npm run build:web` from the repository root. With Chrome available, run
-`npm run test:e2e -- phase3-offline.spec.ts --retries=0` from `web/`. The tests
+`npm run test:e2e -- offline-search.spec.ts --retries=0` from `web/`. The tests
 use synthetic restricted projections and local HTTP and WebSocket doubles.
 They do not measure retrieval quality on a real library or verify live grants.
 

@@ -58,7 +58,6 @@ jobs:
       - id: paths
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD_BRANCH: ${{ github.head_ref }}
           EVENT: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           FULL_PR: ${{ vars.CI_FULL_PR }}

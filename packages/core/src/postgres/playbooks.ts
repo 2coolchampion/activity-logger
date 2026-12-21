@@ -3,14 +3,14 @@ import {
   ActionError,
   ActionForbiddenError,
   satisfiesScopes,
-  type Phase2Provider,
-  type Phase3Request,
-  type Phase3Store,
+  type LibraryProvider,
+  type PlaybookRequest,
+  type PlaybookStore,
 } from '../index.ts';
 import type { PostgresActionStore } from './index.ts';
 import { lockSequence, type SyncWriter } from './sync-write.ts';
-import { PhaseGraph } from './phase2-graph.ts';
-import { compileSkill, unavailable } from './phase3-projection.ts';
+import { LibraryGraph } from './library-graph.ts';
+import { compileSkill, unavailable } from './playbooks-projection.ts';
 import {
   defineRunner,
   delivery,
@@ -18,12 +18,12 @@ import {
   receipt,
   reserveRunner,
   resolveRunner,
-} from './phase3-runner.ts';
-import { harnessStep, reviewHarness } from './phase3-harness.ts';
-import { gate, trace } from './phase3-trace.ts';
-import { control, requireAdmin } from './phase2-candy.ts';
+} from './playbooks-runner.ts';
+import { harnessStep, reviewHarness } from './playbooks-harness.ts';
+import { gate, trace } from './playbooks-trace.ts';
+import { control, requireAdmin } from './library-candy.ts';
 
-async function dispatch(g: PhaseGraph, p: Phase2Provider, r: Phase3Request) {
+async function dispatch(g: LibraryGraph, p: LibraryProvider, r: PlaybookRequest) {
   switch (r.name) {
     case 'read_skill':
       return (await compileSkill(g, r.input.skill_id, r.input.scope)).bundle;
@@ -85,13 +85,13 @@ async function safe<T>(fn: () => Promise<T>) {
     unavailable();
   }
 }
-export function phase3Store(
+export function playbookStore(
   db: Client,
   store: PostgresActionStore,
   writer: SyncWriter,
-  p: Phase2Provider,
-): Phase3Store {
-  async function work(g: PhaseGraph, r: Phase3Request, reserve = false) {
+  p: LibraryProvider,
+): PlaybookStore {
+  async function work(g: LibraryGraph, r: PlaybookRequest, reserve = false) {
     await gate(g, p, r.name === 'read_skill');
     if (r.name === 'skill_deployment_step') {
       if (!satisfiesScopes(g.auth.scopes, ['graph:read', 'graph:write'])) throw new ActionForbiddenError();
@@ -121,8 +121,8 @@ export function phase3Store(
         store.transaction(async () => {
           const caller = await store.verifyConnectionPolicy(auth);
           return work(
-            new PhaseGraph(db, caller, String(input.operation_id), store, writer),
-            { name, input } as Phase3Request,
+            new LibraryGraph(db, caller, String(input.operation_id), store, writer),
+            { name, input } as PlaybookRequest,
             true,
           );
         }),
@@ -130,15 +130,15 @@ export function phase3Store(
     },
     run(name, input, ctx) {
       return safe(() =>
-        work(new PhaseGraph(db, ctx.auth, String(input.operation_id ?? ''), store, writer), {
+        work(new LibraryGraph(db, ctx.auth, String(input.operation_id ?? ''), store, writer), {
           name,
           input,
-        } as Phase3Request),
+        } as PlaybookRequest),
       );
     },
     async replay(name, value, ctx) {
       if (name !== 'playbook_define') return false;
-      const g = new PhaseGraph(db, ctx.auth, '', store, writer);
+      const g = new LibraryGraph(db, ctx.auth, '', store, writer);
       await gate(g, p);
       await lockSequence(db, g.tenant);
       const row = (

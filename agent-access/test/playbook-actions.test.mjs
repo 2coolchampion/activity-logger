@@ -6,8 +6,8 @@ import { encode, decode } from 'fast-png';
 import { startGraph } from './graph-worker.mjs';
 import { authorize, authorizeTools, onlyText, registerClient } from './query-worker.mjs';
 
-test('Phase 3 filters the shared registry and rechecks live Canvas and skill delivery', { timeout: 150000 }, async t => {
-  const { worker, db } = await startGraph(t, { phase2: true, vars: { PHASE3_ENABLED: 'true' } });
+test('The Playbook module filters the shared registry and rechecks live Canvas and skill delivery', { timeout: 150000 }, async t => {
+  const { worker, db } = await startGraph(t, { library: true, vars: { PLAYBOOKS_ENABLED: 'true' } });
   const { origin } = worker;
   const registration = await registerClient(origin);
   const connect = (scope, options) => authorize(t, worker, registration, scope, options);

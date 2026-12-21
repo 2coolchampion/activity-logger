@@ -1,5 +1,5 @@
 import { workspaceDtos, type WorkspaceTrait } from '../workspace/contracts.ts';
-import { visibility } from './phase2-graph.ts';
+import { visibility } from './library-graph.ts';
 
 // Only repository constants are interpolated in these predicates.
 export const workspaceNames = Object.keys(workspaceDtos)

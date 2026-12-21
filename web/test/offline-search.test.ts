@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import { buildIndex, validIndex, related } from '../src/library/offline-search';
 
-const source = (text: string): Phase2Item => ({
+const source = (text: string): LibraryItem => ({
   entity_id: crypto.randomUUID(), kind: 'voice', revision: 2, source_ids: [], text, status: 'ready',
 });
 const boat = source('Čamac na rijeci');

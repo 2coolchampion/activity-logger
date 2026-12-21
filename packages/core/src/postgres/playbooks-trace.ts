@@ -1,14 +1,14 @@
-import { ActionForbiddenError, ActionConflictError, type Phase2Provider } from '../index.ts';
+import { ActionForbiddenError, ActionConflictError, type LibraryProvider } from '../index.ts';
 import { nextStep, verifyTrace, runPlan, type Plan, type Step } from '../playbook.ts';
-import { allowedInputs, fingerprint, unavailable } from './phase3-projection.ts';
-import type { PhaseGraph } from './phase2-graph.ts';
+import { allowedInputs, fingerprint, unavailable } from './playbooks-projection.ts';
+import type { LibraryGraph } from './library-graph.ts';
 
-export async function gate(g: PhaseGraph, p: Phase2Provider, read = false) {
+export async function gate(g: LibraryGraph, p: LibraryProvider, read = false) {
   const a = g.auth;
   if (
     !p.enabled() ||
-    !(await p.phase3Enabled?.(a)) ||
-    (!read && !(await p.phase3Execute?.(a))) ||
+    !(await p.playbooksEnabled?.(a)) ||
+    (!read && !(await p.canExecutePlaybooks?.(a))) ||
     a.revokedAtMs !== null ||
     (a.expiresAtMs !== null && a.expiresAtMs <= Date.now())
   )
@@ -18,7 +18,7 @@ export async function gate(g: PhaseGraph, p: Phase2Provider, read = false) {
 export function invalid(): never {
   throw new ActionConflictError('Run evidence invalid.');
 }
-export async function trace(g: PhaseGraph, run: string) {
+export async function trace(g: LibraryGraph, run: string) {
   const row = (
     await g.db.query(
       `SELECT runtime_plan,runtime_nodes,runtime_hash,state,actor_id,connection_id,epoch FROM source_jobs WHERE tenant_id=$1 AND job_id=$2`,
@@ -66,7 +66,7 @@ export async function trace(g: PhaseGraph, run: string) {
       Number(row.epoch) === g.auth.credentialEpoch,
   };
 }
-export async function appendStep(g: PhaseGraph, plan: Plan, result: Step['result'], proof?: Step['proof']) {
+export async function appendStep(g: LibraryGraph, plan: Plan, result: Step['result'], proof?: Step['proof']) {
   const prior = result === 'intent' ? undefined : await trace(g, plan.run);
   if (
     prior &&

@@ -39,9 +39,9 @@ export async function startGraphServers() {
     const worker = 'http://' + host + ':' + workerPort;
     const config = JSON.parse(await readFile('../agent-access/wrangler.jsonc', 'utf8'));
     config.vars = { PUBLIC_ORIGIN: worker, GRAPH_ACTIONS_ENABLED: 'true', OWNER_ACCESS_CODE: code };
-    config.main = resolve('../agent-access/test/phase2-fixture-worker.mjs');
+    config.main = resolve('../agent-access/test/library-fixture-worker.mjs');
     config.r2_buckets = [{ binding: 'MEDIA', bucket_name: 'private-fixture' }];
-    config.vars.PHASE2_ENABLED = 'true';
+    config.vars.LIBRARY_ENABLED = 'true';
     config.hyperdrive = [
       { binding: 'GRAPH_DB', id: randomBytes(16).toString('hex'), localConnectionString: url.href },
     ];

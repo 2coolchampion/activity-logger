@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { executeAction } from '@activity-logger/core';
 import { decode } from 'fast-png';
 import { canvasCapture } from '../src/canvas-capture.ts';
-import { phase2Provider, recordConsent } from '../src/phase2-provider.ts';
+import { createLibraryProvider, recordConsent } from '../src/library-provider.ts';
 
 const tenantId = crypto.randomUUID();
 const auth = {
@@ -115,34 +115,34 @@ test('no output survives changes between rendering and delivery even with secret
   ]) await assert.rejects(fixture().call(change), /Not found|revoked/);
 });
 
-test('Phase 3 requires live control state and independent, connection-bound Playbook consent', async () => {
+test('Playbook access requires live control state and independent, connection-bound Playbook consent', async () => {
   const objects = new Set();
   const MEDIA = { head: async key => objects.has(key) || null, put: async key => objects.add(key) };
-  const env = { MEDIA, PHASE2_ENABLED: 'true', PHASE2_AI_ENABLED: 'true' };
-  const p = phase2Provider(env, auth);
+  const env = { MEDIA, LIBRARY_ENABLED: 'true', AI_ENRICHMENT_ENABLED: 'true' };
+  const p = createLibraryProvider(env, auth);
   await recordConsent(env, auth, true, true, true);
-  assert.equal(await p.phase3Enabled(auth), false);
-  env.PHASE3_ENABLED = 'true';
-  assert.equal(await p.phase3Enabled(auth), true);
-  assert.equal(await p.phase3Execute(auth), false);
+  assert.equal(await p.playbooksEnabled(auth), false);
+  env.PLAYBOOKS_ENABLED = 'true';
+  assert.equal(await p.playbooksEnabled(auth), true);
+  assert.equal(await p.canExecutePlaybooks(auth), false);
   await recordConsent(env, auth, false, false, true);
-  assert.equal(await p.phase3Execute(auth), true);
+  assert.equal(await p.canExecutePlaybooks(auth), true);
   for (const change of [
     { actorId: crypto.randomUUID() }, { connection: { id: crypto.randomUUID() } },
     { expiresAtMs: 0 }, { revokedAtMs: Date.now() }, { scopes: ['graph:read'] },
-  ]) assert.equal(await p.phase3Execute({ ...auth, ...change }), false);
+  ]) assert.equal(await p.canExecutePlaybooks({ ...auth, ...change }), false);
   for (const key of ['control/disabled', 'control/phase3-disabled']) {
     objects.add(key);
-    assert.equal(await p.phase3Enabled(auth), false);
-    assert.equal(await p.phase3Execute(auth), false);
+    assert.equal(await p.playbooksEnabled(auth), false);
+    assert.equal(await p.canExecutePlaybooks(auth), false);
     objects.delete(key);
   }
   objects.delete('consent/' + tenantId + '/' + auth.connection.id + '/playbooks');
-  assert.equal(await p.phase3Execute(auth), false);
+  assert.equal(await p.canExecutePlaybooks(auth), false);
   assert.equal(await p.admin(auth), true);
-  env.PHASE2_ENABLED = 'false';
-  assert.equal(await p.phase3Enabled(auth), false);
-  env.PHASE2_ENABLED = 'true';
+  env.LIBRARY_ENABLED = 'false';
+  assert.equal(await p.playbooksEnabled(auth), false);
+  env.LIBRARY_ENABLED = 'true';
   MEDIA.head = async () => { throw Error('unavailable'); };
-  assert.equal(await p.phase3Enabled(auth), false);
+  assert.equal(await p.playbooksEnabled(auth), false);
 });

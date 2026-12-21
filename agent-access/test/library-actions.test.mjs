@@ -8,10 +8,10 @@ import { startGraph } from './graph-worker.mjs';
 import { editPhoneNote, recoverPhoneEdit, stagePhoneNote } from './phone-note.mjs';
 import { authorize, onlyText, registerClient, submitApproval } from './query-worker.mjs';
 
-test('Phase 2 shares OAuth, strict HTTP/MCP receipts, DO notifications and private R2 access', { timeout: 150000 }, async t => {
+test('The library shares OAuth, strict HTTP/MCP receipts, DO notifications and private R2 access', { timeout: 150000 }, async t => {
   const staging = journal => ({ RELEASE_SYNC_STAGING: 'true', RELEASE_SYNC_JOURNAL: journal });
-  const enabled = 'legacy-phase2-on', disabled = 'legacy-phase2-off';
-  const { worker, db } = await startGraph(t, { phase2: true, vars: staging(enabled) });
+  const enabled = 'legacy-library-on', disabled = 'legacy-library-off';
+  const { worker, db } = await startGraph(t, { library: true, vars: staging(enabled) });
   await worker.wrangleAsync('d1', 'execute', 'RELEASE_SYNC', '--command',
     `INSERT INTO synced_fixture_journals (journal, active) VALUES ('${enabled}', 0), ('${disabled}', 0)`);
   const { origin } = worker;
@@ -104,14 +104,14 @@ test('Phase 2 shares OAuth, strict HTTP/MCP receipts, DO notifications and priva
   assert.equal((await get(second.url)).status, 200);
   await db.query('UPDATE entities SET deleted_at=now() WHERE entity_id=$1', [entity_id]);
   assert.equal((await get(second.url)).status, 200);
-  await t.test('legacy journal with Phase 2 enabled', t => checkLegacyJournal(t, worker, registration, enabled, agent));
+  await t.test('legacy journal with the library enabled', t => checkLegacyJournal(t, worker, registration, enabled, agent));
   await db.query('UPDATE connection_policies SET revoked_at=now()');
   assert.ok(!(await post('import_text', input)).ok);
-  await worker.start({ ...staging(disabled), PHASE2_ENABLED: 'false' });
+  await worker.start({ ...staging(disabled), LIBRARY_ENABLED: 'false' });
   const legacy = await connect('notes:synced-query graph:read');
   const names = (await legacy.client.listTools()).tools.map(tool => tool.name);
   assert.ok(names.includes('entity_get') && !names.includes('source_list'));
-  await t.test('legacy journal with Phase 2 disabled', t => checkLegacyJournal(t, worker, registration, disabled, legacy));
+  await t.test('legacy journal with the library disabled', t => checkLegacyJournal(t, worker, registration, disabled, legacy));
 });
 
 async function checkLegacyJournal(t, worker, registration, journal, other) {

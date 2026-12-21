@@ -1,7 +1,7 @@
-import type { Phase2Item } from '@activity-logger/core';
+import type { LibraryItem } from '@activity-logger/core';
 import { prepareAuthorizedCanvasItems } from '@activity-logger/core/layout';
 
-export function facets(item: Phase2Item) {
+export function facets(item: LibraryItem) {
   const visual = item.visual;
   return visual ? [...new Set([...visual.palette, visual.style, visual.composition])] : [];
 }
@@ -10,12 +10,12 @@ export function facetToken(value: string) {
   return value.trim().toLowerCase().replace(/\s+/g, '-').replace(/^#/, '');
 }
 
-export function title(item: Phase2Item) {
+export function title(item: LibraryItem) {
   const first = item.text.trim().split('\n', 1)[0]?.slice(0, 90);
   return item.role ? item.role + ' · ' + first : (item.source_id?.startsWith('quick-') ? '' : item.source_id) || first || item.kind;
 }
 
-export function projectLibrary(items: Phase2Item[]) {
+export function projectLibrary(items: LibraryItem[]) {
   const byId = new Map(items.map(item => [item.entity_id, item]));
   // Only server projections. No graph JSON, local editor drafts or original blobs.
   const cards = prepareAuthorizedCanvasItems(items.map(item => ({
@@ -33,7 +33,7 @@ export function projectLibrary(items: Phase2Item[]) {
 // A source can disappear between pages. Walk reverse links so a missing turn
 // also withdraws its conversation and every idea that depends on it. A
 // conversation and its ordered turns intentionally reference each other.
-export function completeSources(items: Phase2Item[]) {
+export function completeSources(items: LibraryItem[]) {
   const ids = new Set(items.map(item => item.entity_id));
   if (ids.size !== items.length) throw Error('Inconsistent source page');
   const dependents = new Map<string, string[]>();

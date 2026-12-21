@@ -112,19 +112,19 @@ test('online explicitly cancels presence backoff and reconnects once', async () 
   expect(page.sockets).toHaveLength(2);
 });
 
-test('Phase 3 publishes authorized graph targets and restores a blurred mask on reconnect', async () => {
+test('Canvas presence publishes authorized graph targets and restores a blurred mask on reconnect', async () => {
   const page = socketBrowser();
   const id = crypto.randomUUID(), other = crypto.randomUUID(), withdrawn = crypto.randomUUID();
   const graph = new Map([[id, true], [other, true]]);
   const focus = vi.fn();
-  function Canvas({ phase3, masked }: { phase3: boolean; masked: boolean }) {
+  function Canvas({ presenceEnabled, masked }: { presenceEnabled: boolean; masked: boolean }) {
     useCanvasPresence({
-      state: { ...initialState, focusIds: [id, withdrawn] }, graph, enabled: phase3, masked, focus,
+      state: { ...initialState, focusIds: [id, withdrawn] }, graph, enabled: presenceEnabled, masked, focus,
       visible: [id, other, withdrawn, id], peek: other,
     });
     return null;
   }
-  const render = (phase3: boolean, masked = false) => page.mount(createElement(Canvas, { phase3, masked }));
+  const render = (presenceEnabled: boolean, masked = false) => page.mount(createElement(Canvas, { presenceEnabled, masked }));
   await render(false);
   expect(page.sockets).toHaveLength(0);
   await render(true);

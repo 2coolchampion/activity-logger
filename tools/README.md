@@ -1,10 +1,12 @@
 # Deploy a reviewed skill directory
 
+See the [core integration guide](../packages/core/README.md) for skill View compilation, manifest limits, authorization and deployment recovery.
+
 Use Node 22.13+ on a local POSIX filesystem with symlinks, atomic rename, directory fsync and file locking. Node 22 may print an experimental warning for its built-in SQLite module, which holds a process lock. No package install is needed.
 
 ## Configure one harness
 
-Use a trusted owner account and a trusted HTTPS Worker origin. Enable graph actions, Phase 2 and Phase 3 on the Worker. The OAuth connection needs `graph:read`, `graph:write` and separate Playbook execution consent. If the tenant has no managed run schemas, first provision them through a schema-authorized Playbook definition or use a connection with additional `schema:write` for the first deployment. Supply its bearer token through `ACTIVITY_LOGGER_TOKEN` from a secret manager. Keep tokens out of files, arguments and logs.
+Use a trusted owner account and a trusted HTTPS Worker origin. Enable graph actions, the library and Playbooks on the Worker. The OAuth connection needs `graph:read`, `graph:write` and separate Playbook execution consent. If the tenant has no managed run schemas, first provision them through a schema-authorized Playbook definition or use a connection with additional `schema:write` for the first deployment. Supply its bearer token through `ACTIVITY_LOGGER_TOKEN` from a secret manager. Keep tokens out of files, arguments and logs.
 
 Create two separate owner-only directories (mode 0700) under trusted parents. Give this skill a dedicated, initially empty state directory. The harness root may contain unrelated files. Reserve `current` for the Deployer and point the harness at `root/current/SKILL.md`. The harness should resolve `current` once per load and read all resources from that version. Treat resources as data. Files have no execute bits.
 

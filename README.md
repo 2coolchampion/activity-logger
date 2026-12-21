@@ -28,3 +28,5 @@ You can keep using the journal offline. Saved text changes sync when the phone r
 ## Develop Activity Logger
 
 Use the handbook to set up a development environment, run checks, and publish a signed phone preview from an exact commit. [Development handbook](docs/development/handbook.md) · [Agent instructions](AGENTS.md)
+
+Start with the [core integration guide](packages/core/README.md) for Postgres migrations, library and media actions, hybrid search, Playbooks and skill Views.

@@ -4,13 +4,13 @@ import { test, beforeEach, expect, vi } from 'vitest';
 import {
   executeAction,
   syncActionRegistry,
-  phase3ActionModule,
+  playbookActionModule,
   graphScopes,
   ActionForbiddenError,
   ActionConflictError,
   type ActionAuthContext,
-  type Phase2Provider,
-  type Phase2Item,
+  type LibraryProvider,
+  type LibraryItem,
   recallGate,
   type RetrievalTrial,
 } from '../src/index.ts';
@@ -18,7 +18,7 @@ import { cleanExpiredPublications, PostgresActionStore } from '../src/postgres/i
 import { runCoreMigrations } from '../src/migrations/index.ts';
 
 const connectionString = process.env.DATABASE_URL ?? 'postgres://postgres:postgres@127.0.0.1:5432/postgres';
-let db: Client, peer: Client, store: PostgresActionStore, auth: ActionAuthContext, p: Phase2Provider;
+let db: Client, peer: Client, store: PostgresActionStore, auth: ActionAuthContext, p: LibraryProvider;
 const png = {
   sha256: 'a'.repeat(64),
   httpStatus: 200,
@@ -53,7 +53,7 @@ async function owner(hash: string): Promise<ActionAuthContext> {
   return actor;
 }
 beforeEach(async (ctx) => {
-  const schema = 'phase2_' + crypto.randomUUID().replaceAll('-', '');
+  const schema = 'library_' + crypto.randomUUID().replaceAll('-', '');
   db = new Client({ connectionString });
   peer = new Client({ connectionString });
   await Promise.all([db.connect(), peer.connect()]);
@@ -84,7 +84,7 @@ beforeEach(async (ctx) => {
 const call = (name: string, input: unknown = {}, actor = auth, target = store) =>
   executeAction(syncActionRegistry, name, input, actor, target);
 async function processReceipt(r: Record<string, unknown>) {
-  if (r.job_id) await store.processPhase2Job(auth, String(r.job_id));
+  if (r.job_id) await store.processEnrichmentJob(auth, String(r.job_id));
 }
 async function attach(id: string, mime = 'image/png') {
   const { upload_id } = await call('media_stage', { ...op(), sha256: 'a'.repeat(64), size: 25, mime });
@@ -141,7 +141,7 @@ test('turn ordering, multi-source ideas and complete exclusion, invented links f
   const r = await call('import_chat', { ...source('chat'), turns });
   await processReceipt(r);
   await processReceipt(r);
-  const { children } = (await call('source_get', { entity_id: r.entity_id })) as { children: Phase2Item[] };
+  const { children } = (await call('source_get', { entity_id: r.entity_id })) as { children: LibraryItem[] };
   expect(children.map((t) => t.text)).toEqual(['filler', 'answer', 'final decision']);
   expect(children[2]!.source_ids).toEqual(children.slice(0, 2).map((t) => t.entity_id));
   const hidden = { ...auth, excludedEntityIds: [children[1]!.entity_id] };
@@ -251,7 +251,7 @@ test('labeled double recall@5 across modalities and lexical-only fallback', asyn
   const code = await call('import_text', { ...source('code'), text: 'parse_json()' });
   for (const r of [voice, chat, image, code]) await processReceipt(r);
   const { children } = (await call('source_get', { entity_id: chat.entity_id })) as {
-    children: Phase2Item[];
+    children: LibraryItem[];
   };
   const trials: RetrievalTrial[] = [];
   for (const [group, query, id] of [
@@ -261,10 +261,10 @@ test('labeled double recall@5 across modalities and lexical-only fallback', asyn
     ['code', 'parse_json()', code.entity_id],
   ] as const) {
     const ids = async () =>
-      ((await call('hybrid_search', { query })).hits as Phase2Item[]).map((h) => h.entity_id);
+      ((await call('hybrid_search', { query })).hits as LibraryItem[]).map((h) => h.entity_id);
     const hybrid = await ids();
     expect(hybrid[0]).toBe(id);
-    const embed: Phase2Provider['embed'] = p.embed;
+    const embed: LibraryProvider['embed'] = p.embed;
     p.embed = async () => {
       throw Error('offline');
     };
@@ -474,14 +474,14 @@ test('stale running enrichment can be replayed once and the old attempt cannot f
   };
   const original = processReceipt(r);
   await Promise.race([entered.promise, original]);
-  await other.processPhase2Job(auth, id);
+  await other.processEnrichmentJob(auth, id);
   expect(attempts).toBe(1);
   await peer.query("UPDATE source_jobs SET started_at=now()-interval '6 minutes' WHERE job_id=$1", [id]);
   expect(await call('source_get', { entity_id: r.entity_id }, auth, other)).toMatchObject({
     item: { status: 'failed' },
   });
   expect(await call('source_list', {}, auth, other)).toMatchObject({ items: [{ status: 'failed' }] });
-  const replacement = other.processPhase2Job(auth, id);
+  const replacement = other.processEnrichmentJob(auth, id);
   try {
     await Promise.race([reclaimed.promise, replacement]);
     release.resolve();
@@ -589,10 +589,10 @@ test('maintenance removes only proven expired publications, preserving dedup, hi
 });
 
 const extended = new Map(syncActionRegistry);
-for (const action of phase3ActionModule.actions) extended.set(action.name, action);
-function phase3() {
-  p.phase3Enabled = async () => true;
-  p.phase3Execute = async () => true;
+for (const action of playbookActionModule.actions) extended.set(action.name, action);
+function enablePlaybooks() {
+  p.playbooksEnabled = async () => true;
+  p.canExecutePlaybooks = async () => true;
   return (name: string, input: unknown = {}, actor = auth, target = store) =>
     executeAction(extended, name, input, actor, target);
 }
@@ -606,7 +606,7 @@ async function setField(entity_id: string, trait_name: string, data: unknown, ba
   await call('trait_set', { ...op(), entity_id, trait_name, data, base_revision });
 }
 test('shared inodes, authorization lineage, deployment parity and anchored privacy across transports', async () => {
-  const run = phase3();
+  const run = enablePlaybooks();
   const a = await entityId(),
     b = await entityId(),
     inode = await entityId();
@@ -657,9 +657,9 @@ test('shared inodes, authorization lineage, deployment parity and anchored priva
   expect(await run('read_skill', { skill_id: b })).toMatchObject({
     resources: [{ relative_path: 'ref/b.md', content: 'new' }],
   });
-  p.phase3Execute = async () => false;
+  p.canExecutePlaybooks = async () => false;
   await expect(run('authorize_skill_deployment', request)).rejects.toThrow();
-  p.phase3Execute = async () => true;
+  p.canExecutePlaybooks = async () => true;
   await call('text_promote', {
     ...op(),
     entity_id: inode,
@@ -673,7 +673,7 @@ test('shared inodes, authorization lineage, deployment parity and anchored priva
   await expect(run('authorize_skill_deployment', request)).rejects.toThrow();
 });
 async function runnerFixture(reuse = false) {
-  const run = phase3();
+  const run = enablePlaybooks();
   const sensor = await entityId(),
     backup = await entityId(),
     policy = await entityId(),
@@ -727,10 +727,10 @@ test('runner refresh, pure preview, interruption after intent and exactly one co
   expect(await run('sensor_refresh', refresh)).toMatchObject({ status: 'ready' });
   expect(await preview()).toMatchObject({ fact: { quota: 10, source_sensor_id: sensor, stale: false } });
   const deploy = await request();
-  await store.phase3!.prepare('playbook_deploy', { ...deploy, scope: 'global' }, auth);
-  p.phase3Enabled = async () => false;
+  await store.playbooks!.prepare('playbook_deploy', { ...deploy, scope: 'global' }, auth);
+  p.playbooksEnabled = async () => false;
   await expect(run('playbook_deploy', deploy)).rejects.toThrow();
-  p.phase3Enabled = async () => true;
+  p.playbooksEnabled = async () => true;
   const [a, b] = await Promise.all([
     run('playbook_deploy', deploy),
     run('playbook_deploy', deploy, auth, new PostgresActionStore(peer, p)),
@@ -767,7 +767,7 @@ test('runner refresh, pure preview, interruption after intent and exactly one co
 test('managed evidence resists ordinary graph edits and changed bindings block pending probes', async () => {
   const { run, sensor, playbook_id, request } = await runnerFixture();
   const refresh = await request();
-  await store.phase3!.prepare('sensor_refresh', { ...refresh, scope: 'global' }, auth);
+  await store.playbooks!.prepare('sensor_refresh', { ...refresh, scope: 'global' }, auth);
   const { rows } = await db.query("SELECT entity_id,data_jsonb FROM traits WHERE trait_name='#run-step'");
   await expect(
     call('trait_set', {
@@ -793,7 +793,7 @@ test('managed evidence resists ordinary graph edits and changed bindings block p
 });
 test('Candy pins the reviewed wiring, preserves legacy audit, charges one attempt and verifies promotion', async () => {
   await call('candy_configure', { ...op(), base_revision: 0, policy });
-  const run = phase3();
+  const run = enablePlaybooks();
   const propose = (base_revision: number, candidate: string) =>
     run('candy_propose', { ...op(), base_revision, candidate, adapter: 'genai-v1beta' });
   const rejected = await propose(1, 'bad');
@@ -831,7 +831,7 @@ test('an abandoned refresh leaves the previous permitted observation stale', asy
   await run('sensor_refresh', await request());
   const { fact } = await preview();
   const retry = await request();
-  await store.phase3!.prepare('sensor_refresh', { ...retry, scope: 'global' }, auth);
+  await store.playbooks!.prepare('sensor_refresh', { ...retry, scope: 'global' }, auth);
   expect(await preview()).toMatchObject({ fact, health: 'pending' });
   // Model a process dying after reserving the probe.
   await db.query("UPDATE source_jobs SET created_at=created_at-interval '31 seconds' WHERE kind='playbook'");
@@ -841,7 +841,7 @@ test('an abandoned refresh leaves the previous permitted observation stale', asy
 test('a structurally legal but substituted intent cannot dispatch a quota probe', async () => {
   const { run, request, preview } = await runnerFixture();
   const input = await request();
-  await store.phase3!.prepare('sensor_refresh', { ...input, scope: 'global' }, auth);
+  await store.playbooks!.prepare('sensor_refresh', { ...input, scope: 'global' }, auth);
   // Simulate storage corruption. Editing both copies preserves step shape and
   // internal agreement, but violates the independent job digest.
   await db.query(
@@ -868,13 +868,13 @@ test('offline vectors lose reverse derived_from lineage before pagination even f
     relation_type: 'derived_from',
   });
   const page = () => call('source_list', { limit: 1 });
-  const index = await buildIndex((await page()).items as Phase2Item[], 'fixture', 'one');
+  const index = await buildIndex((await page()).items as LibraryItem[], 'fixture', 'one');
   expect(index.rows.map((row: { id: string }) => row.id)).toEqual([doc.entity_id]);
   await call('entity_update', { ...op(), entity_id: parent, base_revision: 1, is_secret: true });
   const after = await page();
   expect(after).toEqual({ items: [], next: null });
-  expect(await validIndex(index, after.items as Phase2Item[], 'fixture', 'one')).toBe(false);
-  expect((await buildIndex(after.items as Phase2Item[], 'fixture', 'two')).rows).toEqual([]);
+  expect(await validIndex(index, after.items as LibraryItem[], 'fixture', 'one')).toBe(false);
+  expect((await buildIndex(after.items as LibraryItem[], 'fixture', 'two')).rows).toEqual([]);
 });
 
 test('definition provisions execution schemas and rejects a transition unrelated to the View', async () => {
@@ -908,7 +908,7 @@ test('compiled harness installs, topology changes and interrupted rollback use v
     state = join(dir, 'state'),
     config = join(dir, 'config');
   for (const path of [root, state]) await fs.mkdir(path, { mode: 0o700 });
-  const run = phase3(),
+  const run = enablePlaybooks(),
     skill_id = await entityId(),
     inode = await entityId();
   await fs.writeFile(

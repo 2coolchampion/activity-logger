@@ -1,16 +1,16 @@
-import { harnessAdapter as adapter, canonicalJson, type Phase3Request, type Plan } from '../index.ts';
-import { requireMatch, type PhaseGraph } from './phase2-graph.ts';
-import { compileHarness, fingerprint, unavailable } from './phase3-projection.ts';
-import { appendStep, invalid, trace } from './phase3-trace.ts';
+import { harnessAdapter as adapter, canonicalJson, type PlaybookRequest, type Plan } from '../index.ts';
+import { requireMatch, type LibraryGraph } from './library-graph.ts';
+import { compileHarness, fingerprint, unavailable } from './playbooks-projection.ts';
+import { appendStep, invalid, trace } from './playbooks-trace.ts';
 import { lockSequence } from './sync-write.ts';
 
-type Request = Extract<Phase3Request, { name: 'skill_deployment_step' }>['input'];
-type Review = Extract<Phase3Request, { name: 'authorize_skill_deployment' }>['input'];
+type Request = Extract<PlaybookRequest, { name: 'skill_deployment_step' }>['input'];
+type Review = Extract<PlaybookRequest, { name: 'authorize_skill_deployment' }>['input'];
 const actionName = 'skill_deployment_step';
 
 // References carry no authority. Recover the original compiler input set from
 // the verified job, including resources no longer reachable from the live root.
-async function priorRelease(g: PhaseGraph, i: Review, ref: Request['next']) {
+async function priorRelease(g: LibraryGraph, i: Review, ref: Request['next']) {
   const row = (
     await g.db.query(
       `SELECT response_json->>'run_id' run FROM action_operations
@@ -34,21 +34,21 @@ async function priorRelease(g: PhaseGraph, i: Review, ref: Request['next']) {
     unavailable();
   return { ...h, dependencies: t.plan.dependencies };
 }
-async function releases(g: PhaseGraph, i: Review) {
+async function releases(g: LibraryGraph, i: Review) {
   const installed = i.installed && (await priorRelease(g, i, i.installed));
   const recovery = i.recovery && (await priorRelease(g, i, i.recovery));
   if (recovery && (installed?.previous !== recovery.release || installed.binding !== recovery.binding))
     unavailable();
   return { installed, recovery };
 }
-export async function reviewHarness(g: PhaseGraph, i: Review) {
+export async function reviewHarness(g: LibraryGraph, i: Review) {
   await releases(g, i);
   return (await compileHarness(g, i.skill_id, i.scope)).live;
 }
 
 // The reviewed adapter is fixed in code. Its binding IDs identify the manual
 // request, skill input and configured harness, never user-editable graph code.
-async function resolve(g: PhaseGraph, i: Request, run: string, policy: string): Promise<Plan> {
+async function resolve(g: LibraryGraph, i: Request, run: string, policy: string): Promise<Plan> {
   const { installed, recovery } = await releases(g, i);
   const { live, dependencies } = await compileHarness(g, i.skill_id, i.scope);
   if (
@@ -87,7 +87,7 @@ async function resolve(g: PhaseGraph, i: Request, run: string, policy: string): 
   };
 }
 
-export async function harnessStep(g: PhaseGraph, i: Request, reserve: boolean) {
+export async function harnessStep(g: LibraryGraph, i: Request, reserve: boolean) {
   const { step, ...request } = i;
   const payloadSha256 = await fingerprint([
     g.auth.actorId,
