@@ -44,33 +44,6 @@ export default defineConfig({
       },
     },
   ],
-  // Map only the test preview's own Origin to Wrangler's loopback origin.
-  preview: {
-    proxy: process.env.T4_WORKER
-      ? {
-          '/v2': {
-            target: process.env.T4_WORKER,
-            ws: true,
-            changeOrigin: true,
-            configure(proxy) {
-              function forward(
-                outgoing: import('node:http').ClientRequest,
-                incoming: import('node:http').IncomingMessage,
-              ) {
-                if (
-                  incoming.headers.origin &&
-                  incoming.headers.origin === process.env.T4_WEB &&
-                  process.env.T4_WORKER
-                )
-                  outgoing.setHeader('Origin', process.env.T4_WORKER);
-              }
-              proxy.on('proxyReq', forward);
-              proxy.on('proxyReqWs', forward);
-            },
-          },
-        }
-      : undefined,
-  },
   build: { target: 'esnext' },
   server: { host: '127.0.0.1', port: 5173 },
   test: { include: ['test/**/*.test.ts'] },

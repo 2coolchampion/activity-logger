@@ -8,7 +8,6 @@ on:
       - 'docs/**'
       - '.agents/**'
       - '*.md'
-      - 'agent-access/**/*.md'
   workflow_dispatch:
 
 permissions:
@@ -37,9 +36,7 @@ jobs:
         ) || 'ERROR_invalid_CI_RUNNER'
       ) }}
     outputs:
-      android: ${{ steps.paths.outputs.android }}
       shared: ${{ steps.paths.outputs.shared }}
-      worker: ${{ steps.paths.outputs.worker }}
       browser: ${{ steps.paths.outputs.browser }}
     steps:
       - uses: actions/checkout@v4
@@ -63,64 +60,12 @@ jobs:
           FULL_PR: ${{ vars.CI_FULL_PR }}
         run: node .github/scripts/select-ci.mjs >> "$GITHUB_OUTPUT"
 
-  android:
-    needs: changes
-    if: >-
-      !cancelled() && needs.changes.result == 'success' &&
-      needs.changes.outputs.android == 'true'
-    runs-on: *route
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-disabled: ${{ runner.environment == 'self-hosted' }}
-          cache-read-only: false
-      - uses: actions/cache@v4
-        if: runner.environment == 'github-hosted'
-        with:
-          path: ~/.gradle/robolectric
-          key: ${{ runner.os }}-robolectric-${{ hashFiles('app/build.gradle.kts') }}
-          restore-keys: |
-            ${{ runner.os }}-robolectric-
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
-        with:
-          packages: platforms;android-36 build-tools;36.0.0
-          accept-android-sdk-licenses: ${{ runner.environment == 'github-hosted' }}
-          log-accepted-android-sdk-licenses: false
-      - run: ./gradlew :app:ktfmtCheck :app:detekt :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
-        env:
-          ACTIVITY_LOGGER_ANDROID_CI_MAVEN_MIRROR: "true"
-
   vitest:
     needs: changes
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
       needs.changes.outputs.shared == 'true'
     runs-on: *route
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - '127.0.0.1:5432:5432'
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      STEP0_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -134,76 +79,12 @@ jobs:
       - run: npm run check:text-stream && npm run test:text-stream
       - run: npm run check:core && npm run test:core
 
-  agent-access:
-    needs: changes
-    if: >-
-      !cancelled() && needs.changes.result == 'success' &&
-      needs.changes.outputs.worker == 'true'
-    runs-on: *route
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - '127.0.0.1:5432:5432'
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      STEP0_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      WRANGLER_SEND_METRICS: 'false'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '>=22.18.0 <23'
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
-          cache-dependency-path: |
-            package-lock.json
-            agent-access/package-lock.json
-      - run: npm ci
-      - run: npm ci
-        working-directory: agent-access
-      - run: npm run check
-        working-directory: agent-access
-      - run: node --test test/d1-sql-contract.test.mjs
-        working-directory: agent-access
-      - run: npm test
-        working-directory: agent-access
-
   browser:
     needs: changes
     if: >-
       !cancelled() && needs.changes.result == 'success' &&
       needs.changes.outputs.browser == 'true'
     runs-on: *route
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_DB: postgres
-        ports:
-          - '127.0.0.1:5432:5432'
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-    env:
-      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      STEP0_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
-      WRANGLER_SEND_METRICS: 'false'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -213,12 +94,7 @@ jobs:
         with:
           node-version: '>=22.18.0 <23'
           cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
-          cache-dependency-path: |
-            package-lock.json
-            agent-access/package-lock.json
       - run: npm ci
-      - run: npm ci
-        working-directory: agent-access
       - run: npm run check:web && npm run test:web && npm run build:web
       - name: Run signed-in Canvas Playwright specs against the built PWA and local fixtures
         run: npm run test:e2e

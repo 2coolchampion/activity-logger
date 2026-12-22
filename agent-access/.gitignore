@@ -1,7 +1,0 @@
-/node_modules/
-/.wrangler/
-/.dev.vars*
-/.env*
-/wrangler.deploy.json
-/wrangler.deploy.jsonc
-/wrangler.fixture.deploy.json
