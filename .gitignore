@@ -38,3 +38,9 @@ Desktop.ini
 /web/dist/
 playwright-report/
 test-results/
+
+# Local kolko SQLite data
+.kolko-data/
+*.db
+*.db-wal
+*.db-shm
