@@ -1,103 +1,54 @@
-name: PR checks
+name: CI
 
 on:
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review]
-    paths-ignore:
-      - 'docs/**'
-      - '.agents/**'
-      - '*.md'
+    paths-ignore: ['docs/**', '.agents/**', '**/*.md']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  changes:
+  verify:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    # Resolve before assignment. Deliberately invalid JSON fails held/invalid
-    # runs without assigning any runner or producing a skipped success.
-    runs-on: &route >-
-      ${{ fromJSON(
-        (vars.CI_RUNNER == '' || vars.CI_RUNNER == 'hosted') && '["ubuntu-24.04"]' ||
-        vars.CI_RUNNER == 'wsl-fallback' && (
-          (github.event_name == 'workflow_dispatch' ||
-            (github.event.pull_request.head.repo.full_name == github.repository &&
-             github.event.pull_request.user.type == 'User' &&
-             !endsWith(github.actor, '[bot]') && !startsWith(github.head_ref, 'dependabot/') &&
-             !startsWith(github.head_ref, 'renovate/'))) &&
-          '["self-hosted","linux","x64","wsl-fallback"]' ||
-          'HOLD_for_hosted_verification_fork_or_automation'
-        ) || 'ERROR_invalid_CI_RUNNER'
-      ) }}
-    outputs:
-      shared: ${{ steps.paths.outputs.shared }}
-      browser: ${{ steps.paths.outputs.browser }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '>=22.18.0 <23'
-      - name: Check suppressions on the PR head
-        if: github.event_name == 'pull_request'
+          cache: npm
+      - if: github.event_name == 'pull_request'
         run: node .github/scripts/check-suppressions.mjs --base "$BASE"
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-      - id: paths
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          EVENT: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          FULL_PR: ${{ vars.CI_FULL_PR }}
-        run: node .github/scripts/select-ci.mjs >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: node --test .github/scripts/check-suppressions.test.mjs
+      - run: npm run check:text-stream && npm run check:core && npm run check:server && npm run check:web
+      - run: npm run test:text-stream && npm run test:core && npm run test:server && npm run test:web
 
-  vitest:
-    needs: changes
-    if: >-
-      !cancelled() && needs.changes.result == 'success' &&
-      needs.changes.outputs.shared == 'true'
-    runs-on: *route
+  e2e:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: '>=22.18.0 <23'
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
+          cache: npm
       - run: npm ci
-      - run: npm run check:text-stream && npm run test:text-stream
-      - run: npm run check:core && npm run test:core
-      - run: npm run check:server && npm run test:server
-
-  browser:
-    needs: changes
-    if: >-
-      !cancelled() && needs.changes.result == 'success' &&
-      needs.changes.outputs.browser == 'true'
-    runs-on: *route
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '>=22.18.0 <23'
-          cache: ${{ runner.environment == 'github-hosted' && 'npm' || '' }}
-      - run: npm ci
-      - run: npm run check:web && npm run test:web && npm run build:web
-      - name: Run signed-in Canvas Playwright specs against the built PWA and local fixtures
-        run: npm run test:e2e
+      - run: npm run build:web
+      - run: npm run test:e2e
         env:
           PLAYWRIGHT_CHROME_PATH: /usr/bin/google-chrome

@@ -1,32 +1,41 @@
-# Activity Logger
+# kolko v1
 
-Activity Logger is an offline-first Android journal for voice recordings and rich text notes. It runs on Android 8.0 or later and stores the journal on your phone. Google Drive provides versioned backup and restore. Opt-in Cloud Sync connects text notes to scoped agent access through MCP.
+kolko is a local-first workspace for connected notes and files. Link one Entity under several parents, edit it on the Canvas and follow Backlinks in the PeekStack. The Command Palette lets you browse from Root Nodes or search titles, text and Traits.
 
-## Install on your phone
+## Quickstart
 
-Sign in to GitHub in your phone browser, open a test release, expand **Assets**, and download the APK. Install it as an update so your journal stays on the phone. The release notes identify the version, source commit, and what to test. [Activity Logger prereleases](https://github.com/2coolchampion/activity-logger/releases)
+Use Node.js 22.x (22.18.0 or later). Run these commands from the repository root.
 
-## Record, write, and find logs
+```sh
+npm install
+npm run seed
+npm run dev
+```
 
-- Tap **Record Voice** in the app or widget. Pause to play or scrub the recording so far, resume to continue, or use **Stop & Save** in the app or notification.
-- Tap the pencil to write a note. Use the editor's rich text controls to format it. The editor autosaves, and **Done** closes it. Tap the clock to inspect or replay edits. **Menu → Note history** has replay settings and the [database changelog](app/src/main/assets/database-changelog.md).
-- Home opens on **Today**. Choose **Last 2 days** or **Show all** to widen the feed, or search across all dates. Tap a voice log for the full player or use the play button on its card.
-- Long-press notes or recordings to select them and move them to Trash. Undo a recent move or restore a log from Trash within 24 hours. Earlier backups may still contain deleted logs.
+Open [127.0.0.1:5173](http://127.0.0.1:5173). Vite proxies `/api` to the local server on port 3001. Try opening the seeded `theme.ts` from **Design Assets** or **Kolko Architecture**. Both paths lead to the same Entity. See [web shortcuts](web/README.md).
 
-## Back up and restore
+Seeding is optional and skips a nonempty graph. Set `KOLKO_DATA_DIR` before seeding and starting to change where kolko stores `kolko.db` and `blobs/`. The default is `./.kolko-data`.
 
-Open **Menu → Backup and restore** to link your Google account, choose a Drive folder, select **Back up now**, or restore a generation. Automatic backup uses an unmetered connection. For manual backups, you can allow a metered connection for one run.
+For a built app, stop the dev servers and run `npm start`. It builds the web client and serves it with the API at [127.0.0.1:3001](http://127.0.0.1:3001). The server has no authentication. Keep it local.
 
-Each Drive generation includes a manifest with file references and checksums for saved notes, formatting, edit history, and recordings. Earlier generations remain available. The app reads Drive backup formats v1 and v2 and verifies the selected generation before restoring it to an empty journal.
+## Repository layout
 
-## Turn on Cloud Sync and agent access
+- [packages/text-stream](packages/text-stream/src/) defines the Text Stream contract and Loro CRDT adapter.
+- [packages/core](packages/core/) provides graph types, cycle detection, layout and redaction helpers.
+- [packages/server](packages/server/src/) serves HTTP, stores the graph and text in SQLite, indexes search with FTS5 and manages file attachments.
+- [web](web/) contains the React UI, Vite configuration and Playwright tests.
+- [scripts/dev.mjs](scripts/dev.mjs) starts the server and Vite together.
 
-Open **Menu → Cloud sync** and sign in as the owner. Review the saved text notes, start the private upload, then review and activate the verified journal. The upload includes note formatting and edit history. Recordings stay on the phone and in Drive backups.
+## Verification
 
-You can keep using the journal offline. Saved text changes sync when the phone reconnects. Agents can query accepted revisions while the phone is offline if you grant `notes:synced-query` and approve a single query or give the connection a 30-day read grant. Separately opt in to `notes:synced-write` at OAuth consent to let an agent create or edit text notes. [Connect an agent](agent-access/README.md#connect-an-agent)
+Run from the root. The last line requires Chrome or Playwright Chromium. Set `PLAYWRIGHT_CHROME_PATH` for a custom executable. Each browser test starts a server with a fresh temporary SQLite database.
 
-## Develop Activity Logger
+```sh
+node --test .github/scripts/check-suppressions.test.mjs
+node .github/scripts/check-suppressions.mjs --base origin/main
+npm run check:text-stream && npm run check:core && npm run check:server && npm run check:web
+npm run test:text-stream && npm run test:core && npm run test:server && npm run test:web
+npm run build:web && npm run test:e2e
+```
 
-Use the handbook to set up a development environment, run checks, and publish a signed phone preview from an exact commit. [Development handbook](docs/development/handbook.md) · [Agent instructions](AGENTS.md)
-
-Start with the [core integration guide](packages/core/README.md) for Postgres migrations, library and media actions, hybrid search, Playbooks and skill Views.
+The Git tag `archive/activity-logger-pre-pivot` preserves pre-pivot history.
