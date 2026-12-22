@@ -1,5 +1,5 @@
 import { useHotkey } from '@tanstack/react-hotkeys';
-import type { GraphEntity } from '@activity-logger/core';
+import type { GraphEntity } from '@kolko/core';
 import { useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { changeDraft, moveHistory, resumeDraft } from './drafts';
 

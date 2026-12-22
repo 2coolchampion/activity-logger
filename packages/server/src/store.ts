@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
-import { wouldCreateCycle } from '@activity-logger/core';
-import type { BlobMetadata, GraphEdge, GraphEntity, GraphEntityDetail, LinkedGraphEntity } from '@activity-logger/core';
-import { loroEngine } from '@activity-logger/text-stream';
+import { wouldCreateCycle } from '@kolko/core';
+import type { BlobMetadata, GraphEdge, GraphEntity, GraphEntityDetail, LinkedGraphEntity } from '@kolko/core';
+import { loroEngine } from '@kolko/text-stream';
 
 export class StoreError extends Error {
   readonly status: number;

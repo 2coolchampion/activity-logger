@@ -1,6 +1,6 @@
 export const themes = ['system', 'light', 'dark'] as const;
 export type Theme = typeof themes[number];
-const key = 'activity.theme.v1';
+const key = 'kolko.theme.v1';
 const listeners = new Set<() => void>();
 const valid = (value: unknown): Theme => value === 'light' || value === 'dark' ? value : 'system';
 let current: Theme = 'system';

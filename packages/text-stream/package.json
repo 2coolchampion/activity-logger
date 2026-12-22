@@ -1,5 +1,5 @@
 {
-  "name": "@activity-logger/text-stream",
+  "name": "@kolko/text-stream",
   "version": "0.1.0",
   "private": true,
   "type": "module",

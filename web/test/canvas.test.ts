@@ -1,5 +1,5 @@
-import { centerOriginLayoutEngine } from '@activity-logger/core/layout';
-import type { GraphEntityDetail } from '@activity-logger/core';
+import { centerOriginLayoutEngine } from '@kolko/core/layout';
+import type { GraphEntityDetail } from '@kolko/core';
 import { candidates, discovery, traitValue } from '../src/entities';
 import { canOpenAlongside } from '../src/canvas/Alongside';
 import { createElement } from 'react';

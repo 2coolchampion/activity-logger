@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { useHotkey, useHotkeys } from '@tanstack/react-hotkeys';
-import type { GraphEntity, GraphEntityDetail } from '@activity-logger/core';
+import type { GraphEntity, GraphEntityDetail } from '@kolko/core';
 import { createEntity, getEntity, listEntities, patchEntity } from './api';
 import { canOpenAlongside } from './canvas/Alongside';
 import CanvasWorkspace from './canvas/CanvasWorkspace';

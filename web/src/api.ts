@@ -1,5 +1,5 @@
-import type { BlobMetadata, GraphEdge, GraphEntity, GraphEntityDetail, LinkedGraphEntity } from '@activity-logger/core';
-import type { CreateEntity, EntityPatch, ListOptions } from '@activity-logger/server';
+import type { BlobMetadata, GraphEdge, GraphEntity, GraphEntityDetail, LinkedGraphEntity } from '@kolko/core';
+import type { CreateEntity, EntityPatch, ListOptions } from '@kolko/server';
 
 export class ApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {

@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createServer, type KolkoStore } from '@activity-logger/server';
+import { createServer, type KolkoStore } from '@kolko/server';
 import { expect, test as base } from '@playwright/test';
 
 export const test = base.extend<{ app: { url: string; store: KolkoStore } }>({

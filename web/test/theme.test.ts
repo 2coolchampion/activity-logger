@@ -15,7 +15,7 @@ it.each(['light', 'dark', 'system', 'invalid', null])('first paint and live them
     document: { documentElement: root, querySelector: () => meta },
     localStorage: {
       getItem(key: string) {
-        expect(key).toBe('activity.theme.v1');
+        expect(key).toBe('kolko.theme.v1');
         if (!choice) throw Error('Denied');
         return choice;
       },
@@ -36,7 +36,7 @@ it.each(['light', 'dark', 'system', 'invalid', null])('first paint and live them
   theme.setTheme('dark');
   expect(theme.getTheme()).toBe('dark');
   expect(meta.content).toBe('#171717');
-  window.dispatchEvent(Object.assign(new Event('storage'), { key: 'activity.theme.v1', newValue: 'system' }));
+  window.dispatchEvent(Object.assign(new Event('storage'), { key: 'kolko.theme.v1', newValue: 'system' }));
   expect(root.dataset).toEqual({});
   expect(meta.content).toBe('#ffffff');
   dispose();
