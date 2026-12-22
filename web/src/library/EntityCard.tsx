@@ -1,5 +1,5 @@
 import { useState, type Ref } from 'react';
-import type { BlobMetadata, GraphEntity, GraphEntityDetail } from '@activity-logger/core';
+import type { BlobMetadata, GraphEntity, GraphEntityDetail } from '@kolko/core';
 import { createEdge, deleteBlob, deleteEdge, deleteEntity, patchEntity, uploadBlob } from '../api';
 import { traitValue } from '../entities';
 import { Icon } from '../Icon';

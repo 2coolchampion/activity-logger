@@ -1,6 +1,6 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import type { GraphEntity, GraphEntityDetail } from '@activity-logger/core';
-import { centerOriginLayoutEngine, type LayoutPlacement } from '@activity-logger/core/layout';
+import type { GraphEntity, GraphEntityDetail } from '@kolko/core';
+import { centerOriginLayoutEngine, type LayoutPlacement } from '@kolko/core/layout';
 import { candidates } from '../entities';
 import type { Action, CanvasState } from './navigation';
 import { CardClose } from './CardClose';

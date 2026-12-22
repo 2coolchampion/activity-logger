@@ -9,7 +9,7 @@
     <script>
       (() => {
         let choice;
-        try { choice = localStorage.getItem('activity.theme.v1'); } catch {}
+        try { choice = localStorage.getItem('kolko.theme.v1'); } catch {}
         const root = document.documentElement;
         if (choice === 'light' || choice === 'dark') root.dataset.theme = choice;
         else delete root.dataset.theme;

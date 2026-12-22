@@ -1,4 +1,4 @@
-import type { GraphEntity, GraphEntityDetail } from '@activity-logger/core';
+import type { GraphEntity, GraphEntityDetail } from '@kolko/core';
 
 function edited(a: GraphEntity, b: GraphEntity) {
   return b.updated_at - a.updated_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

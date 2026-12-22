@@ -1,4 +1,4 @@
-import { redactProjection } from '@activity-logger/text-stream/contract';
+import { redactProjection } from '@kolko/text-stream/contract';
 
 export interface TextSpan {
   span_id: string;

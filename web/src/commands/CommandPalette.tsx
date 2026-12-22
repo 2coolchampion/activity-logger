@@ -1,4 +1,4 @@
-import type { GraphEntity } from '@activity-logger/core';
+import type { GraphEntity } from '@kolko/core';
 import { formatForDisplay, useHotkeyRegistrations } from '@tanstack/react-hotkeys';
 import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createEdge, getChildren, listEntities, patchEntity } from '../api';

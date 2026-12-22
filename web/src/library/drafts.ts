@@ -1,4 +1,4 @@
-import type { GraphEntity } from '@activity-logger/core';
+import type { GraphEntity } from '@kolko/core';
 import { ApiError, getEntity, updateEntityText } from '../api';
 
 type TextDraft = {

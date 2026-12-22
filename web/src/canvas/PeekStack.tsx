@@ -2,7 +2,7 @@ import { peekGeometry } from './peekGeometry';
 import { AlongsideButton } from './Alongside';
 import { CardClose } from './CardClose';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { GraphEntityDetail } from '@activity-logger/core';
+import type { GraphEntityDetail } from '@kolko/core';
 
 type Action =
   | { close: number }
