@@ -1,30 +1,20 @@
-# Working on Activity Logger
+# Working on kolko v1
 
-Read the [README](README.md) for current app behavior. Use the [development handbook](docs/development/handbook.md) for environment setup, branches, builds, and phone prereleases. Read the [agent access guide](agent-access/README.md) for Worker, OAuth, or Cloud Sync changes.
+Read the [README](README.md) for setup and [verification](README.md#verification).
 
-## Product invariants
+## Invariants
 
-- The phone owns the offline journal. Google Drive backup formats v1 and v2 provide versioned restore.
-- Opt-in Cloud Sync connects text notes to `primary-journal` in Cloudflare D1 (`RELEASE_SYNC`). Agent access uses explicit OAuth scopes `notes:synced-query` and `notes:synced-write`, with owner consent and read approvals.
-- Preserve the application ID and signing certificate for in-place upgrades on the owner's phone.
-- Keep `RecordVoiceWidgetReceiver`, `CloudSyncWorker`, and `DriveBackupWorker` at their frozen FQCNs in `io.github.twocoolchampion.activitylogger`.
-- Sync uses optimistic revision checks and explicit conflict recovery on whole-note snapshots. The [live-editing experiment](docs/development/live-editing-prototype.md) ruled out CRDTs.
+- Keep data local under `KOLKO_DATA_DIR`. Test with temporary directories. The server has no authentication.
+- Preserve Entity identity across parents. Reject self-links and containment cycles. Root Nodes are explicitly marked.
+- Keep one Loro Text Stream per Entity. Preserve revision checks and update the snapshot, plain text and FTS5 index together.
+- Edit on the Canvas, preview in the PeekStack and let Esc dismiss one layer at a time.
 
-## Changes and handoff
+## Workspaces and checks
 
-- Follow the [development workflow](docs/development/agent-workflow.md) for batching, review, CI, and merge. Keep decisions, blockers, and verification evidence in GitHub.
-- Build in the real app and Worker behind a runtime flag or disposable test journal toggle, backed by Drive backups and automated tests. Use separate rehearsal stacks or APKs only when the owner requests them.
-- Use the [phone prerelease runbook](docs/development/handbook.md#publish-a-phone-test-on-github) for installable milestones.
+`packages/text-stream` wraps Loro. `packages/core` owns graph and layout helpers. `packages/server` owns HTTP, SQLite and blobs. `web` owns the React UI. `scripts/dev.mjs` starts both servers.
 
-## Database and backup changes
+From the root, run `npm run check:core` and `npm run test:core`, substituting `text-stream`, `server` or `web` for the workspace under test. For browser flows, run `npm run build:web && npm run test:e2e`.
 
-Update the in-app [database changelog](app/src/main/assets/database-changelog.md) when the persisted app schema, field meaning, migration, or backup format changes. Record the date, database and backup versions, changed fields and units, migration and restore behavior, and any limits on comparing old and new records. The app displays it under **Note history → Database changelog**.
+Use the [domain guide](docs/agents/domain.md) for terms and decisions, the [skills index](.agents/skills/INDEX.md) for workflows and the [issue tracker guide](docs/agents/issue-tracker.md) for GitHub work.
 
-Test upgrades and restores on fixtures or copies. Preserve existing journals and prior backup generations and verify the app can still read them.
-
-## Agent skills
-
-- Find task-specific workflows in the [skills index](.agents/skills/INDEX.md).
-- Use [grilling](.agents/skills/grilling/SKILL.md) before the first question in an unresolved design discussion. Use [grill-with-docs](.agents/skills/grill-with-docs/SKILL.md) when the decision needs a durable repo record. Answer factual questions directly.
-- Follow the GitHub [issue tracker](docs/agents/issue-tracker.md) and [triage labels](docs/agents/triage-labels.md).
-- Use the [domain docs](docs/agents/domain.md) for shared terminology and decisions in the repo's single domain context.
+> **Agents MUST NOT read `docs/VISION.md` by default. Only read it when the owner explicitly asks (e.g., brainstorming, roadmap alignment, or reconnecting with long-term direction). Nothing in `docs/VISION.md` is an active requirement or architectural constraint.**

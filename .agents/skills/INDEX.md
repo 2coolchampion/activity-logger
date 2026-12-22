@@ -2,7 +2,7 @@
 
 Find the workflow that matches the task and read its linked `SKILL.md`. Follow any reference pointers relevant to that workflow.
 
-## Activity Logger workflows
+## Kolko workflows
 
 | Skill | When to use | Path |
 | --- | --- | --- |

@@ -1,3 +1,0 @@
-# Give Entities identity and compose their meaning at runtime
-
-Keep the Entity core ID-only within an immutable tenant UUID independent of the owner access code, so rotating credentials cannot orphan data. Store validated JSONB values against versioned runtime JSON Schemas in `trait_schemas`, combining shared category Traits with per-Entity extensions without migrations. Typed directional Edges carry extensible `props_jsonb`, and both Traits and Edges support global, context Entity and client/View Scope so reading order and presentation can vary independently. [#83](https://github.com/2coolchampion/activity-logger/issues/83) · [#89](https://github.com/2coolchampion/activity-logger/issues/89) · [#90](https://github.com/2coolchampion/activity-logger/issues/90)

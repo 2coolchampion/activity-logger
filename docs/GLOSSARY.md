@@ -1,53 +1,21 @@
-# Activity Logger Personal OS
+# kolko v1 glossary
 
-Activity Logger organizes information and workflows in one shared graph. The same piece of information can appear in several contexts while keeping its identity.
+## Graph
 
-`Note`, `Journal`, `Stage`, `Grant` and `Entry` retain distinct meanings at the legacy Android/Worker sync boundary and must not be reused for Personal OS graph concepts.
+- **Entity** — An item with a stable identity, title, text, Traits and an optional Blob.
+- **Trait** — A freeform key and value on an Entity, such as `fileType` set to `ts`.
+- **Edge** — A directed relationship between Entities. The default `contains` Edge points from parent to child.
+- **Root Node** — An Entity marked as a starting point for browsing, even if it has parents.
+- **Backlink** — An incoming Edge viewed from its target, leading back to its source.
 
-## Language
+## Storage
 
-**Entity**:
-A unit of information whose only required feature is a stable identity within one tenant. Its title, content and category are optional.
-_Avoid_: Node, note, entry
+- **Text Stream** — An Entity’s editable body, stored as a Loro CRDT with a plain-text projection and revision number.
+- **Blob** — A file attached to an Entity. Each Entity can hold one attachment.
+- **`KOLKO_DATA_DIR`** — The environment variable selecting the directory for the local database and attachments.
 
-**Trait**:
-A property attached to an Entity whose value follows a versioned definition that can change at runtime. An Entity can combine Traits shared across a category with Traits unique to it.
+## Workspace
 
-**Scope**:
-The boundary within which a Trait or Edge applies. It can be global within the tenant, specific to a context Entity such as a project, or limited to a client or View.
-
-**Edge**:
-A typed, directional relationship from one Entity to another, optionally limited by Scope and qualified by details such as reading order.
-
-**Container**:
-An Entity that groups or orders other Entities through Edges. A document, skill or canvas can combine its own content with shared Entities and nest inside another Container.
-
-**Span**:
-An Entity promoted from part of a block, anchored to a stable range of text as short as one character or to a single inline non-text item.
-
-**View**:
-A projection of Entities and Edges for a particular purpose. The same facts and rules yield the same selection, order and conditional choices, so a hypothetical change can be previewed without changing the facts.
-
-**Memory Icon**:
-A small visual reminder of an Entity’s contents. Its silhouette helps you recognize the Entity at a glance. Its pointer-reactive finish can signal a category.
-
-**Peek**:
-A floating preview of a linked Entity or Span that keeps the current work in focus. A Peek can open another Peek.
-
-**Mini-App**:
-An interactive Container assembled from components available on demand. It can nest other Mini-Apps and accept pasted Entities or direct input.
-
-**Goal**:
-An Entity that groups other Entities around a shared purpose. A Goal can include other Goals. Each membership belongs to one Goal’s Scope.
-
-**Workflow**:
-A View of a Goal’s members and the directional relationships between them. Labels and conditions describe how the members relate in that Goal.
-
-**Condition**:
-A human-readable circumstance attached to a relationship or represented by a reusable Entity.
-
-**Sensor**:
-A check or enrichment task that records verified facts as Traits along with their source and freshness. The last result remains available during a refresh.
-
-**Deployer**:
-An executor that delivers a compiled View to an external destination, such as a skill directory or repository, when the recipient does not pull it live.
+- **Canvas** — The main surface for recent work, Root Nodes and editing one or two Entities.
+- **PeekStack** — Nested read-only previews that preserve the current Canvas.
+- **Command Palette** — The keyboard-accessible menu for browsing children, searching the graph and running actions.
