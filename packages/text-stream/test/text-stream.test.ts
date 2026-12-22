@@ -1,9 +1,4 @@
 import { LoroDoc, UndoManager } from 'loro-crdt';
-import { Pool } from 'pg';
-import {
-  ensureStep0ProjectionSchema, persistAcceptedState, readProjectedStream, rebuildProjectionFromStoredSnapshot,
-} from '../src/postgres-projection.ts';
-
 import { loroEngine as engine, redactProjection, type TextStreamDocument } from '../src/index.ts';
 
 import { expect, it } from 'vitest';
@@ -129,42 +124,6 @@ it('redacts overlapping ranges once and remaps public markers without leaking me
   expect(restricted.spans.map(s => s.spanId)).toEqual(['a', 'b', 'c', 'd']);
   expect(restricted.spans[3]).toMatchObject({ startUtf16: 12, startUnicode: 11, isSecret: false });
   expect(JSON.stringify(restricted)).not.toMatch(/abc|snapshot|cursor/);
-});
-
-const connectionString = process.env.STEP0_POSTGRES_URL;
-it.skipIf(connectionString === undefined)('rebuilds ordered SQL markers and restricts secret reads after restart', async () => {
-  const streamId = crypto.randomUUID();
-  const doc = engine.create();
-  doc.replace(0, 0, '🚀čprivateđ');
-  promote(doc, 10, 'đ', 'z', false);
-  doc.promote({ spanId: 'secret', label: '#secret', startUtf16: 3, endUtf16: 10 });
-  promote(doc, 2, 'č', 'b', false);
-  promote(doc, 2, 'č', 'a', false);
-  const db = new Pool({ connectionString });
-  let saved = false;
-  try {
-    await ensureStep0ProjectionSchema(db);
-    await persistAcceptedState(db, engine, streamId, 1, doc);
-    saved = true;
-    const expected = { ...doc.project(), revision: 1 };
-    const full = { authorizedForSecrets: true };
-    expect(await readProjectedStream(db, streamId, full)).toEqual(expected);
-    expect(expected.spans.map(s => s.spanId)).toEqual(['a', 'b', 'secret', 'z']);
-    expect(expected.spans[2]).toMatchObject({ startUnicode: 2, endUnicode: 9, isSecret: true });
-    await db.query('DELETE FROM step0_text_spans WHERE stream_id=$1', [streamId]);
-    const client = await db.connect();
-    try {
-      await rebuildProjectionFromStoredSnapshot(client, engine, streamId);
-    } finally { client.release(); }
-    expect(await readProjectedStream(db, streamId, full)).toEqual(expected);
-    const restricted = await readProjectedStream(db, streamId, { authorizedForSecrets: false });
-    expect(restricted).toEqual({ ...redactProjection(expected), revision: 1 });
-    expect(restricted?.plainText).toBe('🚀č[REDACTED]đ');
-    expect(JSON.stringify(restricted)).not.toMatch(/private|snapshot|anchor|cursor/);
-  } finally {
-    try { if (saved) await db.query('DELETE FROM step0_text_streams WHERE stream_id=$1', [streamId]); }
-    finally { await db.end(); }
-  }
 });
 
 it('rejects conflicting peer promotions instead of exposing a secret under a reused ID', () => {

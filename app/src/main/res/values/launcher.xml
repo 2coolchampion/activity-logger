@@ -1,4 +1,0 @@
-<resources>
-    <item type="drawable" name="ic_launcher">@mipmap/ic_launcher</item>
-    <color name="ic_launcher_background">#EEEEEC</color>
-</resources>
