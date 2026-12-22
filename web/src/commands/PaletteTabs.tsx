@@ -1,14 +1,13 @@
-import { useLayoutEffect, useRef, type Ref } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 type Props<T extends string> = {
   label: string;
   options: readonly T[];
   selected: T;
-  onChange?: (value: T) => void;
-  buttonRef?: (value: T) => Ref<HTMLButtonElement> | undefined;
+  onChange: (value: T) => void;
 };
 
-export function PaletteTabs<T extends string>({ label, options, selected, onChange, buttonRef }: Props<T>) {
+export function PaletteTabs<T extends string>({ label, options, selected, onChange }: Props<T>) {
   const group = useRef<HTMLDivElement>(null);
   const indicator = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
@@ -35,7 +34,7 @@ export function PaletteTabs<T extends string>({ label, options, selected, onChan
 
   return <div className="palette-tabs" role="group" aria-label={label} ref={group}>
     <span className="palette-indicator" aria-hidden="true" ref={indicator} />
-    {options.map(name => <button type="button" key={name} ref={buttonRef?.(name)}
-      aria-pressed={selected === name} onClick={() => onChange?.(name)}>{name}</button>)}
+    {options.map(name => <button type="button" key={name}
+      aria-pressed={selected === name} onClick={() => onChange(name)}>{name}</button>)}
   </div>;
 }

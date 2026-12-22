@@ -1,9 +1,13 @@
+import { centerOriginLayoutEngine } from '@activity-logger/core/layout';
+import type { GraphEntityDetail } from '@activity-logger/core';
+import { candidates, discovery, traitValue } from '../src/entities';
+import { canOpenAlongside } from '../src/canvas/Alongside';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
-import { initialState as empty, navigate, escapeLayer } from '../src/canvas/navigation';
+import { initialState as empty, navigate, dismissShortcuts } from '../src/canvas/navigation';
 import { peekGeometry } from '../src/canvas/peekGeometry';
-import { peekPath, PeekStack, closeAllShortcut } from '../src/canvas/PeekStack';
+import { peekPath, PeekStack } from '../src/canvas/PeekStack';
 
 const initialState = navigate(empty, { type: 'promote', id: 'field' });
 
@@ -19,22 +23,55 @@ test('promotion replaces only the active center, alongside needs space', () => {
   expect(navigate(right, { type: 'promote', id: 'counter' }).focusIds).toEqual(['map', 'counter']);
 });
 
-test('withdrawal and refresh never refill closed slots', () => {
-  const pair = navigate(initialState, { type: 'alongside', id: 'route' });
-  const remaining = navigate(pair, { type: 'restrict', allowed: ['field'] });
-  expect(remaining).toEqual(initialState);
-  const closed = navigate(remaining, { type: 'close', id: 'field' });
-  expect(navigate(closed, { type: 'restrict', allowed: ['field'] })).toEqual(empty);
+function entity(id: string, updated_at = 0): GraphEntityDetail {
+  return { id, title: id, traits: {}, is_root: false, plain_text: '', revision: 0, created_at: 0,
+    updated_at, last_opened_at: null, blob: null, children: [], backlinks: [] };
+}
+
+test('discovery orders recent opens with edit fallback and isolates roots', () => {
+  const root = { ...entity('root', 4), is_root: true };
+  const old = { ...entity('old'), last_opened_at: 6 };
+  const { recent, roots } = discovery([root, entity('z', 5), old, entity('a', 5)]);
+  expect(recent.map(item => item.id)).toEqual(['old', 'a', 'z', 'root']);
+  expect(roots).toEqual([root]);
 });
 
-test('Escape only closes the top layer and skips hidden centers during search', () => {
-  const search = navigate(initialState, { type: 'query', value: '#journal' });
-  expect(escapeLayer(search, true, 2)).toBe('overlay');
-  expect(escapeLayer(search, false, 1)).toBe('peek');
-  expect(escapeLayer(search, false, 0)).toBe('query');
-  expect(navigate(search, { type: 'escape' })).toEqual(initialState);
-  expect(escapeLayer(initialState, false, 0)).toBe('center');
-  expect(escapeLayer(empty, false, 0)).toBeNull();
+test('both link directions precede newer unrelated tiles in the layout, with stable ties', () => {
+  const active = entity('focus');
+  const link = (id: string) => ({ entity: entity(id, 1), edge_id: id, relation: 'contains', edge_created_at: 0 });
+  active.children = [link('child')];
+  active.backlinks = [link('parent')];
+  const items = [active, entity('z', 5), entity('parent', 1), entity('a', 5), entity('child', 1), entity('latest', 8)];
+  const layout = centerOriginLayoutEngine({ candidates: candidates(items, active), focusIds: [active.id],
+    viewport: { width: 1440, height: 900 }, mode: 'focus' });
+  expect(layout.placements.map(p => p.entityId)).toEqual(['focus', 'child', 'parent', 'latest', 'a', 'z']);
+});
+
+test('traits parse JSON primitives and preserve other trimmed text', () => {
+  expect([' ts ', ' true ', 'null', '0', '"true"', '[1]', ''].map(traitValue))
+    .toEqual(['ts', true, null, 0, 'true', '[1]', '']);
+});
+
+test('only one distinct pane can be added, and closing it restores the first', () => {
+  const pair = navigate(initialState, { type: 'alongside', id: 'route' });
+  expect(canOpenAlongside(initialState.focusIds, 'route')).toBe(true);
+  expect(canOpenAlongside(initialState.focusIds, 'field')).toBe(false);
+  expect(canOpenAlongside(pair.focusIds, 'other')).toBe(false);
+  expect(navigate(pair, { type: 'close', id: 'route' })).toEqual(initialState);
+});
+
+test('dismiss shortcuts defer to the dialog and keep editing, peek and canvas layers separate', () => {
+  const close = () => {}, pop = () => {}, clear = () => {};
+  const bindings = (palette: boolean, depth: number, active: string | null) =>
+    dismissShortcuts(palette, depth, active, close, pop, clear).filter(row => row.options.enabled);
+  expect(bindings(true, 2, 'field')).toEqual([]);
+  const stack = bindings(false, 2, 'field');
+  expect(stack.map(row => [row.hotkey, row.callback])).toEqual([
+    ['Escape', pop], ['Shift+Escape', clear], ['Alt+Shift+W', clear],
+  ]);
+  expect(stack.every(row => row.options.ignoreInputs && row.options.requireReset && row.options.meta.name)).toBe(true);
+  expect(bindings(false, 0, 'field').map(row => row.callback)).toEqual([close]);
+  expect(bindings(false, 0, null)).toEqual([]);
 });
 
 test('recursive Peek path, breadcrumbs, eviction and promotion', () => {
@@ -50,7 +87,7 @@ test('recursive Peek path, breadcrumbs, eviction and promotion', () => {
 test('Peek offers Open alongside only for eligible entities and keeps regular promotion', () => {
   const peek = (eligible: string) => renderToStaticMarkup(createElement(PeekStack, {
     peeks: { path: ['route'], move() {}, open() {} },
-    items: [{ entityId: 'route', title: 'Route', traits: [], body: '' }], children: () => null, promote() {},
+    items: [entity('route')], children: () => null, promote() {},
     alongside: (id: string) => id === eligible, openAlongside() {},
   }));
   expect(peek('route')).toContain('Open alongside');
@@ -62,7 +99,7 @@ test('nested Peek tabs retain their own corner close and share a Close all actio
   const path = ['Road', 'Hill'];
   const html = renderToStaticMarkup(createElement(PeekStack, {
     peeks: { path, move() {}, open() {} },
-    items: path.map(title => ({ traits: [], body: '', title, entityId: title })),
+    items: path.map(title => entity(title)),
     children: () => null, promote() {},
   }));
   expect(html.match(/class="card-close"[^>]*aria-label="Close Peek"/g)).toHaveLength(2);
@@ -88,12 +125,4 @@ test('Peek anchors inside the origin-side pane and stays on screen without panes
   const small = peekGeometry({width:320,height:640}, [], origin);
   expect(small.left).toBe(8);
   expect(small.width).toBe(304);
-});
-
-test('Close all accepts Shift+Escape and Alt+Shift+W while plain Escape remains one level', () => {
-  const hit = (event: Partial<KeyboardEvent>) => closeAllShortcut(event as KeyboardEvent);
-  expect(hit({shiftKey:true, key:'Escape'})).toBe(true);
-  expect(hit({altKey:true, shiftKey:true, code:'KeyW'})).toBe(true);
-  expect(hit({key:'Escape',shiftKey:false})).toBe(false);
-  expect(hit({key:'Escape',shiftKey:true,isComposing:true})).toBe(false);
 });

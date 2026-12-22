@@ -1,10 +1,7 @@
-import type { Entity } from '@activity-logger/core';
+import type { GraphEntity } from '@activity-logger/core';
+import { ApiError, getEntity, updateEntityText } from '../api';
 
-export type Note = Pick<Entity, 'entityId' | 'body'> & { revision: number };
-type Disk = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-export type TextDraft = {
-  operationId: string;
-  baseRevision: number;
+type TextDraft = {
   text: string;
   updatedAt: number;
   undo: string[];
@@ -12,8 +9,8 @@ export type TextDraft = {
   typing?: { offset: number; delta: number };
 };
 
-export function changeDraft(note: Note, previous: TextDraft | undefined, text: string, updatedAt = Date.now()): TextDraft {
-  const before = previous?.text ?? note.body;
+export function changeDraft(previous: TextDraft, text: string, updatedAt = Date.now()): TextDraft {
+  const before = previous.text;
   const delta = text.length - before.length;
   let typing: TextDraft['typing'];
   if (Math.abs(delta) === 1) {
@@ -23,12 +20,12 @@ export function changeDraft(note: Note, previous: TextDraft | undefined, text: s
     while (offset < shorter.length && shorter[offset] === longer[offset]) offset++;
     if (shorter.slice(offset) === longer.slice(offset + 1)) typing = { offset, delta };
   }
-  const prior = previous?.typing;
-  const grouped = previous && typing && prior && delta === prior.delta &&
+  const prior = previous.typing;
+  const grouped = typing && prior && delta === prior.delta &&
     (typing.offset === prior.offset + delta || (delta < 0 && typing.offset === prior.offset)) &&
     updatedAt >= previous.updatedAt && updatedAt - previous.updatedAt < 600;
-  return { operationId: crypto.randomUUID(), baseRevision: previous?.baseRevision ?? note.revision, text, updatedAt,
-    typing, redo: [], undo: grouped ? previous.undo : push(previous?.undo ?? [], before) };
+  return { text, updatedAt,
+    typing, redo: [], undo: grouped ? previous.undo : push(previous.undo, before) };
 }
 
 function push(history: string[], value: string) {
@@ -45,59 +42,107 @@ export function moveHistory(draft: TextDraft, direction: 'undo' | 'redo'): TextD
   const text = draft[direction].at(-1);
   if (text === undefined) return draft;
   const opposite = direction === 'undo' ? 'redo' : 'undo';
-  return { ...draft, operationId: crypto.randomUUID(), text, typing: undefined, updatedAt: Date.now(),
+  return { ...draft, text, typing: undefined, updatedAt: Date.now(),
     [direction]: draft[direction].slice(0, -1), [opposite]: push(draft[opposite], draft.text) };
 }
 
-const memory = new Map<string, TextDraft | undefined>();
+const fresh = (text: string): TextDraft => ({ text, undo: [], redo: [], updatedAt: 0 });
 
-function validHistory(stack: unknown) {
-  return Array.isArray(stack) && stack.length <= 50 &&
-    stack.every(value => typeof value === 'string' && value.length <= 131072);
+// Only unsaved edits outlive their card, including a conflict discovered during unmount.
+const pending = new Map<string, ReturnType<typeof editSession>>();
+
+export function discardDraft(id: string) {
+  return pending.get(id)?.discard();
 }
 
-export function draftStore(entityId: string, disk?: Disk) {
-  const key = 'canvas-text-draft:' + entityId;
-  return {
-    temporary: () => memory.has(key),
-    read(): TextDraft | undefined {
-      if (memory.has(key)) return memory.get(key);
-      try {
-        const draft = JSON.parse((disk ?? localStorage).getItem(key) ?? 'null');
-        if (Number.isSafeInteger(draft?.baseRevision) && draft.baseRevision > 0 &&
-          typeof draft.operationId === 'string' && /^[a-f0-9-]{36}$/.test(draft.operationId) &&
-          typeof draft.text === 'string' && draft.text.length <= 131072 && Number.isFinite(draft.updatedAt) &&
-          validHistory(draft.undo) && validHistory(draft.redo)) return draft;
-      } catch { /* Blocked storage or malformed data. */ }
+type TextSource = Pick<GraphEntity, 'id' | 'plain_text' | 'revision'>;
+
+function editSession(entity: TextSource, saved: () => void) {
+  const { id } = entity;
+  let base = entity.plain_text;
+  let revision = entity.revision;
+  let timer: ReturnType<typeof setTimeout>;
+  let discarded = false;
+  const session = {
+    draft: fresh(base), busy: false, error: '', conflict: false,
+    notify: () => {},
+    sync(entity: TextSource) {
+      if (discarded || session.busy || session.error || pending.has(id) ||
+          base !== session.draft.text || entity.revision <= revision) return;
+      base = entity.plain_text;
+      revision = entity.revision;
+      session.draft = fresh(base);
+      session.notify();
     },
-    write(draft: TextDraft) {
-      // Under quota pressure prioritize the current text over older history.
-      for (const depth of [50, 1, 0]) {
-        try {
-          const undo = depth ? draft.undo.slice(-depth) : [];
-          const redo = depth ? draft.redo.slice(-depth) : [];
-          (disk ?? localStorage).setItem(key, JSON.stringify({ ...draft, undo, redo }));
-          memory.delete(key);
-          return true;
-        } catch { /* Retry with less history. */ }
+    discard() {
+      discarded = true;
+      clearTimeout(timer);
+      pending.delete(id);
+      return () => {
+        discarded = false;
+        session.edit(session.draft);
+      };
+    },
+    edit(next: TextDraft) {
+      if (discarded) return;
+      session.draft = next;
+      pending.set(id, session);
+      clearTimeout(timer);
+      timer = setTimeout(() => session.flush(), 400);
+      session.notify();
+    },
+    async flush(mode?: 'overwrite' | 'retry') {
+      clearTimeout(timer);
+      if (discarded || session.busy || (session.error && !mode)) return;
+      let overwrite = mode === 'overwrite';
+      session.busy = true;
+      session.notify();
+      try {
+        // Serialize writes. Edits made during the PUT use its returned revision.
+        while (overwrite || base !== session.draft.text) {
+          const result = await updateEntityText(id, session.draft.text, overwrite ? undefined : revision);
+          revision = result.revision;
+          base = result.plain_text;
+          if (discarded) return;
+          overwrite = false;
+          saved();
+        }
+        session.error = '';
+        session.conflict = false;
+        pending.delete(id);
+      } catch (error) {
+        if (discarded) return;
+        session.conflict = error instanceof ApiError && error.status === 409;
+        session.error = session.conflict ? 'Conflict. The text changed elsewhere.' : 'Could not save text.';
+      } finally {
+        session.busy = false;
+        session.notify();
       }
-      memory.set(key, draft);
-      return false;
     },
-    clear(expected: TextDraft) {
-      const current = this.read();
-      if (current?.operationId !== expected.operationId) return current;
+    async reload() {
+      if (discarded) return;
+      session.busy = true;
+      session.notify();
       try {
-        (disk ?? localStorage).removeItem(key);
-        memory.delete(key);
-      } catch { memory.set(key, undefined); }
+        const latest = await getEntity(id);
+        if (discarded) return;
+        base = latest.plain_text;
+        revision = latest.revision;
+        session.draft = fresh(base);
+        session.error = '';
+        session.conflict = false;
+        pending.delete(id);
+        saved();
+      } catch {
+        session.error = 'Could not reload text.';
+      } finally {
+        session.busy = false;
+        session.notify();
+      }
     },
   };
+  return session;
 }
 
-// Keep redo available in this editor, but never retain a clean snapshot on disk.
-export function persistEdit(store: ReturnType<typeof draftStore>, note: Note, previous: TextDraft | undefined, next: TextDraft) {
-  if (next.text !== note.body) store.write(next);
-  else if (previous) store.clear(previous);
-  return next.text !== note.body;
-}
+export const resumeDraft = (entity: TextSource, saved: () => void) =>
+  pending.get(entity.id) ?? editSession(entity, saved);
