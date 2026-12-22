@@ -1,10 +1,8 @@
 import { peekGeometry } from './peekGeometry';
-import { editing } from '../keys/context';
 import { AlongsideButton } from './Alongside';
 import { CardClose } from './CardClose';
-import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { Summary } from '../goals/goalNavigation';
+import type { Entity } from '@activity-logger/core';
 
 type Action =
   | { close: number }
@@ -74,9 +72,9 @@ export function usePeeks() {
 type StackProps = {
   peeks: Pick<ReturnType<typeof usePeeks>, 'path' | 'move' | 'open'> &
     Partial<Pick<ReturnType<typeof usePeeks>, 'origins' | 'active' | 'select'>>;
-  items: Summary[];
+  items: Entity[];
   promote: (id: string) => void;
-  children: (item: Summary) => ReactNode;
+  children: (item: Entity) => ReactNode;
   alongside?: (id: string) => boolean;
   openAlongside?: (id: string) => void;
 };
@@ -147,9 +145,9 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
     function shortcut(event: KeyboardEvent) {
       if (
         !closeAllShortcut(event) ||
-        editing(event.target) ||
+        (event.target instanceof HTMLElement && (event.target.isContentEditable ||
+          event.target.closest('input,textarea,select,[role=textbox],[role=combobox]'))) ||
         document.querySelector('dialog[open]') ||
-        document.querySelector('.demo-host') ||
         stack.current?.closest('[inert]')
       )
         return;
@@ -172,7 +170,6 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
     <div ref={stack} data-peek-stack="">
       {items.map((item, index) => (
         <section
-          ref={componentRef('peek.panel')}
           key={index + item.entityId}
           className="peek squircle-lg"
           tabIndex={-1}
@@ -232,17 +229,10 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
             {children(item)}
           </div>
           <footer>
-            {(item.kind === 'goal' || item.kind === 'source') && (
-              <button
-                onClick={() => {
-                  peeks.move('promote');
-                  promote(item.entityId);
-                }}
-              >
-                {item.kind === 'goal' ? 'Open Goal' : 'Promote to Center Focus'}
-              </button>
-            )}
-            {item.kind === 'source' && openAlongside && alongside?.(item.entityId) && (
+            <button onClick={() => { peeks.move('promote'); promote(item.entityId); }}>
+              Promote to Center Focus
+            </button>
+            {openAlongside && alongside?.(item.entityId) && (
               <AlongsideButton open={() => openAlongside(item.entityId)} />
             )}
           </footer>

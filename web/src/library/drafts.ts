@@ -1,7 +1,8 @@
-export type Note = { source_id: string; captured_at: string; text: string; revision: number };
+import type { Entity } from '@activity-logger/core';
+
+export type Note = Pick<Entity, 'entityId' | 'body'> & { revision: number };
 type Disk = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 export type TextDraft = {
-  sourceId: string;
   operationId: string;
   baseRevision: number;
   text: string;
@@ -12,7 +13,7 @@ export type TextDraft = {
 };
 
 export function changeDraft(note: Note, previous: TextDraft | undefined, text: string, updatedAt = Date.now()): TextDraft {
-  const before = previous?.text ?? note.text;
+  const before = previous?.text ?? note.body;
   const delta = text.length - before.length;
   let typing: TextDraft['typing'];
   if (Math.abs(delta) === 1) {
@@ -26,7 +27,7 @@ export function changeDraft(note: Note, previous: TextDraft | undefined, text: s
   const grouped = previous && typing && prior && delta === prior.delta &&
     (typing.offset === prior.offset + delta || (delta < 0 && typing.offset === prior.offset)) &&
     updatedAt >= previous.updatedAt && updatedAt - previous.updatedAt < 600;
-  return { operationId: crypto.randomUUID(), sourceId: note.source_id, baseRevision: previous?.baseRevision ?? note.revision, text, updatedAt,
+  return { operationId: crypto.randomUUID(), baseRevision: previous?.baseRevision ?? note.revision, text, updatedAt,
     typing, redo: [], undo: grouped ? previous.undo : push(previous?.undo ?? [], before) };
 }
 
@@ -55,15 +56,15 @@ function validHistory(stack: unknown) {
     stack.every(value => typeof value === 'string' && value.length <= 131072);
 }
 
-export function draftStore(account: string, note: Note, disk?: Disk) {
-  const key = 'canvas-text-draft:' + JSON.stringify([account, note.source_id]);
+export function draftStore(entityId: string, disk?: Disk) {
+  const key = 'canvas-text-draft:' + entityId;
   return {
     temporary: () => memory.has(key),
     read(): TextDraft | undefined {
       if (memory.has(key)) return memory.get(key);
       try {
         const draft = JSON.parse((disk ?? localStorage).getItem(key) ?? 'null');
-        if (draft?.sourceId === note.source_id && Number.isSafeInteger(draft.baseRevision) && draft.baseRevision > 0 &&
+        if (Number.isSafeInteger(draft?.baseRevision) && draft.baseRevision > 0 &&
           typeof draft.operationId === 'string' && /^[a-f0-9-]{36}$/.test(draft.operationId) &&
           typeof draft.text === 'string' && draft.text.length <= 131072 && Number.isFinite(draft.updatedAt) &&
           validHistory(draft.undo) && validHistory(draft.redo)) return draft;
@@ -94,17 +95,9 @@ export function draftStore(account: string, note: Note, disk?: Disk) {
   };
 }
 
-export function snapshot(note: Note, draft: TextDraft) {
-  return {
-    operation_id: draft.operationId, source_version: draft.operationId,
-    source_id: note.source_id, captured_at: note.captured_at,
-    text: draft.text, base_revision: draft.baseRevision,
-  };
-}
-
 // Keep redo available in this editor, but never retain a clean snapshot on disk.
 export function persistEdit(store: ReturnType<typeof draftStore>, note: Note, previous: TextDraft | undefined, next: TextDraft) {
-  if (next.text !== note.text) store.write(next);
+  if (next.text !== note.body) store.write(next);
   else if (previous) store.clear(previous);
-  return next.text !== note.text;
+  return next.text !== note.body;
 }

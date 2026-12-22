@@ -61,7 +61,6 @@
   animation: none;
   transition: width 220ms cubic-bezier(.2,.8,.2,1), opacity var(--dur-med) var(--ease-standard);
 }
-.workspace-dialog[data-suspended], .workspace-dialog[data-suspended]::backdrop { opacity: 0; }
 body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-trigger {
   opacity: 0;
   pointer-events: none;
@@ -125,7 +124,6 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 }
 .palette-body {
   --panel-inset: calc(var(--radius-xl) - var(--radius-md));
-  --text-inset: 20px;
   border-radius: var(--radius-xl);
   /* Paint the hairline inside the inset without shifting the corner centers. */
   border: 0;
@@ -138,16 +136,11 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
   transition: height 190ms var(--ease-out-expo);
 }
 .palette-content { display: flow-root; padding: var(--panel-inset); }
-.palette-content:has(> .lesson-list, > p) { padding: var(--text-inset); }
-.palette-content > p, .lesson-list > p:first-child { margin: 0; }
-.lesson-list > p:first-child { text-box: trim-start cap alphabetic; }
 .palette-empty {
   color: var(--text-secondary);
   padding: 12px;
   text-align: center;
 }
-.workspace-dialog:has(> .palette-head[data-page=features]) { --palette-width: 720px; }
-.workspace-dialog:has(> .palette-head[data-page=shortcuts]) { --palette-width: 840px; }
 .palette-head {
   display: flex;
   align-items: center;
@@ -158,15 +151,6 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 }
 .palette-head > button { padding-inline: 6px; }
 .palette-head > strong { padding-inline: 14px; line-height: 32px; }
-.palette-head .palette-help {
-  margin-left: auto;
-  height: 100%;
-  width: auto;
-  aspect-ratio: 1;
-  padding: 0;
-  color: var(--text-secondary);
-}
-.palette-help[aria-pressed=true] { color: var(--text-primary); background: var(--bg-active); }
 .palette-tabs {
   align-self: stretch;
   border-radius: var(--radius-pill);
@@ -222,7 +206,6 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 }
 [role=option]:hover { background: var(--bg-hover); }
 [role=option]:is([aria-selected=true],[data-checked=true],:active) { background: var(--bg-active); }
-.result-group { padding: 9px 12px 4px; color: var(--text-secondary); font-size: 12px; font-weight: 600; letter-spacing: .01em; }
 [role=option] kbd { flex: none; }
 .option-text { flex: 1; min-width: 0; }
 .option-text span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -230,9 +213,6 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
 .option-text small { display: block; }
 .check { display: inline-flex; justify-content: center; width: 20px; flex: none; }
 [role=option] button { padding: 5px; font-size: 12px; color: var(--text-secondary); }
-.key-guide { position: sticky; bottom: 0; background: var(--bg-elevated); display: flex; flex-wrap: wrap; gap: 6px 14px; padding: 10px 8px 0; }
-.key-guide:empty { display: none; }
-.key-guide span { display: inline-flex; align-items: center; gap: 5px; }
 @media (max-width: 440px) {
   .palette-head { font-size: 13px; }
   .workspace-dialog [role=option] { gap: 3px; padding-inline: 8px; }
@@ -265,7 +245,6 @@ body:has(dialog[aria-label="Command palette"][open]) .palette-entry .palette-tri
   transition: opacity var(--dur-fast) var(--ease-out-expo), transform var(--dur-fast) var(--ease-out-expo);
 }
 .status-pill:is(:hover,:focus-visible) + [role=tooltip] { opacity: 1; transform: none; }
-.storage-error { position: fixed; bottom: 60px; left: 16px; background: var(--bg-surface); }
 @keyframes appear { from { opacity: 0; transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) {
   .workspace-dialog { animation: none; }

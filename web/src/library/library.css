@@ -1,52 +1,7 @@
-.library-login {
-  grid-row: 1 / -1;
-  place-self: center;
-  width: min(360px, 100vw - 40px);
-  max-height: 100dvh;
-  overflow: auto;
-  padding: 24px 4px;
-}
-.library-login h1 { font-size: 26px; line-height: 1.25; }
-.library-login p, .library-login label:has(input[type=checkbox]) { color: var(--text-secondary); }
-.library-form, .library-source { overflow-wrap: anywhere; }
-.library-form fieldset { min-width: 0; border: none; padding: 0; margin: 0; }
-.library-form label { display: block; margin-block: 14px; }
-.library-form label:has(input[type=checkbox]) { display: flex; gap: 10px; align-items: start; line-height: 22px; }
-.library-form :is(input:not([type=checkbox],[type=file]), textarea, select) {
-  display: block;
-  width: 100%;
-  min-width: 0;
-  margin-top: 5px;
-  padding: 9px 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
-}
-.library-form textarea { resize: vertical; font-size: 16px; }
-.library-form select { max-width: 360px; min-height: 41px; }
-.library-form option { line-height: 28px; }
-.library-form input[type=checkbox] { flex: none; margin: 3px 0; width: 16px; height: 16px; accent-color: var(--text-primary); }
-.library-form summary, .source-details > summary { color: var(--text-secondary); margin: 14px 0; width: fit-content; }
-.library-form summary:hover, .source-details > summary:hover { color: var(--text-primary); }
-.library-form .file-picker { position: relative; display: inline-flex; align-items: center; min-height: 34px; padding: 6px 12px; margin-bottom: 0; border-radius: var(--radius-pill); background: var(--bg-subtle); }
-.file-picker:hover { background: var(--bg-hover); }
-.file-picker:has(:focus-visible) { outline: var(--focus-outline); outline-offset: 0; }
-.file-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
-.library-form .candy-sticker { display: grid; width: 34px; }
-.create-kinds { margin-bottom: 14px; }
-.create-kinds button { min-height: 34px; border-radius: var(--radius-pill); }
-.create-kinds button[aria-pressed=true] { font-weight: 600; }
-.source-media :is(img, audio) { width: 100%; max-height: 42dvh; object-fit: contain; margin-block: 12px; }
-.source-links { display: grid; justify-items: start; gap: 6px; margin-bottom: 1rem; }
-.source-links button { min-width: 0; max-width: 100%; text-align: left; justify-content: start; padding-inline: 6px; margin-left: -6px; }
-.source-links h3 { line-height: 1.4; }
-.source-details > summary { padding-block: 4px; }
-.source-details { font-size: 13px; }
-.source-details small { display: block; }
 .inline-editor { margin-bottom: 16px; }
 .page-text { display: block; position: relative; font: 16px/1.75 var(--font-sans); }
 h2 .page-text { font: inherit; }
-.page-text > span, .page-text > textarea, .quick-create .page-text > textarea {
+.page-text > span, .page-text > textarea {
   display: block;
   width: 100%;
   font: inherit;
@@ -84,18 +39,6 @@ h2 .page-text { font: inherit; }
 }
 .note-tools button { flex: none; font-size: 12px; border-radius: inherit; padding-inline: 8px; }
 .note-tools button:nth-child(3):enabled { font-weight: 600; color: var(--text-primary); }
-.workspace-dialog[aria-label="Quick Create"] { padding: 22px 24px; }
-.quick-create .page-text { margin: 10px 34px 8px 0; }
-.quick-create .page-text > textarea {
-  min-height: min(6lh, 38dvh);
-  max-height: 48dvh;
-  overflow: auto;
-  transition: height 130ms ease;
-}
-.quick-create .page-text { overflow: clip; }
-.quick-create .file-picker { margin: 4px 0; }
-.quick-create details { margin: 10px 0 18px; }
-.quick-create .primary { float: right; }
 .flat-select { margin: 14px 0; }
 .flat-select > span { font-size: 12px; color: var(--text-secondary); }
 .flat-select button { display: flex; width: 100%; justify-content: space-between; text-align: left; }
@@ -112,6 +55,3 @@ h2 .page-text { font: inherit; }
 }
 .flat-menu [role=option] { overflow-wrap: anywhere; min-height: 34px; }
 .flat-menu [data-highlight=true] { background: var(--bg-hover); }
-@media (prefers-reduced-motion: reduce) {
-  .quick-create .page-text > textarea { transition: none; }
-}

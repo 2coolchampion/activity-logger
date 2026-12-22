@@ -1,9 +1,6 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { summaries } from '../src/goals/goalNavigation';
 import { expect, test } from 'vitest';
-import { prepareAuthorizedCanvasItems } from '@activity-logger/core/layout';
-import { readPrivacy, togglePrivacy } from '../src/canvas/privacy';
 import { initialState as empty, navigate, escapeLayer } from '../src/canvas/navigation';
 import { peekGeometry } from '../src/canvas/peekGeometry';
 import { peekPath, PeekStack, closeAllShortcut } from '../src/canvas/PeekStack';
@@ -20,15 +17,14 @@ test('promotion replaces only the active center, alongside needs space', () => {
   expect(next.focusIds).toEqual(['map', 'route']);
   const right = navigate(next, { type: 'promote', id: 'route' });
   expect(navigate(right, { type: 'promote', id: 'counter' }).focusIds).toEqual(['map', 'counter']);
-  expect(navigate(empty, { type: 'remote', ids: ['map', 'route'] })).toEqual(right);
 });
 
 test('withdrawal and refresh never refill closed slots', () => {
   const pair = navigate(initialState, { type: 'alongside', id: 'route' });
-  const remaining = navigate(pair, { type: 'privacy', allowed: ['field'] });
+  const remaining = navigate(pair, { type: 'restrict', allowed: ['field'] });
   expect(remaining).toEqual(initialState);
   const closed = navigate(remaining, { type: 'close', id: 'field' });
-  expect(navigate(closed, { type: 'privacy', allowed: ['field'] })).toEqual(empty);
+  expect(navigate(closed, { type: 'restrict', allowed: ['field'] })).toEqual(empty);
 });
 
 test('Escape only closes the top layer and skips hidden centers during search', () => {
@@ -51,63 +47,10 @@ test('recursive Peek path, breadcrumbs, eviction and promotion', () => {
   expect(peekPath(path, 'promote')).toEqual([]);
 });
 
-function tabStorage() {
-  return {
-    getItem(key: string): string | null { return Reflect.get(this, key) ?? null; },
-    setItem(key: string, value: string) { Reflect.set(this, key, value); },
-    removeItem(key: string) { Reflect.deleteProperty(this, key); },
-  };
-}
-
-test.each([false, true])('canvas persists privacy without losing legacy pending edits (pending=%s)', pending => {
-  const tab = tabStorage();
-  const queue = 'tenant:expiry:entity:primary';
-  if (pending) tab.setItem(queue, '[[123]]');
-  tab.setItem('text-selection', 'private');
-  const storage = () => tab;
-  expect(togglePrivacy(readPrivacy(storage), 'streamer', () => {}, storage)).toBe(true);
-  expect(readPrivacy(storage).streamer).toBe(true);
-  expect(tab.getItem('text-selection')).toBeNull();
-  expect(tab.getItem(queue)).toBe(pending ? '[[123]]' : null);
-  expect(togglePrivacy(readPrivacy(storage), 'streamer', () => {}, storage)).toBe(true);
-  expect(readPrivacy(storage).streamer).toBe(false);
-});
-
-test.each(['streamer', 'narrow'] as const)('%s redacts before a failing tab write', key => {
-  const tab = tabStorage();
-  const events: string[] = [];
-  tab.setItem = () => {
-    events.push('write');
-    throw new DOMException('Storage full', 'QuotaExceededError');
-  };
-  const storage = () => tab;
-  const saved = togglePrivacy(readPrivacy(storage), key, ({ streamer, narrow }) => {
-    const safe = prepareAuthorizedCanvasItems([{
-      kind: 'note', entityId: 'note', title: 'Note', traits: [], body: 'JuniperQuay', updatedAtMs: null,
-      spans: [{ startUtf16: 0, endUtf16: 11, startUnicode: 0, endUnicode: 11, spanId: 's', label: '#secret', isSecret: true }],
-    }], {
-      streamerMode: streamer, scopes: narrow ? ['graph:read'] : ['graph:read', 'graph:read-secret'],
-    });
-    expect(JSON.stringify(safe)).not.toMatch(/JuniperQuay/);
-    expect(safe[0].body).toContain('[REDACTED]');
-    events.push('redacted');
-  }, storage);
-  expect(saved).toBe(false);
-  expect(events).toEqual(['redacted', 'write']);
-});
-
-test('inaccessible tab storage starts masked and narrowed', () => {
-  expect(readPrivacy(() => { throw new DOMException('Denied', 'SecurityError'); }))
-    .toEqual({ streamer: true, narrow: true });
-});
-
-test('Peek offers Open alongside only for eligible sources and keeps regular promotion', () => {
-  const cards = prepareAuthorizedCanvasItems([{
-    kind: 'note', entityId: 'route', title: 'Route', traits: [], body: '', updatedAtMs: null, spans: [],
-  }], { streamerMode: false, scopes: ['graph:read'] });
+test('Peek offers Open alongside only for eligible entities and keeps regular promotion', () => {
   const peek = (eligible: string) => renderToStaticMarkup(createElement(PeekStack, {
     peeks: { path: ['route'], move() {}, open() {} },
-    items: [...summaries(cards).values()], children: () => null, promote() {},
+    items: [{ entityId: 'route', title: 'Route', traits: [], body: '' }], children: () => null, promote() {},
     alongside: (id: string) => id === eligible, openAlongside() {},
   }));
   expect(peek('route')).toContain('Open alongside');
@@ -119,7 +62,7 @@ test('nested Peek tabs retain their own corner close and share a Close all actio
   const path = ['Road', 'Hill'];
   const html = renderToStaticMarkup(createElement(PeekStack, {
     peeks: { path, move() {}, open() {} },
-    items: path.map(title => ({ kind: 'text' as const, title, entityId: title })),
+    items: path.map(title => ({ traits: [], body: '', title, entityId: title })),
     children: () => null, promote() {},
   }));
   expect(html.match(/class="card-close"[^>]*aria-label="Close Peek"/g)).toHaveLength(2);

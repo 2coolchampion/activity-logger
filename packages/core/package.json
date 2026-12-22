@@ -5,36 +5,18 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./actions": "./src/actions/index.ts",
-    "./actions/entities": "./src/actions/entities.ts",
-    "./scopes": "./src/scopes.ts",
-    "./presence": "./src/presence/index.ts",
     "./layout": "./src/layout/index.ts",
-    "./workspace": "./src/workspace/index.ts",
-    "./containers": "./src/containers/index.ts",
-    "./views": "./src/views/index.ts",
-    "./sync": "./src/sync-protocol.ts",
-    "./secret-redaction": "./src/secret-redaction.ts",
-    "./text-stream-model": "./src/text-stream-protocol.ts",
-    "./cli": "./src/cli/index.ts",
-    "./actions/schemas": "./src/actions/schemas.ts",
-    "./scope-key": "./src/scope-key.ts",
-    "./schema-validator": "./src/schema-validator.ts",
-    "./actions/traits": "./src/actions/traits.ts",
-    "./actions/edges": "./src/actions/edges.ts",
-    "./actions/graph-read": "./src/actions/graph-read.ts"
+    "./secret-redaction": "./src/secret-redaction.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@activity-logger/text-stream": "0.1.0",
-    "zod": "4.6.7"
+    "@activity-logger/text-stream": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "fast-check": "4.11.0",
     "typescript": "5.9.3",
     "vitest": "5.1.2"
   }

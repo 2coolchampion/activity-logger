@@ -5,7 +5,7 @@ export interface CanvasState {
   mode: 'focus' | 'search-cluster';
 }
 export const initialState: CanvasState = { focusIds: [], activeId: null, mode: 'focus', query: '' };
-type Action = { type: 'remote'; ids: string[] } | { type: 'privacy' | 'restrict'; allowed: string[] } |
+export type Action = { type: 'restrict'; allowed: string[] } |
   { type: 'query'; value: string } | { type: 'escape' } |
   { type: 'activate' | 'promote' | 'alongside' | 'close'; id: string };
 
@@ -19,16 +19,11 @@ export function escapeLayer(state: CanvasState, overlay: boolean, depth: number)
 export function navigate(state: CanvasState, action: Action): CanvasState {
   const { focusIds, activeId } = state;
   switch (action.type) {
-    case 'remote': {
-      const ids = [...new Set(action.ids)].slice(0, 2);
-      return { ...initialState, focusIds: ids, activeId: ids.at(-1) ?? null };
-    }
     case 'restrict':
-    case 'privacy':
     case 'close': {
       const ids = 'id' in action ? focusIds.filter(id => id !== action.id)
         : focusIds.filter(id => action.allowed.includes(id));
-      return { ...(action.type === 'privacy' ? initialState : state), focusIds: ids,
+      return { ...state, focusIds: ids,
         activeId: activeId && ids.includes(activeId) ? activeId : ids[0] ?? null };
     }
     case 'query':
