@@ -1,10 +1,8 @@
 import { createPortal } from 'react-dom';
 import { PageText } from './PageText';
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ActionConflictError } from '@activity-logger/core';
-import type { Library } from './LibraryGate';
-import { changeDraft, draftStore, moveHistory, persistEdit, snapshot, type Note, type TextDraft } from './drafts';
-import { failure } from './client';
+import { changeDraft, draftStore, moveHistory, persistEdit, type Note, type TextDraft } from './drafts';
+import './library.css';
 
 type Stroke = Pick<KeyboardEvent, 'key'> &
   Partial<Pick<KeyboardEvent, 'isComposing' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>>;
@@ -19,19 +17,17 @@ export function editorCommand(event: Stroke) {
   } else if (key === 'escape') return 'exit';
 }
 
-export function InlineEditor({ library, note, heading }: { library: Library; note: Note; heading: string }) {
-  const [store] = useState(() => {
-    // Keep drafts through session renewal, scoped to the same owner and access policy.
-    const [tenant, , actor, policy] = JSON.parse(library.session);
-    return draftStore(JSON.stringify([tenant, actor, policy]), note);
-  });
+export function InlineEditor({ note, heading, onSave }: {
+  note: Note; heading: string; onSave: (text: string, baseRevision: number) => Promise<void>;
+}) {
+  const [store] = useState(() => draftStore(note.entityId));
   const [draft, setDraft] = useState(store.read);
   const [card, setCard] = useState<HTMLElement | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
 
   const field = useRef<HTMLTextAreaElement>(null);
-  const dirty = !!draft && draft.text !== note.text;
+  const dirty = !!draft && draft.text !== note.body;
   const changed = dirty && draft.baseRevision !== note.revision;
   useLayoutEffect(() => {
     setCard(field.current!.closest<HTMLElement>('.center'));
@@ -39,16 +35,8 @@ export function InlineEditor({ library, note, heading }: { library: Library; not
   useLayoutEffect(() => {
     if (draft && !dirty) store.clear(draft);
   }, [store, dirty, draft]);
-  const text = draft?.text ?? note.text;
-  const ready =
-    library.online &&
-    library.actions.includes('import_text') &&
-    !!library.workspace &&
-    !library.refreshing &&
-    !busy &&
-    !changed &&
-    dirty &&
-    !!text.trim();
+  const text = draft?.text ?? note.body;
+  const ready = !busy && !changed && dirty && !!text.trim();
 
   function update(next: TextDraft) {
     setDraft(next);
@@ -71,18 +59,13 @@ export function InlineEditor({ library, note, heading }: { library: Library; not
   }
 
   async function save() {
-    if (!ready || !draft || library.expires <= Date.now()) return;
+    if (!ready || !draft) return;
     setBusy(true);
     try {
-      // Revalidate session, permission partition and replica epoch immediately before writing.
-      await library.workspaceClient(library.workspace!.partition).invoke('import_text', snapshot(note, draft));
+      await onSave(draft.text, draft.baseRevision);
       exit(true);
-      library.refresh();
-    } catch (error) {
-      if (error instanceof ActionConflictError) {
-        setMessage('Conflict. Review the latest revision before retrying.');
-        library.refresh();
-      } else setMessage(failure(error));
+    } catch {
+      setMessage('Could not save this draft.');
     } finally {
       setBusy(false);
     }
@@ -111,7 +94,7 @@ export function InlineEditor({ library, note, heading }: { library: Library; not
         else history(command);
       }}
     >
-      {heading === note.text ? (
+      {heading === note.body ? (
         <h2>{page}</h2>
       ) : (
         <>
@@ -146,7 +129,7 @@ export function InlineEditor({ library, note, heading }: { library: Library; not
       {changed && (
         <div role="alert">
           Conflict. Latest revision {note.revision}
-          <p className="protected">{note.text}</p>
+          <p className="protected">{note.body}</p>
           <button
             disabled={busy}
             onClick={() =>
@@ -163,7 +146,6 @@ export function InlineEditor({ library, note, heading }: { library: Library; not
           </button>
         </div>
       )}
-      {dirty && !library.online && <small>Offline. Reconnect to save.</small>}
       {message && !changed && <p role="alert">{message}</p>}
       {dirty && store.temporary() && <small role="status">Storage unavailable. Copy before reloading.</small>}
     </div>

@@ -1,5 +1,4 @@
 import { Icon } from '../Icon';
-import { componentRef } from '../learn/registry';
 import { useLayoutEffect, useRef } from 'react';
 import './CardClose.css';
 
@@ -30,8 +29,8 @@ function obstructed(scroller: HTMLElement, button: HTMLButtonElement, ...boxes: 
   return !!tree.nextNode();
 }
 
-export function CardClose({ title, label, close, panel = false, targetRef }: {
-  title: string; label?: string; close: () => void; panel?: boolean; targetRef?: ReturnType<typeof componentRef>;
+export function CardClose({ title, label, close, panel = false }: {
+  title: string; label?: string; close: () => void; panel?: boolean;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const callback = useRef(close);
@@ -130,11 +129,7 @@ export function CardClose({ title, label, close, panel = false, targetRef }: {
     mutation.observe(scroller, { subtree: true, attributes: true, characterData: true, childList: true });
     return () => { controller.abort(); resize.disconnect(); mutation.disconnect(); };
   }, [panel]);
-  return <button type="button" data-panel={panel || undefined} ref={el => {
-    ref.current = el;
-    if (panel) return targetRef?.(el);
-    return componentRef('canvas.close', button => button.hasAttribute('data-reveal') ? 'visible' : 'hidden')(el);
-  }} className="card-close" aria-label={label ?? 'Close ' + title}
+  return <button type="button" data-panel={panel || undefined} ref={ref} className="card-close" aria-label={label ?? 'Close ' + title}
     onPointerDown={event => { touch.current = panel && event.pointerType === 'touch'; }}
     onClick={event => { if (!event.detail || touch.current) close(); }}>
     <Icon name="close" />

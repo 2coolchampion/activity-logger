@@ -43,7 +43,6 @@
 .card-scroll h2 { margin: 0 24px 16px 0; }
 .protected { white-space: pre-wrap; margin: 0 0 16px; }
 .card-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: auto; font-size: 12px; color: var(--text-secondary); }
-.card-meta .candy-sticker, .card-sticker .candy-sticker { width: 30px; }
 .card-close:focus-visible { z-index: 2; }
 .touch-close { display: none; }
 @media (any-pointer: coarse), (hover: none) { .touch-close { display: block; } }
@@ -73,7 +72,6 @@
   text-overflow: ellipsis;
   flex: none;
 }
-.canvas-tile.card > .tile-open > small { padding-right: 26px; }
 .canvas-tile strong { font-size: 15px; }
 .canvas-tile:not(.center) > .tile-open :is(span,strong) {
   display: -webkit-box;
@@ -88,8 +86,6 @@
 .canvas-tile[data-slot=cluster] > .tile-open span { font-size: 13px; }
 .canvas-tile[data-slot=list] > .tile-open { flex-direction: row; align-items: center; gap: 10px; }
 .canvas-tile[data-slot=list] > .tile-open strong { -webkit-line-clamp: 1; }
-.canvas-tile.candy > .tile-open { justify-content: center; align-items: center; padding: 4px; }
-.card-sticker { position: absolute; top: 4px; right: 6px; pointer-events: none; }
 [data-peek-stack] { position: fixed; z-index: 100; }
 .peek {
   position: relative;
@@ -107,7 +103,7 @@
 .peek-content { overflow: auto; overscroll-behavior: contain; flex: 1; }
 .peek footer { display:flex; gap: 4px; align-items:center; justify-content:space-between; padding-top: 6px; }
 .peek .card-close { z-index: 2; }
-.peek header, .workspace-dialog > header, .fixture-panel header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.peek header, .workspace-dialog > header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .peek header > div { display: flex; align-items: center; padding: 2px; overflow: auto; white-space: nowrap; color: var(--text-secondary); }
 .peek header > div button { flex: none; padding: 5px 6px; }
 .peek header [role=tab] { max-width: 15ch; overflow: hidden; text-overflow: ellipsis; display: block; }
@@ -115,9 +111,6 @@
 .peek h2 { margin: 14px 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (prefers-reduced-motion: reduce) { .canvas-tile { transition: none; } }
-.canvas-stage[inert] { visibility: hidden; }
-.palette-entry[data-workflow=true] { z-index: 12; left: auto; right: 16px; transform: none; }
-.palette-entry[data-workflow=true] .palette-trigger { width: min(36vw, 340px); box-shadow: var(--shadow-floating); }
 
 .canvas-tile.center { corner-shape: round; }
 .canvas-tile.center:has(> .panel-handles) { overflow: visible; }
@@ -180,6 +173,3 @@
 }
 .canvas-tile.card:has(.open-alongside) .tile-open { padding-bottom: 32px; }
 .canvas-tile.preview:has(.open-alongside) .tile-open { padding-right: 29px; }
-.canvas-tile.candy:has(.open-alongside) .tile-open { align-items: start; padding-right: 26px; }
-.canvas-tile.candy .candy-sticker { max-width: 100%; }
-.canvas-tile.candy .open-alongside { bottom: 50%; transform: translateY(50%); right: 2px; }

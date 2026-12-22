@@ -1,24 +1,24 @@
 import { stabilizePeriphery } from './hysteresis.ts';
-import type { LayoutEngine, LayoutInput, LayoutPlacement, RankedCandidate } from './types.ts';
+import type { LayoutEngine, LayoutInput, LayoutPlacement, Candidate } from './types.ts';
 
 const gap = 14;
 type Box = Omit<LayoutPlacement, 'entityId' | 'order'>;
 
-function centerBoxes(items: RankedCandidate[], width: number, height: number, ch: number) {
+function centerBoxes(items: Candidate[], width: number, height: number, ch: number) {
   const available = Math.max(0, width - gap * Math.max(0, items.length - 1));
-  const minimums = items.map(item => item.kind === 'note' ? 60 * ch
-    : Math.max(item.minWidth ?? 0, (item.minHeight ?? 0) * (item.aspectRatio ?? 1)));
+  const minimums = items.map(item => item.aspectRatio == null ? 60 * ch
+    : Math.max(item.minWidth ?? 0, (item.minHeight ?? 0) * item.aspectRatio));
   const reserved = minimums.reduce((sum, min) => sum + min, 0);
-  const notes = items.filter(item => item.kind === 'note').length;
+  const flexible = items.filter(item => item.aspectRatio == null).length;
   const extra = Math.max(0, available - reserved) / Math.max(1, items.length);
-  // Keep app inputs operable even if that requires horizontal scrolling.
-  const noteWidth = reserved > available && notes
-    ? Math.max(Math.min(120, available / notes), 60 * ch + (available - reserved) / notes)
+  // Honor minimum dimensions even if that requires horizontal scrolling.
+  const flexWidth = reserved > available && flexible
+    ? Math.max(Math.min(120, available / flexible), 60 * ch + (available - reserved) / flexible)
     : Math.min(66 * ch, 60 * ch + extra);
   const boxes = items.map((item, i) => {
     const min = minimums[i]!;
-    if (item.kind === 'note') return { width: noteWidth, height };
-    const ratio = item.aspectRatio ?? 1;
+    if (item.aspectRatio == null) return { width: flexWidth, height };
+    const ratio = item.aspectRatio;
     const w = Math.max(min, Math.min(height * ratio, min + extra));
     return { width: w, height: w / ratio };
   });
@@ -31,7 +31,7 @@ function centerBoxes(items: RankedCandidate[], width: number, height: number, ch
   });
 }
 
-// Fill two mirrored rails from the middle out. Reserve the outer strip for Candy.
+// Fill two mirrored rails from the middle out.
 function rails(space: number, width: number, height: number, railOnly: boolean): Box[] {
   const slots: Box[] = [];
   function column(offset: number, w: number, h: number, lod: Box['lod'], z: number) {
@@ -49,17 +49,11 @@ function rails(space: number, width: number, height: number, railOnly: boolean):
         slots.push({ x, y, width: w, height: h, lod, z, slot: 'periphery' });
     }
   }
+  const w = Math.min(space, 250);
   if (space < 52) return slots;
   if (railOnly) column(0, Math.min(space, 210), 80, 'preview', 2);
-  else {
-    const outer = space >= 242 ? 88 : 0;
-    const inner = Math.min(250, space - outer);
-    if (inner >= 154 && height >= 148) {
-      column(space - inner, inner, 148, 'card', 3);
-    } else if (inner >= 104 && height >= 84) column(space - inner, inner, 84, 'preview', 2);
-    else column(0, Math.min(84, space), 54, 'candy', 1);
-    if (outer && height >= 84) column(space - inner - outer, outer - gap, 54, 'candy', 1);
-  }
+  else if (w >= 154 && height >= 148) column(space - w, w, 148, 'card', 3);
+  else if (w >= 104) column(space - w, w, 84, 'preview', 2);
   return slots.sort((a, b) => b.z - a.z);
 }
 
@@ -87,7 +81,7 @@ function engine(engineId: string, railOnly: boolean): LayoutEngine {
     const { viewport, mode } = input;
     const padding = Math.max(0, Math.min(viewport.padding ?? 16, viewport.width / 4, viewport.height / 4));
     const width = viewport.width - 2 * padding, height = viewport.height - 2 * padding;
-    const candidates = new Map(input.rankedCandidates.map(item => [item.entityId, item]));
+    const candidates = new Map(input.candidates.map(item => [item.entityId, item]));
     const focusIds = [...new Set(input.focusIds)].filter(id => candidates.has(id))
       .slice(0, Math.min(2, Math.max(1, input.maxFocusSlots ?? 2)));
     const placements: LayoutPlacement[] = [];

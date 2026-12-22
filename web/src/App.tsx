@@ -1,12 +1,7 @@
-import CanvasWorkspace from './canvas/CanvasWorkspace';
-import LibraryGate from './library/LibraryGate';
+import './canvas/canvas.css';
 
 export default function App() {
-  return (
-    <main className="canvas-shell">
-      <LibraryGate>{library =>
-        <CanvasWorkspace key={library.session} library={library} />
-      }</LibraryGate>
-    </main>
-  );
+  return <main className="canvas-shell">
+    <h1 style={{ placeSelf: 'center' }}>Activity Logger</h1>
+  </main>;
 }

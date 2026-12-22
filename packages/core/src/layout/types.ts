@@ -1,17 +1,10 @@
 export type LayoutMode = 'focus' | 'search-cluster' | 'compact-list';
 export interface Candidate {
   entityId: string;
-  kind: 'note' | 'mini-app';
   aspectRatio?: number;
   minWidth?: number;
   minHeight?: number;
   updatedAtMs?: number | null;
-  pinned?: boolean;
-  fresh?: boolean;
-  similarity?: number;
-}
-export interface RankedCandidate extends Candidate {
-  score: number;
 }
 export interface SearchTraitCluster {
   key: string;
@@ -27,7 +20,7 @@ export interface LayoutPlacement {
   z: number;
   width: number;
   height: number;
-  lod: 'focus' | 'card' | 'preview' | 'candy';
+  lod: 'focus' | 'card' | 'preview';
   slot: 'center' | 'periphery' | 'cluster' | 'list';
   groupKey?: string;
   order: number;
@@ -39,17 +32,12 @@ export interface LayoutResult {
   focusIds: readonly string[];
   overflowIds: readonly string[];
 }
-export interface HysteresisConfig {
-  bonus?: number;
-  swapThreshold?: number;
-}
 export interface LayoutInput {
   viewport: { width: number; height: number; chPx?: number; padding?: number };
   focusIds: readonly string[];
-  rankedCandidates: readonly RankedCandidate[];
+  candidates: readonly Candidate[];
   mode: LayoutMode;
   previousLayout?: LayoutResult | null;
-  hysteresis?: HysteresisConfig;
   maxFocusSlots?: number;
   searchClusters?: readonly SearchTraitCluster[];
   compactBuckets?: readonly CompactDateBucket[];
