@@ -78,6 +78,7 @@ jobs:
       - run: npm ci
       - run: npm run check:text-stream && npm run test:text-stream
       - run: npm run check:core && npm run test:core
+      - run: npm run check:server && npm run test:server
 
   browser:
     needs: changes

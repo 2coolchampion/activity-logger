@@ -33,3 +33,35 @@ export function neighbors(id: string, entities: readonly Entity[], edges: readon
   }
   return entities.filter(item => ids.has(item.entityId)).sort(compareEntities);
 }
+
+export type EntityTraits = Record<string, unknown>;
+export interface BlobMetadata { id: string; name: string; mime: string; size: number }
+export interface GraphEntity {
+  id: string;
+  title: string;
+  traits: EntityTraits;
+  is_root: boolean;
+  blob: BlobMetadata | null;
+  plain_text: string;
+  revision: number;
+  created_at: number;
+  updated_at: number;
+  last_opened_at: number | null;
+}
+export interface GraphEdge {
+  id: string;
+  source_id: string;
+  target_id: string;
+  relation: string;
+  created_at: number;
+}
+export interface LinkedGraphEntity {
+  edge_id: string;
+  relation: string;
+  edge_created_at: number;
+  entity: GraphEntity;
+}
+export interface GraphEntityDetail extends GraphEntity {
+  children: LinkedGraphEntity[];
+  backlinks: LinkedGraphEntity[];
+}
