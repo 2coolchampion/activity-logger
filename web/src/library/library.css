@@ -1,57 +1,48 @@
-.inline-editor { margin-bottom: 16px; }
-.page-text { display: block; position: relative; font: 16px/1.75 var(--font-sans); }
-h2 .page-text { font: inherit; }
-.page-text > span, .page-text > textarea {
-  display: block;
-  width: 100%;
-  font: inherit;
-  letter-spacing: inherit;
+.card-scroll { gap: 14px; }
+.card-scroll ::placeholder { color: var(--text-muted); }
+.card-scroll :is(input, textarea, select) {
+  min-width: 0;
+  background: transparent;
+  border: 1px solid var(--border-hairline);
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+}
+.card-scroll .entity-title {
+  width: calc(100% - 36px);
+  font-size: 23px;
+  letter-spacing: -.03em;
+  font-weight: 600;
+  padding: 2px 0;
+  border-color: transparent;
+}
+.card-scroll textarea, .preview-text {
+  font: 16px/1.65 var(--font-sans);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  outline: none;
-  border-radius: 0;
-  background: transparent;
-  resize: none;
-  caret-color: var(--accent-focus);
 }
-.page-text > span { position: absolute; visibility: hidden; pointer-events: none; }
-.page-text > span::after { content: attr(data-copy) "\200B"; }
-.page-text > textarea { height: var(--page-height, 1lh); overflow: hidden; }
-.card-scroll:has(.inline-editor) { padding-bottom: 56px; }
-.note-tools {
-  position: absolute;
-  left: 50%;
-  bottom: 10px;
-  transform: translateX(-50%);
-  display: flex;
-  max-width: calc(100% - 16px);
-  overflow: auto;
-  padding: 4px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--bg-elevated) 82%, transparent);
-  backdrop-filter: blur(18px);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-floating);
-  color: var(--text-secondary);
+.card-scroll textarea {
+  field-sizing: content;
+  min-height: 9lh;
+  resize: vertical;
+  padding: 4px 0;
+  border-color: transparent;
 }
-.note-tools button { flex: none; font-size: 12px; border-radius: inherit; padding-inline: 8px; }
-.note-tools button:nth-child(3):enabled { font-weight: 600; color: var(--text-primary); }
-.flat-select { margin: 14px 0; }
-.flat-select > span { font-size: 12px; color: var(--text-secondary); }
-.flat-select button { display: flex; width: 100%; justify-content: space-between; text-align: left; }
-.flat-menu {
-  margin: 0;
-  padding: 4px;
-  overflow: auto;
-  overscroll-behavior: contain;
-  border: 1px solid var(--border-hairline);
-  border-radius: var(--radius-md);
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  box-shadow: var(--shadow-floating);
-}
-.flat-menu [role=option] { overflow-wrap: anywhere; min-height: 34px; }
-.flat-menu [data-highlight=true] { background: var(--bg-hover); }
+.card-scroll :is(.entity-title, textarea):focus-visible { outline: none; border-color: transparent; }
+.attachment, .traits, .links, .delete { color: var(--text-secondary); font-size: 13px; }
+.attachment :is(img, audio) { width: 100%; max-height: 200px; object-fit: contain; }
+.attachment a { color: inherit; }
+.attachment label { position: relative; overflow: hidden; border-radius: var(--radius-sm); padding: 6px 10px; }
+.attachment label:hover, .traits span { background: var(--bg-subtle); }
+.attachment label:focus-within { outline: var(--focus-outline); }
+.attachment input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+.actions h3 { margin-right: auto; color: var(--text-primary); }
+.trait, .traits form, .trait label { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.trait, .traits form { width: 100%; }
+.trait label, .traits input { flex: 1; }
+.traits button { flex: none; }
+.traits span { padding: 3px 9px; border-radius: var(--radius-pill); }
+.links { border-top: 1px solid var(--border-hairline); padding-top: 12px; }
+.links select { max-width: 55%; }
+.peek .links { margin-top: 12px; }
+.delete { align-self: flex-start; margin-top: auto; }
+.delete:enabled:hover { color: var(--danger); }

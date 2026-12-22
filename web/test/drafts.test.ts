@@ -1,115 +1,88 @@
-import { editorCommand } from '../src/library/InlineEditor';
-import { expect, it } from 'vitest';
-import { persistEdit, draftStore, changeDraft, moveHistory } from '../src/library/drafts';
+import { afterEach, expect, test, vi } from 'vitest';
+import { changeDraft, discardDraft, moveHistory, resumeDraft } from '../src/library/drafts';
 
-function storage() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => { values.set(key, value); },
-    removeItem: (key: string) => { values.delete(key); },
-  };
-}
-const note = { entityId: 'one', body: 'A', revision: 2 };
-it('persists typing across restarts with its original revision, isolated by entity', () => {
-  const disk = storage();
-  const store = draftStore(note.entityId, disk);
-  const draft = changeDraft(note, undefined, 'Ab', 1000);
-  expect(store.write(draft)).toBe(true);
-  expect(draftStore(note.entityId, disk).read()).toEqual(draft);
-  expect(draftStore('two', disk).read()).toBeUndefined();
-  store.clear(draft);
-  expect(store.read()).toBeUndefined();
+const note = { id: 'one', plain_text: '', revision: 0 };
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+test('typing groups undo, preserves redo across saves and clears it on new input', () => {
+  const { draft } = resumeDraft(note, vi.fn());
+  const first = changeDraft(draft, 'A', 100);
+  const second = changeDraft(first, 'AB', 120);
+  const third = changeDraft(second, 'xAB', 130);
+  const undo = moveHistory(third, 'undo');
+  expect(undo.text).toBe('AB');
+  expect(moveHistory(undo, 'undo').text).toBe('');
+  expect(moveHistory(undo, 'redo').text).toBe('xAB');
+  expect(changeDraft(undo, 'C').redo).toEqual([]);
 });
 
-it('coalesces typing, persists redo, drops redo on edits and bounds history', () => {
-  const disk = storage();
-  const store = draftStore('one', disk);
-  let draft = changeDraft(note, undefined, 'Ab', 1000);
-  draft = changeDraft(note, draft, 'Abc', 1100);
-  draft = changeDraft(note, draft, 'Abcd', 2200);
-  draft = moveHistory(draft, 'undo');
-  expect(draft.text).toBe('Abc');
-  store.write(draft);
-  expect(moveHistory(draftStore('one', disk).read()!, 'redo').text).toBe('Abcd');
-  expect(moveHistory(draft, 'undo').text).toBe('A');
-  for (let i = 1; i <= 100; i++) draft = changeDraft(note, draft, String(i), 3000 + i * 1000);
-  expect(draft.redo).toEqual([]);
-  expect(draft.undo.length).toBeLessThanOrEqual(50);
+test('discard cancels autosave and makes the unmount flush inert', async () => {
+  vi.useFakeTimers();
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const session = resumeDraft(note, vi.fn());
+  session.edit(changeDraft(session.draft, 'unsaved'));
+  discardDraft(note.id);
+  expect(vi.getTimerCount()).toBe(0);
+  await session.flush();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(resumeDraft(note, vi.fn()).draft.text).toBe('');
 });
 
-it('falls back to tab memory when storage is blocked and ignores invalid history', () => {
-  const disk = storage();
-  const full = { ...disk, setItem() { throw Error('Quota exceeded'); } };
-  const store = draftStore('full', full);
-  const draft = changeDraft(note, undefined, 'Ab');
-  expect(store.write(draft)).toBe(false);
-  expect(draftStore('full', full).read()).toEqual(draft);
-  store.clear(draft);
-  expect(draftStore('full', { ...disk, getItem: () => '{' }).read()).toBeUndefined();
-  expect(draftStore('full', { ...disk, getItem: () => JSON.stringify({ ...draft, undo: 1}) }).read()).toBeUndefined();
+test('only clean drafts adopt newer text and its save revision', async () => {
+  const fetch = vi.fn().mockResolvedValue(Response.json({ plain_text: 'mine', revision: 3 }));
+  vi.stubGlobal('fetch', fetch);
+  const session = resumeDraft(note, vi.fn());
+  session.sync({ ...note, plain_text: 'new', revision: 2 });
+  session.sync(note);
+  expect(session.draft.text).toBe('new');
+  session.edit(changeDraft(session.draft, 'mine'));
+  session.sync({ ...note, plain_text: 'other', revision: 3 });
+  await session.flush();
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ plain_text: 'mine', expected_revision: 2 });
 });
 
-it('editing a stale draft preserves its base revision', () => {
-  const draft = changeDraft(note, undefined, 'edited');
-  const changed = changeDraft({ ...note, revision: 3 }, draft, 'more');
-  expect(changed.operationId).not.toBe(draft.operationId);
-  expect(changed.baseRevision).toBe(2);
+test('debounces from revision zero and serializes clearing while saving', async () => {
+  vi.useFakeTimers();
+  const first = Promise.withResolvers<Response>();
+  const fetch = vi.fn().mockReturnValueOnce(first.promise)
+    .mockResolvedValueOnce(Response.json({ plain_text: '', revision: 2 }));
+  vi.stubGlobal('fetch', fetch);
+  const session = resumeDraft(note, vi.fn());
+  session.edit(changeDraft(session.draft, 'ab'));
+  await vi.advanceTimersByTimeAsync(399);
+  expect(fetch).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  session.edit(changeDraft(session.draft, ''));
+  await session.flush();
+  expect(fetch).toHaveBeenCalledOnce();
+  first.resolve(Response.json({ plain_text: 'ab', revision: 1 }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetch.mock.calls.map(([, init]) => JSON.parse(init.body))).toEqual([
+    { plain_text: 'ab', expected_revision: 0 }, { plain_text: '', expected_revision: 1 },
+  ]);
+  expect(moveHistory(session.draft, 'undo').text).toBe('ab');
 });
 
-it('keeps recent undo and the latest text on disk if the full history exceeds quota', () => {
-  const disk = storage();
-  const limited = { ...disk, setItem(key: string, value: string) {
-    if (JSON.parse(value).undo.length > 1) throw Error('Full');
-    disk.setItem(key, value);
-  } };
-  const store = draftStore('owner', limited);
-  const draft = changeDraft(note, changeDraft(note, undefined, 'longer'), 'latest');
-  expect(store.write(draft)).toBe(true);
-  expect(draftStore('owner', limited).read()).toMatchObject({ text: 'latest', undo: ['longer'] });
-});
-
-it('discarding or saving a stale draft cannot remove a newer edit in another tab', () => {
-  const disk = storage();
-  const store = draftStore('same', disk);
-  const first = changeDraft(note, undefined, 'one');
-  store.write(first);
-  const next = changeDraft(note, first, 'two');
-  draftStore('same', disk).write(next);
-  expect(store.clear(first)).toEqual(next);
-  expect(store.read()).toEqual(next);
-});
-
-it('keeps editor commands local and leaves composition, plain text and unrelated shortcuts alone', () => {
-  for (const mod of [{ metaKey: true }, { ctrlKey: true }]) {
-    expect(editorCommand({ ...mod, key: 'z' })).toBe('undo');
-    expect(editorCommand({ ...mod, shiftKey: true, key: 'Z' })).toBe('redo');
-    expect(editorCommand({ ...mod, key: 'S' })).toBe('save');
-    expect(editorCommand({ ...mod, key: 'Enter' })).toBe('save');
+test.each(['overwrite', 'reload'])('conflicts survive switching, block retries and allow %s', async mode => {
+  vi.useFakeTimers();
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ error: 'Revision mismatch' }, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ plain_text: mode === 'overwrite' ? 'mine' : 'theirs', revision: 3 }));
+  vi.stubGlobal('fetch', fetch);
+  const session = resumeDraft(note, vi.fn());
+  session.edit(changeDraft(session.draft, 'mine'));
+  await session.flush();
+  expect(session.conflict).toBe(true);
+  expect(resumeDraft(note, vi.fn())).toBe(session);
+  await session.flush();
+  await vi.runAllTimersAsync();
+  expect(fetch).toHaveBeenCalledOnce();
+  if (mode === 'overwrite') {
+    await session.flush('overwrite');
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ plain_text: 'mine' });
+  } else {
+    await session.reload();
+    expect(session.draft.text).toBe('theirs');
   }
-  expect(editorCommand({ key: 'y', ctrlKey: true })).toBe('redo');
-  expect(editorCommand({ key: 'Escape' })).toBe('exit');
-  expect(editorCommand({ key: 'Escape', isComposing: true })).toBeUndefined();
-  expect(editorCommand({ key: 'Enter' })).toBeUndefined();
-  expect(editorCommand({ key: 'k', ctrlKey: true })).toBeUndefined();
-});
-
-it('undo separates deletions from insertions and edits at distant positions', () => {
-  const first = changeDraft(note, undefined, 'Ab', 100);
-  const second = changeDraft(note, first, 'XAb', 200);
-  const deleted = changeDraft(note, second, 'XA', 300);
-  expect(moveHistory(deleted, 'undo').text).toBe('XAb');
-  expect(moveHistory(second, 'undo').text).toBe('Ab');
-});
-
-it('undo to the saved page hides draft actions, removes storage and allows session redo', () => {
-  const disk = storage();
-  const store = draftStore('clean', disk);
-  const edited = changeDraft(note, undefined, 'Ab');
-  expect(persistEdit(store, note, undefined, edited)).toBe(true);
-  expect(store.read()?.text).toBe('Ab');
-  const clean = moveHistory(edited, 'undo');
-  expect(persistEdit(store, note, edited, clean)).toBe(false);
-  expect(draftStore('clean', disk).read()).toBeUndefined();
-  expect(moveHistory(clean, 'redo').text).toBe('Ab');
+  expect(session.error).toBe('');
 });

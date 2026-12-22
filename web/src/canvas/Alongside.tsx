@@ -1,11 +1,5 @@
-import type { Entity } from '@activity-logger/core';
-import { searchCanvas } from '@activity-logger/core/layout';
-
-export function alongsidePicker(focusIds: string[], rows: ReadonlyMap<string, Entity>) {
-  const available = focusIds.length === 1 && rows.has(focusIds[0]);
-  const accepts = (id: string) => available && id !== focusIds[0] && rows.has(id);
-  const results = (query: string) => searchCanvas([...rows.values()], query).hits.filter(item => accepts(item.entityId));
-  return { available, accepts, results };
+export function canOpenAlongside(focusIds: string[], id: string) {
+  return focusIds.length === 1 && focusIds[0] !== id;
 }
 
 // navigate('alongside') appends the new pane on the right.

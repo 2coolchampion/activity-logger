@@ -15,10 +15,9 @@
   grid-area: 1 / 1;
   isolation: isolate;
 }
-.canvas-ruler, .protected { font: 16px/1.55 var(--font-sans); }
+.canvas-ruler { font: 16px/1.55 var(--font-sans); }
 .canvas-ruler { position: absolute; width: 10ch; visibility: hidden; }
-.canvas-plane { position: relative; }
-.canvas-plane > p { text-align: center; color: var(--text-secondary); margin: 0; padding: 32px; }
+.canvas-plane { position: relative; height: 100%; }
 .canvas-tile {
   position: absolute;
   inset: 0 auto auto 0;
@@ -30,7 +29,6 @@
   border: 1px solid var(--border-hairline);
 }
 .center { overflow: hidden; }
-.canvas-tile > .tile-open[data-active=true] { background: var(--bg-active); }
 .card-scroll {
   overflow: auto;
   overscroll-behavior: contain;
@@ -40,13 +38,9 @@
   padding: clamp(12px, 2vw, 24px);
 }
 .card-scroll > * { flex: none; }
-.card-scroll h2 { margin: 0 24px 16px 0; }
-.protected { white-space: pre-wrap; margin: 0 0 16px; }
-.card-meta { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: auto; font-size: 12px; color: var(--text-secondary); }
 .card-close:focus-visible { z-index: 2; }
 .touch-close { display: none; }
 @media (any-pointer: coarse), (hover: none) { .touch-close { display: block; } }
-.canvas-tile[data-slot=cluster] > h2 { position: absolute; transform: translateY(-30px); font-size: 14px; }
 .canvas-tile:not(.center) > .tile-open {
   display: flex;
   flex-direction: column;
@@ -82,10 +76,6 @@
 .canvas-tile:not(.center) > .tile-open span { color: var(--text-secondary); }
 .canvas-tile.preview > .tile-open { padding: 9px 12px; gap: 3px; }
 .canvas-tile.preview > .tile-open strong { line-height: 1.3; }
-.canvas-tile[data-slot=cluster] > .tile-open { padding-block: 10px; gap: 3px; }
-.canvas-tile[data-slot=cluster] > .tile-open span { font-size: 13px; }
-.canvas-tile[data-slot=list] > .tile-open { flex-direction: row; align-items: center; gap: 10px; }
-.canvas-tile[data-slot=list] > .tile-open strong { -webkit-line-clamp: 1; }
 [data-peek-stack] { position: fixed; z-index: 100; }
 .peek {
   position: relative;
@@ -103,13 +93,12 @@
 .peek-content { overflow: auto; overscroll-behavior: contain; flex: 1; }
 .peek footer { display:flex; gap: 4px; align-items:center; justify-content:space-between; padding-top: 6px; }
 .peek .card-close { z-index: 2; }
-.peek header, .workspace-dialog > header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.peek header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .peek header > div { display: flex; align-items: center; padding: 2px; overflow: auto; white-space: nowrap; color: var(--text-secondary); }
 .peek header > div button { flex: none; padding: 5px 6px; }
 .peek header [role=tab] { max-width: 15ch; overflow: hidden; text-overflow: ellipsis; display: block; }
 .peek header [aria-selected=true] { color: var(--text-primary); background: var(--bg-active); }
 .peek h2 { margin: 14px 0; }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (prefers-reduced-motion: reduce) { .canvas-tile { transition: none; } }
 
 .canvas-tile.center { corner-shape: round; }
@@ -173,3 +162,20 @@
 }
 .canvas-tile.card:has(.open-alongside) .tile-open { padding-bottom: 32px; }
 .canvas-tile.preview:has(.open-alongside) .tile-open { padding-right: 29px; }
+
+.discovery {
+  width: min(580px, 100% - 32px);
+  margin: clamp(24px, 9vh, 108px) auto;
+  background: var(--bg-canvas);
+  padding: 20px;
+  border-radius: var(--radius-xl);
+}
+.discovery section { margin-top: 32px; }
+.discovery h2 { font-size: 16px; margin: 0 10px 10px; }
+.discovery small { margin-inline: 10px; }
+.entity-row { display: flex; align-items: center; border-radius: var(--radius-md); }
+.entity-row:hover { background: var(--bg-hover); }
+.entity-row button:first-child { flex: 1; justify-content: start; text-align: left; overflow-wrap: anywhere; color: var(--text-primary); }
+.entity-row button + button { font-size: 12px; color: var(--text-secondary); }
+.discovery .entity-row { min-height: 40px; }
+.canvas-error { position: fixed; z-index: 20; bottom: 12px; left: 16px; background: var(--bg-elevated); }

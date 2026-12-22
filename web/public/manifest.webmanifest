@@ -1,7 +1,7 @@
 {
-  "name": "Activity Logger",
-  "short_name": "Logger",
-  "description": "Write and inspect shared text notes in Activity Logger.",
+  "name": "Kolko",
+  "short_name": "Kolko",
+  "description": "Write and link local notes.",
   "start_url": "/",
   "display": "standalone",
   "theme_color": "#ffffff",

@@ -2,7 +2,7 @@ import { peekGeometry } from './peekGeometry';
 import { AlongsideButton } from './Alongside';
 import { CardClose } from './CardClose';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { Entity } from '@activity-logger/core';
+import type { GraphEntityDetail } from '@activity-logger/core';
 
 type Action =
   | { close: number }
@@ -26,7 +26,6 @@ export function usePeeks() {
   const [active, select] = useState(-1);
   const origins = useRef<{ element: HTMLElement; rect?: DOMRect }[]>([]);
   function move(action: Action) {
-    if (action === 'escape' && active >= 0) action = { close: active };
     const next = peekPath(path, action);
     if (next === path) return;
     if (typeof action === 'object' && 'close' in action && action.close < path.length - 1) {
@@ -72,23 +71,12 @@ export function usePeeks() {
 type StackProps = {
   peeks: Pick<ReturnType<typeof usePeeks>, 'path' | 'move' | 'open'> &
     Partial<Pick<ReturnType<typeof usePeeks>, 'origins' | 'active' | 'select'>>;
-  items: Entity[];
+  items: GraphEntityDetail[];
   promote: (id: string) => void;
-  children: (item: Entity) => ReactNode;
+  children: (item: GraphEntityDetail) => ReactNode;
   alongside?: (id: string) => boolean;
   openAlongside?: (id: string) => void;
 };
-
-export function closeAllShortcut(event: KeyboardEvent) {
-  return (
-    !event.defaultPrevented &&
-    !event.isComposing &&
-    event.shiftKey &&
-    !event.ctrlKey &&
-    !event.metaKey &&
-    (event.altKey ? event.code === 'KeyW' : event.key === 'Escape')
-  );
-}
 
 export function PeekStack({ peeks, items, promote, alongside, openAlongside, children }: StackProps) {
   const stack = useRef<HTMLDivElement>(null);
@@ -140,24 +128,6 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
     selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [depth, active]);
   const closeAll = () => peeks.move({ depth: 0 });
-  useLayoutEffect(() => {
-    if (depth < 2) return;
-    function shortcut(event: KeyboardEvent) {
-      if (
-        !closeAllShortcut(event) ||
-        (event.target instanceof HTMLElement && (event.target.isContentEditable ||
-          event.target.closest('input,textarea,select,[role=textbox],[role=combobox]'))) ||
-        document.querySelector('dialog[open]') ||
-        stack.current?.closest('[inert]')
-      )
-        return;
-      event.preventDefault();
-      event.stopPropagation();
-      closeAll();
-    }
-    window.addEventListener('keydown', shortcut, true);
-    return () => window.removeEventListener('keydown', shortcut, true);
-  });
   if (!depth) return null;
   function switchTab(index: number) {
     peeks.select?.(index);
@@ -170,12 +140,12 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
     <div ref={stack} data-peek-stack="">
       {items.map((item, index) => (
         <section
-          key={index + item.entityId}
+          key={index + item.id}
           className="peek squircle-lg"
           tabIndex={-1}
           hidden={active !== index}
           data-peek-depth={index + 1}
-          data-peek-entity={item.entityId}
+          data-peek-entity={item.id}
         >
           <CardClose panel title="Peek" close={() => peeks.move({ close: index })} />
           <header>
@@ -229,11 +199,11 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
             {children(item)}
           </div>
           <footer>
-            <button onClick={() => { peeks.move('promote'); promote(item.entityId); }}>
+            <button onClick={() => { peeks.move('promote'); promote(item.id); }}>
               Promote to Center Focus
             </button>
-            {openAlongside && alongside?.(item.entityId) && (
-              <AlongsideButton open={() => openAlongside(item.entityId)} />
+            {openAlongside && alongside?.(item.id) && (
+              <AlongsideButton open={() => { peeks.move('promote'); openAlongside(item.id); }} />
             )}
           </footer>
         </section>
