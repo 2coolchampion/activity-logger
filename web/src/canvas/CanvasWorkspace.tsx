@@ -1,7 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import type { GraphEntity, GraphEntityDetail } from '@kolko/core';
-import { centerOriginLayoutEngine, type LayoutPlacement } from '@kolko/core/layout';
-import { candidates } from '../entities';
+import { layoutCanvas, type LayoutPlacement } from '@kolko/core/layout';
+import { orderedEntityIds } from '../entities';
 import type { Action, CanvasState } from './navigation';
 import { CardClose } from './CardClose';
 import { canOpenAlongside, AlongsideButton } from './Alongside';
@@ -10,7 +10,7 @@ import { previewHover, replacementTarget } from './PaneReplacementCue';
 import './canvas.css';
 
 function position(p: LayoutPlacement): CSSProperties {
-  return { transform: `translate3d(${p.x}px, ${p.y}px, 0)`, width: p.width, height: p.height, zIndex: p.z };
+  return { transform: `translate3d(${p.x}px, ${p.y}px, 0)`, width: p.width, height: p.height };
 }
 
 export default function CanvasWorkspace({ items, details, state, dispatch, peek, selected, children }: {
@@ -39,9 +39,8 @@ export default function CanvasWorkspace({ items, details, state, dispatch, peek,
     observer.observe(ruler.current!);
     return () => observer.disconnect();
   }, []);
-  const placements = useMemo(() => viewport.width ? centerOriginLayoutEngine({
-    viewport, focusIds, mode: 'focus', candidates: candidates(items, active),
-  }).placements : [], [viewport, focusIds, active, items]);
+  const placements = useMemo(() => layoutCanvas(viewport, focusIds, orderedEntityIds(items, active)),
+    [viewport, focusIds, active, items]);
   const [hovered, setHovered] = useState<string>();
   const hover = useMemo(() => previewHover(setHovered), []);
   useLayoutEffect(() => {
@@ -55,12 +54,12 @@ export default function CanvasWorkspace({ items, details, state, dispatch, peek,
     <div className="canvas-plane">
       {placements.map(p => {
         const id = p.entityId;
-        if (p.slot === 'center') {
+        if (p.kind === 'center') {
           const item = details.get(id);
           if (!item) return null;
           const activate = () => dispatch({ type: 'activate', id });
           const close = () => dispatch({ type: 'close', id });
-          return <section key={id} data-entity={id} data-slot="center" data-active={activeId === id}
+          return <section key={id} data-entity={id}
             className="canvas-tile center squircle-lg" style={position(p)}
             onPointerDownCapture={activate} onFocusCapture={activate}>
             <CardClose title={item.title} close={close} />
@@ -73,18 +72,18 @@ export default function CanvasWorkspace({ items, details, state, dispatch, peek,
         }
         const item = byId.get(id)!;
         const trait = Object.keys(item.traits)[0];
-        return <div key={id} className={'canvas-tile ' + p.lod} style={position(p)}
+        return <div key={id} className={'canvas-tile ' + p.kind} style={position(p)}
           data-edge={p.x < viewport.width / 2 ? 'left' : 'right'}
           onPointerEnter={event => {
             if (event.pointerType !== 'touch' && replacementTarget(state, id)) hover.enter(id);
           }}
           onPointerLeave={() => hover.leave(id)}
-          data-slot={p.slot} data-entity={id}>
+          data-entity={id}>
           <button className="tile-open" onClick={() => dispatch({ type: 'promote', id })}
             onContextMenu={e => { e.preventDefault(); peek(id, e.currentTarget); }}>
             {trait && <small>{trait}</small>}
             <strong>{item.title}</strong>
-            {p.lod === 'card' && <span>{item.plain_text.slice(0, 130)}</span>}
+            {p.kind === 'summary' && <span>{item.plain_text.slice(0, 130)}</span>}
           </button>
           {canOpenAlongside(focusIds, id) &&
             <AlongsideButton open={() => dispatch({ type: 'alongside', id })} />}

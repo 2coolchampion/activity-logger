@@ -6,14 +6,12 @@ afterEach(() => vi.unstubAllGlobals());
 test('encodes filters, ids and edge envelopes without losing zero', async () => {
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json({ entities: [{ id: 'a/b' }] }))
-    .mockResolvedValueOnce(Response.json({ edges: [{ edge_id: 'edge' }] }))
-    .mockResolvedValueOnce(Response.json({ edges: [] }));
+    .mockResolvedValueOnce(Response.json({ edges: [{ edge_id: 'edge' }] }));
   vi.stubGlobal('fetch', fetch);
   expect(await api.listEntities({ recent: true, roots: true, q: 'a & b', limit: 0 })).toEqual([{ id: 'a/b' }]);
   expect(await api.getChildren('a/b')).toEqual([{ edge_id: 'edge' }]);
-  expect(await api.getBacklinks('a/b')).toEqual([]);
   expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-    '/api/entities?recent=1&roots=1&q=a+%26+b&limit=0', '/api/entities/a%2Fb/children', '/api/entities/a%2Fb/backlinks',
+    '/api/entities?recent=1&roots=1&q=a+%26+b&limit=0', '/api/entities/a%2Fb/children',
   ]);
 });
 

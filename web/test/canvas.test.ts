@@ -1,6 +1,6 @@
-import { centerOriginLayoutEngine } from '@kolko/core/layout';
+import { layoutCanvas } from '@kolko/core/layout';
 import type { GraphEntityDetail } from '@kolko/core';
-import { candidates, discovery, traitValue } from '../src/entities';
+import { orderedEntityIds, discovery, traitValue } from '../src/entities';
 import { canOpenAlongside } from '../src/canvas/Alongside';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -42,9 +42,8 @@ test('both link directions precede newer unrelated tiles in the layout, with sta
   active.children = [link('child')];
   active.backlinks = [link('parent')];
   const items = [active, entity('z', 5), entity('parent', 1), entity('a', 5), entity('child', 1), entity('latest', 8)];
-  const layout = centerOriginLayoutEngine({ candidates: candidates(items, active), focusIds: [active.id],
-    viewport: { width: 1440, height: 900 }, mode: 'focus' });
-  expect(layout.placements.map(p => p.entityId)).toEqual(['focus', 'child', 'parent', 'latest', 'a', 'z']);
+  const layout = layoutCanvas({ width: 1440, height: 900, chPx: 9 }, [active.id], orderedEntityIds(items, active));
+  expect(layout.map(p => p.entityId)).toEqual(['focus', 'child', 'parent', 'latest', 'a', 'z']);
 });
 
 test('traits parse JSON primitives and preserve other trimmed text', () => {

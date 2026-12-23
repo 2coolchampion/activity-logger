@@ -4,14 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
     "build": "vite build",
     "check": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@kolko/core": "*",
+    "@kolko/core": "0.1.0",
     "@tanstack/react-hotkeys": "1.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"

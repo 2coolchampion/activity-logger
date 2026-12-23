@@ -1,5 +1,6 @@
 # kolko core
 
-- [`@kolko/core`](src/index.ts) exports graph types, `wouldCreateCycle`, `compareEntities`, `neighbors` and the redaction helpers.
-- [`./secret-redaction`](src/secret-redaction.ts) exports `TextSpan`, `visibleRecords`, `filterText` and `selectionPreview`.
-- [`./layout`](src/layout/index.ts) exports layout types, center-origin and rail engines, periphery stabilization, Canvas search and date grouping.
+- [`@kolko/core`](src/index.ts) exports [graph types and cycle detection](src/graph.ts) and [`TextDocument`](src/text/loro-adapter.ts). Each document wraps a Loro snapshot. Character cursors anchor spans across edits and replay.
+- [`@kolko/core/layout`](src/layout.ts) exports `layoutCanvas` and `LayoutPlacement`. The web app supplies Entity IDs in display order.
+
+Run `npm run check:core` and `npm run test:core` from the repository root.

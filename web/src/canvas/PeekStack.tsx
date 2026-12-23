@@ -88,16 +88,16 @@ export function PeekStack({ peeks, items, promote, alongside, openAlongside, chi
   useLayoutEffect(() => {
     const host = stack.current;
     if (!host) return;
-    const source = peeks.origins?.current[active];
+    const trigger = peeks.origins?.current[active];
     function place() {
       const panels = Array.from(
-        document.querySelectorAll('.canvas-stage:not([inert]) .canvas-tile.center'),
-        (card) => card.getBoundingClientRect(),
+        document.querySelectorAll('.canvas-tile.center'),
+        pane => pane.getBoundingClientRect(),
       );
       const origin =
-        source?.rect && source.element.isConnected && source.element.getClientRects().length
-          ? source.element.getBoundingClientRect()
-          : source?.rect;
+        trigger?.rect && trigger.element.isConnected && trigger.element.getClientRects().length
+          ? trigger.element.getBoundingClientRect()
+          : trigger?.rect;
       const box = peekGeometry({ width: innerWidth, height: innerHeight }, panels, origin);
       Object.assign(host!.style, {
         left: box.left + 'px',

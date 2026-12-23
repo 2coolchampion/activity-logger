@@ -1,4 +1,3 @@
-.card-scroll { gap: 14px; }
 .card-scroll ::placeholder { color: var(--text-muted); }
 .card-scroll :is(input, textarea, select) {
   min-width: 0;

@@ -3,6 +3,7 @@ import { seedStore } from '../src/seed.ts';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { openKolkoStore, type KolkoStore } from '../src/store.ts';
 
@@ -74,6 +75,22 @@ test('reopens the Loro snapshot and edits complete Unicode characters with revis
   expect(store.updateEntityText(id, 'a🨁z')).toMatchObject({ revision: 2, plain_text: 'a🨁z' });
   expect(store.updateEntityText(id, '')).toMatchObject({ revision: 3, plain_text: '' });
   expect(store.updateEntityText(id, '東京🌱')).toMatchObject({ revision: 4, plain_text: '東京🌱' });
+});
+
+test('renaming the old text table preserves snapshots, revisions and search', () => {
+  const { id } = store.createEntity({ title: 'Existing' });
+  store.updateEntityText(id, 'quartz');
+  store.close();
+  const db = new DatabaseSync(join(dir, 'kolko.db'));
+  db.exec('ALTER TABLE entity_text RENAME TO text_streams');
+  db.close();
+
+  store = openKolkoStore(dir);
+  expect(store.listEntities({ q: 'quartz' })).toMatchObject([{ id, plain_text: 'quartz', revision: 1 }]);
+  expect(store.updateEntityText(id, 'quartzite', { expected_revision: 1 })).toMatchObject({
+    plain_text: 'quartzite', revision: 2,
+  });
+  expect(store.listEntities({ q: 'quartzite' })).toMatchObject([{ id }]);
 });
 
 test('literal prefix search follows changes to title, traits and text', () => {

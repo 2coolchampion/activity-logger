@@ -2,9 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
-import { wouldCreateCycle } from '@kolko/core';
+import { TextDocument, wouldCreateCycle } from '@kolko/core';
 import type { BlobMetadata, GraphEdge, GraphEntity, GraphEntityDetail, LinkedGraphEntity } from '@kolko/core';
-import { loroEngine } from '@kolko/text-stream';
 
 export class StoreError extends Error {
   readonly status: number;
@@ -20,7 +19,7 @@ export class StoreError extends Error {
 export type KolkoStore = ReturnType<typeof openKolkoStore>;
 export type CreateEntity = Pick<GraphEntity, 'title'> & Partial<Omit<GraphEntity, 'title' | 'blob' | 'revision'>>;
 export type EntityPatch = Partial<Pick<GraphEntity, 'title' | 'traits' | 'is_root' | 'last_opened_at'>> & { opened?: boolean };
-export type CreateEdge = Pick<GraphEdge, 'source_id' | 'target_id'> & Partial<Pick<GraphEdge, 'id' | 'relation' | 'created_at'>>;
+type CreateEdge = Pick<GraphEdge, 'source_id' | 'target_id'> & Partial<Pick<GraphEdge, 'id' | 'relation' | 'created_at'>>;
 export interface ListOptions { recent?: boolean; roots?: boolean; q?: string; limit?: number }
 
 function check(valid: boolean, field: string) {
@@ -56,7 +55,7 @@ function serializeTraits(value: unknown) {
 type Row = Record<string, SQLOutputValue>;
 
 function editText(next: string, snapshot?: Uint8Array) {
-  const doc = loroEngine.create(snapshot);
+  const doc = new TextDocument(snapshot);
   try {
     const prev = doc.text;
     if (snapshot && prev === next) return;
@@ -75,7 +74,7 @@ function editText(next: string, snapshot?: Uint8Array) {
       }
       doc.replace(start, end, next.slice(start, stop));
     }
-    return { snapshot: doc.exportSnapshot(), plain_text: doc.project().plainText };
+    return { snapshot: doc.exportSnapshot(), plain_text: doc.text };
   } finally { doc.dispose(); }
 }
 
@@ -94,17 +93,18 @@ function entity(row: Row): GraphEntity {
 }
 
 const columns = 'e.*, t.plain_text, t.revision';
-const tables = 'entities e JOIN text_streams t ON e.id = t.entity_id';
+const tables = 'entities e JOIN entity_text t ON e.id = t.entity_id';
 const edited = 'e.updated_at DESC, e.id ASC';
 
 export function openKolkoStore(dataDir: string) {
   const blobsDir = resolve(dataDir, 'blobs');
   mkdirSync(blobsDir, { recursive: true });
   const db = new DatabaseSync(join(dataDir, 'kolko.db'));
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'text_streams'").get()) {
+    db.exec('ALTER TABLE text_streams RENAME TO entity_text');
+  }
   db.exec(`
-    PRAGMA foreign_keys = ON;
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS entities (
       id TEXT PRIMARY KEY, title TEXT NOT NULL, traits TEXT NOT NULL DEFAULT '{}',
       is_root INTEGER NOT NULL DEFAULT 0, blob_id TEXT, blob_name TEXT, blob_mime TEXT, blob_size INTEGER,
@@ -122,7 +122,7 @@ export function openKolkoStore(dataDir: string) {
     );
     CREATE INDEX IF NOT EXISTS edges_source ON edges(source_id, relation);
     CREATE INDEX IF NOT EXISTS edges_target ON edges(target_id, relation);
-    CREATE TABLE IF NOT EXISTS text_streams (
+    CREATE TABLE IF NOT EXISTS entity_text (
       entity_id TEXT PRIMARY KEY REFERENCES entities(id) ON DELETE CASCADE,
       loro_snapshot BLOB NOT NULL, plain_text TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
@@ -210,7 +210,7 @@ export function openKolkoStore(dataDir: string) {
           .run(id, title, json, Number(is_root), created_at, updated_at, last_opened_at);
         if (!result.changes) conflict('Entity already exists');
         const text = editText(plain_text)!;
-        db.prepare('INSERT INTO text_streams (entity_id, loro_snapshot, plain_text, updated_at) VALUES (?, ?, ?, ?)')
+        db.prepare('INSERT INTO entity_text (entity_id, loro_snapshot, plain_text, updated_at) VALUES (?, ?, ?, ?)')
           .run(id, text.snapshot, text.plain_text, updated_at);
         index(id);
         return find(id)!;
@@ -246,13 +246,13 @@ export function openKolkoStore(dataDir: string) {
       check(validString(nextText), 'plain_text');
       check(expected_revision === undefined || Number.isSafeInteger(expected_revision), 'expected_revision');
       return write(() => {
-        const row = db.prepare('SELECT * FROM text_streams WHERE entity_id = ?').get(id) ?? missing();
+        const row = db.prepare('SELECT * FROM entity_text WHERE entity_id = ?').get(id) ?? missing();
         const revision = Number(row.revision);
         if (expected_revision !== undefined && expected_revision !== revision) conflict('Revision mismatch');
         const text = editText(nextText, new Uint8Array(row.loro_snapshot as Uint8Array));
         if (!text) return { entity_id: id, plain_text: String(row.plain_text), revision, updated_at: Number(row.updated_at) };
         const updated_at = Date.now();
-        db.prepare('UPDATE text_streams SET loro_snapshot=?, plain_text=?, revision=revision+1, updated_at=? WHERE entity_id=?')
+        db.prepare('UPDATE entity_text SET loro_snapshot=?, plain_text=?, revision=revision+1, updated_at=? WHERE entity_id=?')
           .run(text.snapshot, text.plain_text, updated_at, id);
         db.prepare('UPDATE entities SET updated_at=? WHERE id=?').run(updated_at, id);
         index(id);
@@ -279,7 +279,7 @@ export function openKolkoStore(dataDir: string) {
         requireEntity(target_id);
         if (relation === 'contains') {
           const edges = db.prepare("SELECT source_id, target_id FROM edges WHERE relation = 'contains'").all()
-            .map(row => ({ parentId: String(row.source_id), childId: String(row.target_id) }));
+            .map(row => ({ source_id: String(row.source_id), target_id: String(row.target_id) }));
           if (wouldCreateCycle(edges, source_id, target_id)) conflict('Containment cycle');
         }
         if (!db.prepare('INSERT INTO edges VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
@@ -329,7 +329,7 @@ export function openKolkoStore(dataDir: string) {
     },
 
     resetAll() {
-      write(() => db.exec('DELETE FROM entities_fts; DELETE FROM edges; DELETE FROM text_streams; DELETE FROM entities;'));
+      write(() => db.exec('DELETE FROM entities_fts; DELETE FROM entities;'));
       for (const id of readdirSync(blobsDir)) removeFile(id);
     },
   };

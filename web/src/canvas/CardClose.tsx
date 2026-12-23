@@ -29,8 +29,8 @@ function obstructed(scroller: HTMLElement, button: HTMLButtonElement, ...boxes: 
   return !!tree.nextNode();
 }
 
-export function CardClose({ title, label, close, panel = false }: {
-  title: string; label?: string; close: () => void; panel?: boolean;
+export function CardClose({ title, close, panel = false }: {
+  title: string; close: () => void; panel?: boolean;
 }) {
   const ref = useRef<HTMLButtonElement>(null);
   const callback = useRef(close);
@@ -129,7 +129,7 @@ export function CardClose({ title, label, close, panel = false }: {
     mutation.observe(scroller, { subtree: true, attributes: true, characterData: true, childList: true });
     return () => { controller.abort(); resize.disconnect(); mutation.disconnect(); };
   }, [panel]);
-  return <button type="button" data-panel={panel || undefined} ref={ref} className="card-close" aria-label={label ?? 'Close ' + title}
+  return <button type="button" data-panel={panel || undefined} ref={ref} className="card-close" aria-label={'Close ' + title}
     onPointerDown={event => { touch.current = panel && event.pointerType === 'touch'; }}
     onClick={event => { if (!event.detail || touch.current) close(); }}>
     <Icon name="close" />

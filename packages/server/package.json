@@ -13,8 +13,7 @@
     "seed": "node src/seed.ts"
   },
   "dependencies": {
-    "@kolko/core": "0.1.0",
-    "@kolko/text-stream": "0.1.0"
+    "@kolko/core": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

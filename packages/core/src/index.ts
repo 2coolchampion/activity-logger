@@ -1,2 +1,2 @@
 export * from './graph.ts';
-export * from './secret-redaction.ts';
+export { TextDocument } from './text/loro-adapter.ts';

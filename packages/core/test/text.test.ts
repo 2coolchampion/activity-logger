@@ -1,11 +1,10 @@
 import { LoroDoc, UndoManager } from 'loro-crdt';
-import { loroEngine as engine, redactProjection, type TextStreamDocument } from '../src/index.ts';
-
+import { TextDocument } from '../src/index.ts';
 import { expect, it } from 'vitest';
 import {
   sliceByUnicode, sliceByUtf16, unicodeToUtf16Offset, utf16ToUnicodeOffset,
   utf16ToUtf8Offset, utf8ToUtf16Offset,
-} from '../src/contract.ts';
+} from '../src/text/contract.ts';
 
 const samples = ['', 'ASCII', 'čćžšđČĆŽŠĐ', 'e\u0301', '🚀', '👨‍👩‍👧‍👦', 'a🚀če\u0301👨‍👩‍👧‍👦!'];
 it.each(samples)('round trips every boundary and slice of %j', text => {
@@ -32,12 +31,17 @@ it.each(samples)('round trips every boundary and slice of %j', text => {
   }
 });
 
-function promote(doc: TextStreamDocument, start: number, char: string, spanId = 'x', isSecret = true) {
-  doc.promote({ startUtf16: start, endUtf16: start + char.length, spanId, isSecret });
+function anchoredText(doc: TextDocument) {
+  const { plainText, spans } = doc.project();
+  return spans.map(span => plainText.slice(span.startUtf16, span.endUtf16));
+}
+
+function promote(doc: TextDocument, start: number, char: string, spanId = 'x') {
+  doc.promote({ startUtf16: start, endUtf16: start + char.length, spanId });
 }
 
 it.each(['X', 'č', '🚀', '\u0301', '👨‍👩‍👧‍👦'])('anchors %j through adjacent edits and replay', char => {
-  const a = engine.create();
+  const a = new TextDocument();
   a.replace(0, 0, '🚀' + char + 'đ');
   const snapshot = a.exportSnapshot();
   const version = a.version();
@@ -46,24 +50,23 @@ it.each(['X', 'č', '🚀', '\u0301', '👨‍👩‍👧‍👦'])('anchors %j 
   a.replace(4 + char.length, 4 + char.length, '🚀');
   a.replace(0, 2, '');
   a.replace(2 + char.length, a.text.length, '');
-  const replay = engine.create(snapshot);
+  const replay = new TextDocument(snapshot);
   replay.applyUpdate(a.exportUpdate(version));
-  for (const doc of [a, replay, engine.create(a.exportSnapshot())]) {
+  for (const doc of [a, replay, new TextDocument(a.exportSnapshot())]) {
     expect(doc.text).toBe('e\u0301' + char);
     expect(doc.project().spans).toEqual([{
-      spanId: 'x', label: '#secret', isSecret: true, startUtf16: 2, endUtf16: 2 + char.length,
+      spanId: 'x', startUtf16: 2, endUtf16: 2 + char.length,
       startUnicode: 2, endUnicode: 2 + [...char].length,
     }]);
-    expect(redactProjection(doc.project()).plainText).toBe('e\u0301[REDACTED]');
   }
 });
 
 it.each([true, false])('converges around a promotion already shared=%s', shared => {
-  const a = engine.create();
+  const a = new TextDocument();
   a.replace(0, 0, '🚀Xč');
   if (shared) promote(a, 2, 'X');
   const base = a.version();
-  const b = engine.create(a.exportSnapshot()), c = engine.create(a.exportSnapshot());
+  const b = new TextDocument(a.exportSnapshot()), c = new TextDocument(a.exportSnapshot());
   if (!shared) promote(a, 2, 'X');
   b.replace(2, 2, '👨‍👩‍👧‍👦');
   c.replace(3, 3, '\u0301🚀');
@@ -72,25 +75,34 @@ it.each([true, false])('converges around a promotion already shared=%s', shared 
   for (const peer of peers) {
     for (const update of updates.reverse()) peer.applyUpdate(update);
     expect(peer.text).toBe('🚀👨‍👩‍👧‍👦X\u0301🚀č');
-    expect(redactProjection(peer.project()).plainText).toBe('🚀👨‍👩‍👧‍👦[REDACTED]\u0301🚀č');
-    expect(engine.create(peer.exportSnapshot()).project()).toEqual(a.project());
+    expect(anchoredText(peer)).toEqual(['X']);
+    expect(new TextDocument(peer.exportSnapshot()).project()).toEqual(a.project());
   }
 });
 
 it('does not shift a deleted span onto a neighbor and restores it on undo', () => {
-  const doc = engine.create();
+  const doc = new TextDocument();
   doc.replace(0, 0, 'a🚀b');
   promote(doc, 1, '🚀');
   doc.replace(1, 3, '');
   expect(doc.project().spans).toEqual([]);
   expect(doc.undo()).toBe(true);
-  expect(redactProjection(doc.project()).plainText).toBe('a[REDACTED]b');
+  expect(anchoredText(doc)).toEqual(['🚀']);
+});
+
+it('restores only the anchored characters when undo also restores neighbors', () => {
+  const doc = new TextDocument();
+  doc.replace(0, 0, 'aXYZb');
+  promote(doc, 1, 'XYZ');
+  doc.replace(0, 5, '');
+  expect(doc.undo()).toBe(true);
+  expect(anchoredText(doc)).toEqual(['XYZ']);
 });
 
 it.each([1, 2, 3])('isolates undo and redo across %i peers', count => {
-  const peers = Array.from({ length: count }, () => engine.create());
+  const peers = Array.from({ length: count }, () => new TextDocument());
   expect(new Set(peers.map(p => p.peerId)).size).toBe(count);
-  function sync(editor: TextStreamDocument, change: () => void) {
+  function sync(editor: TextDocument, change: () => void) {
     const version = editor.version();
     change();
     for (const peer of peers) if (peer !== editor) peer.applyUpdate(editor.exportUpdate(version));
@@ -111,27 +123,23 @@ it.each([1, 2, 3])('isolates undo and redo across %i peers', count => {
   });
 });
 
-it('redacts overlapping ranges once and remaps public markers without leaking metadata', () => {
-  const doc = engine.create();
+it('preserves independent overlapping anchors in document order', () => {
+  const doc = new TextDocument();
   doc.replace(0, 0, '🚀abcdef');
-  doc.promote({ spanId: 'b', startUtf16: 2, endUtf16: 5, label: '#secret' });
-  doc.promote({ spanId: 'a', startUtf16: 2, endUtf16: 5, isSecret: true, label: 'abc' });
-  doc.promote({ spanId: 'c', startUtf16: 4, endUtf16: 7, isSecret: true });
-  promote(doc, 7, 'f', 'd', false);
-  const projected = { ...doc.project(), snapshot: doc.exportSnapshot() };
-  const restricted = redactProjection(projected);
-  expect(restricted.plainText).toBe('🚀[REDACTED]f');
-  expect(restricted.spans.map(s => s.spanId)).toEqual(['a', 'b', 'c', 'd']);
-  expect(restricted.spans[3]).toMatchObject({ startUtf16: 12, startUnicode: 11, isSecret: false });
-  expect(JSON.stringify(restricted)).not.toMatch(/abc|snapshot|cursor/);
+  promote(doc, 2, 'abc', 'b');
+  promote(doc, 2, 'abc', 'a');
+  promote(doc, 4, 'cde', 'c');
+  promote(doc, 7, 'f', 'd');
+  expect(doc.project().spans.map(s => s.spanId)).toEqual(['a', 'b', 'c', 'd']);
+  expect(anchoredText(doc)).toEqual(['abc', 'abc', 'cde', 'f']);
 });
 
-it('rejects conflicting peer promotions instead of exposing a secret under a reused ID', () => {
-  const a = engine.create();
+it('rejects conflicting peer promotions under a reused ID', () => {
+  const a = new TextDocument();
   a.replace(0, 0, 'Xy');
-  const b = engine.create(a.exportSnapshot());
+  const b = new TextDocument(a.exportSnapshot());
   promote(a, 0, 'X');
-  promote(b, 1, 'y', 'x', false);
+  promote(b, 1, 'y');
   expect(() => {
     a.applyUpdate(b.exportSnapshot());
     a.project();
@@ -140,9 +148,9 @@ it('rejects conflicting peer promotions instead of exposing a secret under a reu
 
 it.each([1, 2])('deleting and undoing after a concurrent insertion at %i leaves neighbors alone', at => {
   for (let i = 0; i < 12; i++) {
-    const a = engine.create();
+    const a = new TextDocument();
     a.replace(0, 0, 'aXb');
-    const b = engine.create(a.exportSnapshot());
+    const b = new TextDocument(a.exportSnapshot());
     promote(a, 1, 'X');
     b.replace(at, at, '!');
     a.applyUpdate(b.exportSnapshot());
@@ -150,48 +158,49 @@ it.each([1, 2])('deleting and undoing after a concurrent insertion at %i leaves 
     a.replace(start, start + 1, '');
     expect(a.project().spans).toEqual([]);
     expect(a.undo()).toBe(true);
-    const restored = engine.create(a.exportSnapshot());
-    expect(redactProjection(restored.project()).plainText).toBe(a.text.replace('X', '[REDACTED]'));
+    const restored = new TextDocument(a.exportSnapshot());
+    expect(anchoredText(restored)).toEqual(['X']);
     expect(a.redo()).toBe(true);
     expect(a.project().spans).toEqual([]);
   }
 });
 
 it.each(['🚀', 'č', '\u0301'])('keeps a sole %j at both document boundaries after restore and each incremental update', char => {
-  const a = engine.create();
+  const a = new TextDocument();
   a.replace(0, 0, char);
   promote(a, 0, char);
-  const b = engine.create(a.exportSnapshot());
-  const replay = engine.create(b.exportSnapshot());
-  for (const [start, end, insert, expected] of [
-    [0, 0, '🚀', '🚀[REDACTED]'],
-    [2 + char.length, 2 + char.length, '\u0301', '🚀[REDACTED]\u0301'],
-    [0, 2, '', '[REDACTED]\u0301'],
-    [char.length, char.length + 1, '', '[REDACTED]'],
+  const b = new TextDocument(a.exportSnapshot());
+  const replay = new TextDocument(b.exportSnapshot());
+  for (const [start, end, insert] of [
+    [0, 0, '🚀'],
+    [2 + char.length, 2 + char.length, '\u0301'],
+    [0, 2, ''],
+    [char.length, char.length + 1, ''],
   ] as const) {
     const version = b.version();
     b.replace(start, end, insert);
     const update = b.exportUpdate(version);
     for (const doc of [a, replay]) {
       doc.applyUpdate(update);
-      expect(redactProjection(doc.project()).plainText).toBe(expected);
+      expect(anchoredText(doc)).toEqual([char]);
       expect(doc.project()).toEqual(b.project());
     }
   }
 });
 
 it('does not group consecutive edits or undo a remote promotion', () => {
-  const a = engine.create();
+  const a = new TextDocument();
   a.replace(0, 0, 'A');
   a.replace(1, 1, 'B');
-  const b = engine.create(a.exportSnapshot());
+  const b = new TextDocument(a.exportSnapshot());
   promote(b, 0, 'A');
   a.applyUpdate(b.exportSnapshot());
   expect(a.undo()).toBe(true);
   expect(a.text).toBe('A');
-  expect(redactProjection(a.project()).plainText).toBe('[REDACTED]');
+  expect(anchoredText(a)).toEqual(['A']);
   expect(a.redo()).toBe(true);
-  expect(redactProjection(a.project()).plainText).toBe('[REDACTED]B');
+  expect(a.text).toBe('AB');
+  expect(anchoredText(a)).toEqual(['A']);
 });
 
 it.each([
@@ -200,47 +209,29 @@ it.each([
   ['aXYZb', 2, 4, ''],
   ['aXYZb', 2, 3, ''],
   ['a🚀b', 1, 3, 'ok'],
-] as const)('redacts concurrent promotion in %s after undoing replacement [%i, %i)', (text, start, end, insert) => {
-  const a = engine.create();
+] as const)('restores a concurrent span in %s after undoing replacement [%i, %i)', (text, start, end, insert) => {
+  const a = new TextDocument();
   a.replace(0, 0, text);
   const base = a.version();
-  const b = engine.create(a.exportSnapshot());
+  const b = new TextDocument(a.exportSnapshot());
   a.replace(start, end, insert);
   promote(b, 1, text.slice(1, -1));
   a.applyUpdate(b.exportUpdate(base));
   expect(a.undo()).toBe(true);
   b.applyUpdate(a.exportUpdate(base));
-  for (const peer of [a, b, engine.create(a.exportSnapshot())]) {
+  for (const peer of [a, b, new TextDocument(a.exportSnapshot())]) {
     expect(peer.text).toBe(text);
-    expect(redactProjection(peer.project()).plainText).toBe('a[REDACTED]b');
+    expect(anchoredText(peer)).toEqual([text.slice(1, -1)]);
   }
   expect(a.redo()).toBe(true);
   expect(a.undo()).toBe(true);
-  expect(redactProjection(a.project()).plainText).toBe('a[REDACTED]b');
+  expect(anchoredText(a)).toEqual([text.slice(1, -1)]);
 });
 
-it('clears labels on secret, nested, containing and partially overlapping spans only', () => {
-  const doc = engine.create();
-  doc.replace(0, 0, 'aprivateb');
-  promote(doc, 1, 'private');
-  for (const [spanId, startUtf16, endUtf16] of [
-    ['nested', 2, 5], ['outer', 0, 9], ['left', 0, 2], ['right', 7, 9],
-    ['before', 0, 1], ['after', 8, 9],
-  ] as const) {
-    doc.promote({ spanId, startUtf16, endUtf16, label: doc.text.slice(startUtf16, endUtf16) });
-  }
-  const restricted = redactProjection(doc.project());
-  expect(restricted.plainText).toBe('a[REDACTED]b');
-  expect(Object.fromEntries(restricted.spans.map(s => [s.spanId, s.label]))).toEqual({
-    before: 'a', after: 'b', x: '', nested: '', outer: '', left: '', right: '',
-  });
-  doc.dispose();
-});
-
-it('keeps a concurrent secret covered across successive deletion undos', () => {
-  const a = engine.create();
+it('restores a concurrent span across successive deletion undos', () => {
+  const a = new TextDocument();
   a.replace(0, 0, 'aXYZb');
-  const b = engine.create(a.exportSnapshot());
+  const b = new TextDocument(a.exportSnapshot());
   a.replace(1, 2, '');
   a.replace(1, 3, '');
   promote(b, 1, 'XYZ');
@@ -248,25 +239,25 @@ it('keeps a concurrent secret covered across successive deletion undos', () => {
   for (const text of ['aYZb', 'aXYZb']) {
     expect(a.undo()).toBe(true);
     expect(a.text).toBe(text);
-    expect(redactProjection(a.project()).plainText).toBe('a[REDACTED]b');
+    expect(anchoredText(a)).toEqual([text.slice(1, -1)]);
   }
 });
 
-it('keeps a later public neighbor public after repairing a concurrent secret', () => {
-  const a = engine.create();
+it('keeps a later neighbor outside the restored span', () => {
+  const a = new TextDocument();
   a.replace(0, 0, 'aXb');
-  const b = engine.create(a.exportSnapshot());
+  const b = new TextDocument(a.exportSnapshot());
   a.replace(1, 2, '');
   promote(b, 1, 'X');
   a.applyUpdate(b.exportSnapshot());
   expect(a.undo()).toBe(true);
   a.replace(0, 1, '');
   expect(a.undo()).toBe(true);
-  expect(redactProjection(a.project()).plainText).toBe('a[REDACTED]b');
+  expect(anchoredText(a)).toEqual(['X']);
 });
 
 it.each([1n, 18446744073709551614n])('detects offline deletion and undo across promotion snapshots, peer %s', peer => {
-  const owner = engine.create();
+  const owner = new TextDocument();
   owner.replace(0, 0, 'aΩb');
   const offline = new LoroDoc();
   offline.setPeerId(peer);
@@ -281,16 +272,16 @@ it.each([1n, 18446744073709551614n])('detects offline deletion and undo across p
   expect(undo.undo()).toBe(true);
   const restoration = offline.export({ mode: 'update', from: deleted });
   promote(owner, 1, 'Ω');
-  const informed = engine.create(owner.exportSnapshot());
+  const informed = new TextDocument(owner.exportSnapshot());
   const version = informed.version();
   informed.replace(1, 2, '');
   expect(informed.changesFollow(version)).toBe(true);
   informed.dispose();
-  const server = engine.create(owner.exportSnapshot());
+  const server = new TextDocument(owner.exportSnapshot());
   const promoted = server.version();
   server.applyUpdate(deletion);
   expect(server.changesFollow(promoted)).toBe(false);
-  const restored = engine.create(server.exportSnapshot());
+  const restored = new TextDocument(server.exportSnapshot());
   restored.applyUpdate(restoration);
   expect(restored.changesFollow(promoted)).toBe(false);
   expect(restored.text).toBe('aΩb');
