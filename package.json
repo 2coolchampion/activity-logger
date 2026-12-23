@@ -3,23 +3,20 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "packages/*",
-    "web"
-  ],
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
-    "test:core": "npm --workspace @kolko/core run test",
-    "check:core": "npm --workspace @kolko/core run check",
-    "check:server": "npm --workspace @kolko/server run check",
-    "test:server": "npm --workspace @kolko/server run test",
-    "seed": "npm --workspace @kolko/server run seed --",
-    "start:server": "npm --workspace @kolko/server run start",
-    "build:web": "npm --workspace @kolko/web run build",
-    "check:web": "npm --workspace @kolko/web run check",
-    "test:web": "npm --workspace @kolko/web run test",
-    "test:e2e": "npm --workspace @kolko/web run test:e2e --",
+    "test:core": "pnpm --filter @kolko/core run test",
+    "check:core": "pnpm --filter @kolko/core run check",
+    "check:server": "pnpm --filter @kolko/server run check",
+    "test:server": "pnpm --filter @kolko/server run test",
+    "seed": "pnpm --filter @kolko/server run seed",
+    "start:server": "pnpm --filter @kolko/server run start",
+    "build:web": "pnpm --filter @kolko/web run build",
+    "check:web": "pnpm --filter @kolko/web run check",
+    "test:web": "pnpm --filter @kolko/web run test",
+    "test:e2e": "pnpm --filter @kolko/web run test:e2e",
     "dev": "node scripts/dev.mjs",
-    "build": "npm run build:web",
-    "start": "npm run build:web && KOLKO_STATIC_DIR=web/dist npm run start:server"
+    "build": "pnpm run build:web",
+    "start": "pnpm run build:web && KOLKO_STATIC_DIR=web/dist pnpm run start:server"
   }
 }

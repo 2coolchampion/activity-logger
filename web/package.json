@@ -10,13 +10,13 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@kolko/core": "0.1.0",
+    "@kolko/core": "workspace:*",
     "@tanstack/react-hotkeys": "1.1.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
-    "@kolko/server": "0.1.0",
+    "@kolko/server": "workspace:*",
     "@playwright/test": "1.66.0",
     "@tanstack/react-hotkeys-devtools": "1.0.2",
     "@types/node": "^22.15.0",

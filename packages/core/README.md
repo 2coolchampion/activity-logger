@@ -3,4 +3,4 @@
 - [`@kolko/core`](src/index.ts) exports [graph types and cycle detection](src/graph.ts) and [`TextDocument`](src/text/loro-adapter.ts). Each document wraps a Loro snapshot. Character cursors anchor spans across edits and replay.
 - [`@kolko/core/layout`](src/layout.ts) exports `layoutCanvas` and `LayoutPlacement`. The web app supplies Entity IDs in display order.
 
-Run `npm run check:core` and `npm run test:core` from the repository root.
+Run `pnpm run check:core` and `pnpm run test:core` from the repository root.

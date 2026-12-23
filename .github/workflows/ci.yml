@@ -23,10 +23,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '>=22.18.0 <23'
-          cache: npm
+          cache: pnpm
       - name: Check suppressions
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
@@ -35,10 +36,10 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git diff --quiet "$BASE...HEAD" -- .github/scripts/; then
             node --test .github/scripts/check-suppressions.test.mjs
           fi
-      - run: npm ci
-      - run: npm run check:core && npm run check:server && npm run check:web
-      - run: npm run test:core && npm run test:server && npm run test:web
-      - run: npm run build:web
-      - run: npm run test:e2e
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run check:core && pnpm run check:server && pnpm run check:web
+      - run: pnpm run test:core && pnpm run test:server && pnpm run test:web
+      - run: pnpm run build:web
+      - run: pnpm run test:e2e
         env:
           PLAYWRIGHT_CHROME_PATH: /usr/bin/google-chrome

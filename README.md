@@ -4,19 +4,19 @@ kolko is a local-first workspace for connected notes and files. Link one Entity 
 
 ## Quickstart
 
-Use Node.js 22.x (22.18.0 or later). Run these commands from the repository root.
+Use Node.js 22.x (22.18.0 or later) and the pnpm version pinned in `package.json`. Run these commands from the repository root.
 
 ```sh
-npm install
-npm run seed
-npm run dev
+pnpm install --frozen-lockfile
+pnpm run seed
+pnpm run dev
 ```
 
 Open [127.0.0.1:5173](http://127.0.0.1:5173). Vite proxies `/api` to the local server on port 3001. Try opening the seeded `theme.ts` from **Design Assets** or **Kolko Architecture**. Both paths lead to the same Entity. See [web shortcuts](web/README.md).
 
 Seeding is optional and skips a nonempty graph. Set `KOLKO_DATA_DIR` before seeding and starting to change where kolko stores `kolko.db` and `blobs/`. The default is `./.kolko-data`.
 
-For a built app, stop the dev servers and run `npm start`. It builds the web client and serves it with the API at [127.0.0.1:3001](http://127.0.0.1:3001). The server has no authentication. Keep it local.
+For a built app, stop the dev servers and run `pnpm start`. It builds the web client and serves it with the API at [127.0.0.1:3001](http://127.0.0.1:3001). The server has no authentication. Keep it local.
 
 ## Repository layout
 
@@ -27,12 +27,12 @@ For a built app, stop the dev servers and run `npm start`. It builds the web cli
 
 ## Verification
 
-Run from the root after `npm ci`. The last line requires Chrome or Playwright Chromium. Set `PLAYWRIGHT_CHROME_PATH` for a custom executable. Each browser test starts a server with a fresh temporary SQLite database.
+Run from the root after `pnpm install --frozen-lockfile`. The last line requires Chrome or Playwright Chromium. Run `pnpm --filter @kolko/web exec playwright install chromium` or set `PLAYWRIGHT_CHROME_PATH` to your Chrome executable. Each browser test starts a server with a fresh temporary SQLite database.
 
 ```sh
 node --test .github/scripts/check-suppressions.test.mjs
 node .github/scripts/check-suppressions.mjs --base origin/main
-npm run check:core && npm run check:server && npm run check:web
-npm run test:core && npm run test:server && npm run test:web
-npm run build:web && npm run test:e2e
+pnpm run check:core && pnpm run check:server && pnpm run check:web
+pnpm run test:core && pnpm run test:server && pnpm run test:web
+pnpm run build:web && pnpm run test:e2e
 ```
