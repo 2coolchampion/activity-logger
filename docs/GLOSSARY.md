@@ -10,7 +10,7 @@
 
 ## Storage
 
-- **Text Stream** — An Entity’s editable body, stored as a Loro CRDT with a plain-text projection and revision number.
+- **Text Document** — The editable body of one Entity. SQLite stores its Loro snapshot, plain text and revision in `entity_text`.
 - **Blob** — A file attached to an Entity. Each Entity can hold one attachment.
 - **`KOLKO_DATA_DIR`** — The environment variable selecting the directory for the local database and attachments.
 

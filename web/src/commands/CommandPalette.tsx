@@ -29,7 +29,7 @@ function moveSearch(dialog: HTMLDialogElement, opening: boolean) {
   ], { duration: 230, easing: 'cubic-bezier(.2,.8,.2,1)' });
 }
 
-export type Mode = 'Search' | 'Actions' | 'Link child' | 'Open a note side-by-side' | 'Keyboard Shortcuts';
+export type Mode = 'Search' | 'Actions' | 'Link child' | 'Open an Entity side by side' | 'Keyboard Shortcuts';
 
 function Modal({ close, children }: { close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -115,7 +115,7 @@ export function CommandPalette({ mode, switchMode, items, active, split, select,
   const search = mode === 'Search';
   const actions = mode === 'Actions';
   const help = mode === 'Keyboard Shortcuts';
-  const second = mode === 'Open a note side-by-side';
+  const second = mode === 'Open an Entity side by side';
   const term = query.trim();
   const parent = path.at(-1);
   function reset(value = '') {
@@ -154,7 +154,7 @@ export function CommandPalette({ mode, switchMode, items, active, split, select,
       { label: 'Link Existing Entity as Child', run: () => go('Link child') },
       { label: 'Toggle Root Node', run: () => finish(patchEntity(active.id, { is_root: !active.is_root })) },
     ] : [],
-    ...split ? [{ label: 'Open a note side-by-side', run: () => go('Open a note side-by-side') }] : [],
+    ...split ? [{ label: 'Open an Entity side by side', run: () => go('Open an Entity side by side') }] : [],
     ...themes.map(choice => ({
       label: 'Theme: ' + choice[0].toUpperCase() + choice.slice(1), checked: theme === choice,
       run: () => { setTheme(choice); close(); },

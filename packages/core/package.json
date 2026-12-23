@@ -5,15 +5,14 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./layout": "./src/layout/index.ts",
-    "./secret-redaction": "./src/secret-redaction.ts"
+    "./layout": "./src/layout.ts"
   },
   "scripts": {
     "check": "tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
-    "@kolko/text-stream": "0.1.0"
+    "loro-crdt": "1.20.0"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

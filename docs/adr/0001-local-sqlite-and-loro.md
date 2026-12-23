@@ -2,6 +2,4 @@
 
 kolko v1 runs on one machine without cloud services or authentication. Node.js 22.18+ uses `node:sqlite` for the graph and FTS5 index in `kolko.db` and keeps attachment bytes in `blobs/`, both under `KOLKO_DATA_DIR`.
 
-Each Entity has one Loro CRDT Text Stream through `packages/text-stream`. SQLite stores its snapshot, revision and plain text together so search can index edits without decoding snapshots.
-
-The Git tag `archive/activity-logger-pre-pivot` preserves pre-pivot history.
+Each Entity owns one [Text Document](../../packages/core/src/text/loro-adapter.ts). The server checks the expected revision when supplied. A text edit writes the Loro snapshot, plain text and revision to `entity_text` and refreshes `entities_fts` in the same transaction. Search reads the index without decoding snapshots.

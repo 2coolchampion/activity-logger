@@ -43,8 +43,6 @@ export const createEdge = (source_id: string, target_id: string, relation?: stri
 export const deleteEdge = (id: string) => request<Deleted>('edges/' + encodeURIComponent(id), { method: 'DELETE' });
 export const getChildren = async (id: string) =>
   (await request<{ edges: LinkedGraphEntity[] }>(entity(id) + '/children')).edges;
-export const getBacklinks = async (id: string) =>
-  (await request<{ edges: LinkedGraphEntity[] }>(entity(id) + '/backlinks')).edges;
 
 export const uploadBlob = (id: string, data: Blob, filename: string, mime = data.type) =>
   request<{ entity_id: string; blob: BlobMetadata }>(entity(id) + '/blob', {

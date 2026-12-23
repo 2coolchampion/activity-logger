@@ -10,7 +10,7 @@ export function seedStore(store: KolkoStore, { reset = false } = {}) {
   const minute = 60_000;
   const entities: (CreateEntity & { id: string })[] = [
     { id: 'architecture', title: 'Kolko Architecture', is_root: true,
-      plain_text: 'One local graph. SQLite stores links and metadata. Each entity has its own Loro text stream.' },
+      plain_text: 'One local graph. SQLite stores links and metadata. Each entity has its own Loro text document.' },
     { id: 'daily', title: 'Daily Notes', is_root: true, traits: { cadence: 'daily' } },
     { id: 'design', title: 'Design Assets', is_root: true, traits: { palette: ['teal', 'slate'] } },
     { id: 'links', title: 'Link review', traits: { status: 'draft', tags: ['graph', 'navigation'] },

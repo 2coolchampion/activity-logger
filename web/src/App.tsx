@@ -8,7 +8,7 @@ import { PeekStack, usePeeks } from './canvas/PeekStack';
 import { discovery } from './entities';
 import { dismissShortcuts, initialState, navigate } from './canvas/navigation';
 import { CommandPalette, type Mode } from './commands/CommandPalette';
-import { EntityCard } from './library/EntityCard';
+import { EntityCard } from './entity/EntityCard';
 import { Icon } from './Icon';
 
 export default function App() {

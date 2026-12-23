@@ -27,27 +27,17 @@ jobs:
         with:
           node-version: '>=22.18.0 <23'
           cache: npm
-      - if: github.event_name == 'pull_request'
-        run: node .github/scripts/check-suppressions.mjs --base "$BASE"
+      - name: Check suppressions
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+        run: |
+          node .github/scripts/check-suppressions.mjs --base "$BASE"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && ! git diff --quiet "$BASE...HEAD" -- .github/scripts/; then
+            node --test .github/scripts/check-suppressions.test.mjs
+          fi
       - run: npm ci
-      - run: node --test .github/scripts/check-suppressions.test.mjs
-      - run: npm run check:text-stream && npm run check:core && npm run check:server && npm run check:web
-      - run: npm run test:text-stream && npm run test:core && npm run test:server && npm run test:web
-
-  e2e:
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '>=22.18.0 <23'
-          cache: npm
-      - run: npm ci
+      - run: npm run check:core && npm run check:server && npm run check:web
+      - run: npm run test:core && npm run test:server && npm run test:web
       - run: npm run build:web
       - run: npm run test:e2e
         env:

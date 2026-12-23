@@ -3,7 +3,7 @@ import { createServer as httpServer, type IncomingMessage } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { openKolkoStore, StoreError, type KolkoStore } from './store.ts';
 
-export interface ServerOptions {
+interface ServerOptions {
   dataDir?: string;
   store?: KolkoStore;
   staticDir?: string;

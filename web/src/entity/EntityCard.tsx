@@ -5,7 +5,7 @@ import { traitValue } from '../entities';
 import { Icon } from '../Icon';
 import { discardDraft } from './drafts';
 import { InlineEditor } from './InlineEditor';
-import './library.css';
+import './entity.css';
 
 function Attachment({ blob }: { blob: BlobMetadata }) {
   const url = '/api/blobs/' + encodeURIComponent(blob.id);

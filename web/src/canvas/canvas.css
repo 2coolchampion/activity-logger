@@ -15,8 +15,7 @@
   grid-area: 1 / 1;
   isolation: isolate;
 }
-.canvas-ruler { font: 16px/1.55 var(--font-sans); }
-.canvas-ruler { position: absolute; width: 10ch; visibility: hidden; }
+.canvas-ruler { font: 16px/1.55 var(--font-sans); position: absolute; width: 10ch; visibility: hidden; }
 .canvas-plane { position: relative; height: 100%; }
 .canvas-tile {
   position: absolute;
@@ -34,6 +33,7 @@
   overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
+  gap: 14px;
   height: 100%;
   padding: clamp(12px, 2vw, 24px);
 }
@@ -88,12 +88,11 @@
   box-shadow: var(--shadow-floating);
 }
 .peek[hidden] { display: none; }
-.peek header { min-height: 42px; flex: none; }
 .peek-clear { flex: none; font-size: 12px; padding: 6px; }
 .peek-content { overflow: auto; overscroll-behavior: contain; flex: 1; }
 .peek footer { display:flex; gap: 4px; align-items:center; justify-content:space-between; padding-top: 6px; }
 .peek .card-close { z-index: 2; }
-.peek header { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.peek header { min-height: 42px; flex: none; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
 .peek header > div { display: flex; align-items: center; padding: 2px; overflow: auto; white-space: nowrap; color: var(--text-secondary); }
 .peek header > div button { flex: none; padding: 5px 6px; }
 .peek header [role=tab] { max-width: 15ch; overflow: hidden; text-overflow: ellipsis; display: block; }
@@ -101,7 +100,9 @@
 .peek h2 { margin: 14px 0; }
 @media (prefers-reduced-motion: reduce) { .canvas-tile { transition: none; } }
 
-.canvas-tile.center { corner-shape: round; }
+.canvas-tile.center { z-index: 4; corner-shape: round; }
+.canvas-tile.summary { z-index: 3; }
+.canvas-tile.preview { z-index: 2; }
 .canvas-tile.center:has(> .panel-handles) { overflow: visible; }
 .canvas-tile.center > .card-scroll { border-radius: inherit; }
 .panel-handles {
@@ -152,15 +153,14 @@
 .open-alongside:is(:hover,:focus-visible) .split-right { fill: var(--accent-focus); }
 .open-alongside:is(:hover,:focus-visible) span { opacity: 1; transform: none; }
 /* Lift the tile's stacking context above adjoining panes while its label is visible. */
-.canvas-tile:has(> .open-alongside:is(:hover,:focus-visible)) { z-index: 5 !important; }
+.canvas-tile:has(> .open-alongside:is(:hover,:focus-visible)) { z-index: 5; }
 .canvas-tile > .open-alongside { position: absolute; right: 4px; bottom: 4px; }
 .canvas-tile[data-edge=left] .open-alongside span { left: 100%; right: auto; }
-.peek .open-alongside { float: right; }
 @media (prefers-reduced-motion: reduce) {
   .open-alongside span, .open-alongside .split-right { transition: none; }
   .open-alongside span { transform: none; }
 }
-.canvas-tile.card:has(.open-alongside) .tile-open { padding-bottom: 32px; }
+.canvas-tile.summary:has(.open-alongside) .tile-open { padding-bottom: 32px; }
 .canvas-tile.preview:has(.open-alongside) .tile-open { padding-right: 29px; }
 
 .discovery {

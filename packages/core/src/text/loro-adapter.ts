@@ -1,22 +1,18 @@
 import { Cursor, LoroDoc, UndoManager, VersionVector } from 'loro-crdt';
 import {
   compareSpans, sliceByUtf16, utf16ToUnicodeOffset,
-  type ProjectedSpan, type SpanPromotionInput, type TextDelta, type TextStreamDocument, type TextStreamEngine,
+  type ProjectedSpan, type SpanPromotionInput,
 } from './contract.ts';
 
-export const loroEngine: TextStreamEngine = {
-  name: 'loro',
-  create: snapshot => new LoroStream(snapshot),
-};
+type Anchor = { key: string; first: number[]; last: number[] };
+type TextDelta = { retain: number } | { insert: string } | { delete: number };
 
-type Anchor = { key: string; first: number[]; last: number[]; isSecret: boolean; label: string };
-
-class LoroStream implements TextStreamDocument {
+export class TextDocument {
   private readonly doc = new LoroDoc();
   private readonly content = this.doc.getText('content');
   private readonly spans = this.doc.getMap('spans');
   private readonly history: UndoManager;
-  // Earlier local history may still contain pieces of a repaired secret.
+  // Earlier local history may still contain pieces of a restored span.
   private readonly repairedAt = new Map<string, number>();
   private historyCounter = 0;
 
@@ -26,7 +22,7 @@ class LoroStream implements TextStreamDocument {
     if (snapshot) this.applyUpdate(snapshot);
     // Each new LoroDoc allocates its own random peer, including on restore.
     this.history = new UndoManager(this.doc, {
-      mergeInterval: 0, excludeOriginPrefixes: ['trim-boundary', 'restore-secret'],
+      mergeInterval: 0, excludeOriginPrefixes: ['trim-boundary', 'restore-span'],
       onPop: (_, __, range) => { this.historyCounter = range.start; },
     });
   }
@@ -34,23 +30,17 @@ class LoroStream implements TextStreamDocument {
   get peerId() { return this.doc.peerIdStr; }
   get text() { return this.content.toString(); }
 
-  transact(edit: () => void) {
-    this.history.groupStart();
-    try { edit(); } finally { this.history.groupEnd(); }
-  }
-
   replace(start: number, end: number, text: string) {
     sliceByUtf16(this.text, start, end);
     if (typeof text !== 'string' || !text.isWellFormed() || text.includes('\0')) throw new RangeError('Invalid text');
-    if (start !== end) this.trimBeforeDelete(start, end);
+    if (start !== end && this.spans.size) this.trimBeforeDelete(start, end);
     this.content.splice(start, end - start, text);
     this.doc.commit();
   }
 
-  promote({ spanId, startUtf16: start, endUtf16: end, label = '', isSecret = false }: SpanPromotionInput) {
+  promote({ spanId, startUtf16: start, endUtf16: end }: SpanPromotionInput) {
     if (typeof spanId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(spanId) ||
-        typeof label !== 'string' || label.includes('\0') || typeof isSecret !== 'boolean' || this.spans.get(spanId) != null ||
-        !sliceByUtf16(this.text, start, end)) throw new RangeError('Invalid promotion');
+        this.spans.get(spanId) != null || !sliceByUtf16(this.text, start, end)) throw new RangeError('Invalid promotion');
     // Both APIs use UTF-16. Bind side 0 to the first character itself.
     // An exclusive-end cursor would follow the next character on insertion.
     const first = this.capture(start);
@@ -59,10 +49,7 @@ class LoroStream implements TextStreamDocument {
     const key = 'span_' + this.peerId + '_' + spanId;
     this.doc.configTextStyle({ [key]: { expand: 'none' } });
     this.content.mark({ start, end }, key, true);
-    this.spans.set(spanId, {
-      key, first, last, isSecret: isSecret || label === '#secret',
-      label: label || (isSecret ? '#secret' : ''),
-    });
+    this.spans.set(spanId, { key, first, last });
     this.doc.commit();
   }
 
@@ -81,9 +68,9 @@ class LoroStream implements TextStreamDocument {
     return tombstoned === deleted ? position?.offset : undefined;
   }
 
-  anchor(spanId: string) {
+  private anchor(spanId: string) {
     const anchor = this.spans.get(spanId) as Anchor | undefined;
-    if (!anchor || typeof anchor.label !== 'string' || typeof anchor.isSecret !== 'boolean' ||
+    if (!anchor || typeof anchor.key !== 'string' ||
         !Array.isArray(anchor.first) || !Array.isArray(anchor.last)) throw new Error('Invalid span metadata');
     return anchor;
   }
@@ -109,12 +96,12 @@ class LoroStream implements TextStreamDocument {
       // A concurrent insert from a peer that has not seen the mark can be
       // included despite expand:none. Clamp to both live character IDs.
       // A deleted endpoint (including an undo reinsert) falls back to the mark.
-      const { first, last, isSecret, label } = this.anchor(spanId);
+      const { first, last } = this.anchor(spanId);
       const startUtf16 = this.resolve(first) ?? range.start;
       const lastStart = this.resolve(last);
       const endUtf16 = lastStart === undefined ? range.end :
         lastStart + (plainText.codePointAt(lastStart)! > 0xffff ? 2 : 1);
-      result.push({ spanId, range, isSecret, label, startUtf16, endUtf16 });
+      result.push({ spanId, range, startUtf16, endUtf16 });
     }
     return result;
   }
@@ -140,8 +127,8 @@ class LoroStream implements TextStreamDocument {
 
   project() {
     const plainText = this.text;
-    const spans: ProjectedSpan[] = this.markedRanges().map(({ spanId, isSecret, label, startUtf16, endUtf16 }) => ({
-      spanId, isSecret, label, startUtf16, endUtf16,
+    const spans: ProjectedSpan[] = this.markedRanges().map(({ spanId, startUtf16, endUtf16 }) => ({
+      spanId, startUtf16, endUtf16,
       startUnicode: utf16ToUnicodeOffset(plainText, startUtf16),
       endUnicode: utf16ToUnicodeOffset(plainText, endUtf16),
     }));
@@ -153,11 +140,10 @@ class LoroStream implements TextStreamDocument {
 
   private restore(action: () => boolean) {
     // Resolve deleted endpoints before undo moves their insertion points.
-    // A partially deleted secret can still have a live mark at the other end.
+    // A partially deleted span can still have a live mark at the other end.
     const pending = new Map<string, number[]>();
     for (const id of this.spans.keys()) {
-      const { first, last, isSecret } = this.anchor(id);
-      if (!isSecret) continue;
+      const { first, last } = this.anchor(id);
       const offsets = [first, last].map(c => this.resolve(c, true)).filter(n => n !== undefined);
       if (offsets.length) pending.set(id, offsets);
     }
@@ -178,8 +164,8 @@ class LoroStream implements TextStreamDocument {
     if (!edits.length) return true;
     for (const span of boundaries) {
       const repairedAt = this.repairedAt.get(span.spanId);
-      // Newer edits already saw the repaired mark, including public neighbors.
-      if (!span.isSecret || repairedAt === undefined || this.historyCounter >= repairedAt) continue;
+      // Newer edits already saw the repaired mark, including adjacent characters.
+      if (repairedAt === undefined || this.historyCounter >= repairedAt) continue;
       const offsets = pending.get(span.spanId) ?? [];
       pending.set(span.spanId, [...offsets, span.startUtf16, span.endUtf16]);
     }
@@ -187,25 +173,25 @@ class LoroStream implements TextStreamDocument {
     for (const [id, offsets] of pending) {
       const restored = edits.filter(edit => offsets.some(n => edit.from <= n && n <= edit.to));
       if (!restored.length) continue;
-      // When a replacement also deleted neighbors we cannot distinguish
-      // them from secret characters. Protect the entire restored run.
+      // A mark known at deletion time already covers the exact restored characters.
       const span = live.get(id);
+      if (span && restored.some(edit => edit.start < span.endUtf16 && edit.end > span.startUtf16)) continue;
       const start = Math.min(span?.startUtf16 ?? Infinity, restored[0]!.start);
       const end = Math.max(span?.endUtf16 ?? 0, restored.at(-1)!.end);
-      if (span && span.startUtf16 === start && span.endUtf16 === end) continue;
       this.repairedAt.set(id, this.historyCounter);
       const anchor = this.anchor(id);
       const last = end - [...this.text.slice(start, end)].at(-1)!.length;
       this.content.mark({ start, end }, anchor.key, true);
       this.spans.set(id, { ...anchor, first: this.capture(start), last: this.capture(last) });
     }
-    this.doc.commit({ origin: 'restore-secret' });
+    this.doc.commit({ origin: 'restore-span' });
     return true;
   }
   version() {
     const version = this.doc.oplogVersion();
     try { return version.encode(); } finally { version.free(); }
   }
+  // Every operation since this version must causally include it.
   changesFollow(version: Uint8Array) {
     const base = VersionVector.decode(version);
     const current = this.doc.oplogVersion();
@@ -231,14 +217,8 @@ class LoroStream implements TextStreamDocument {
     try { return this.doc.export({ mode: 'update', from }); } finally { from.free(); }
   }
   exportSnapshot() { return this.doc.export({ mode: 'snapshot' }); }
-  applyUpdate(bytes: Uint8Array, onTextChange?: (delta: TextDelta[]) => void) {
-    // Character identity disambiguates edits in repeated text for editor selections.
-    const unsubscribe = onTextChange && this.content.subscribe(batch => {
-      for (const { diff } of batch.events) if (diff.type === 'text') onTextChange(diff.diff);
-    });
-    try {
-      if (this.doc.import(bytes).pending?.size) throw new Error('Missing update dependencies');
-    } finally { unsubscribe?.(); }
+  applyUpdate(bytes: Uint8Array) {
+    if (this.doc.import(bytes).pending?.size) throw new Error('Missing update dependencies');
   }
   dispose() {
     this.history.free();
@@ -249,7 +229,7 @@ class LoroStream implements TextStreamDocument {
 }
 
 // Adjacent inserts and deletes form one replacement, in either order.
-// Track both coordinate spaces even when a grouped undo has zero net growth.
+// Track both coordinate spaces even when an undo has zero net growth.
 function restoredSlices(delta: TextDelta[]) {
   const slices = [];
   let from = 0, start = 0, to = 0, end = 0;

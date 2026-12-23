@@ -20,22 +20,19 @@ For a built app, stop the dev servers and run `npm start`. It builds the web cli
 
 ## Repository layout
 
-- [packages/text-stream](packages/text-stream/src/) defines the Text Stream contract and Loro CRDT adapter.
-- [packages/core](packages/core/) provides graph types, cycle detection, layout and redaction helpers.
+- [packages/core](packages/core/) defines graph types, checks containment cycles, lays out the Canvas and wraps Loro in [TextDocument](packages/core/src/text/loro-adapter.ts).
 - [packages/server](packages/server/src/) serves HTTP, stores the graph and text in SQLite, indexes search with FTS5 and manages file attachments.
 - [web](web/) contains the React UI, Vite configuration and Playwright tests.
 - [scripts/dev.mjs](scripts/dev.mjs) starts the server and Vite together.
 
 ## Verification
 
-Run from the root. The last line requires Chrome or Playwright Chromium. Set `PLAYWRIGHT_CHROME_PATH` for a custom executable. Each browser test starts a server with a fresh temporary SQLite database.
+Run from the root after `npm ci`. The last line requires Chrome or Playwright Chromium. Set `PLAYWRIGHT_CHROME_PATH` for a custom executable. Each browser test starts a server with a fresh temporary SQLite database.
 
 ```sh
 node --test .github/scripts/check-suppressions.test.mjs
 node .github/scripts/check-suppressions.mjs --base origin/main
-npm run check:text-stream && npm run check:core && npm run check:server && npm run check:web
-npm run test:text-stream && npm run test:core && npm run test:server && npm run test:web
+npm run check:core && npm run check:server && npm run check:web
+npm run test:core && npm run test:server && npm run test:web
 npm run build:web && npm run test:e2e
 ```
-
-The Git tag `archive/activity-logger-pre-pivot` preserves pre-pivot history.

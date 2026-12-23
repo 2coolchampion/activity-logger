@@ -55,9 +55,9 @@ export function discardDraft(id: string) {
   return pending.get(id)?.discard();
 }
 
-type TextSource = Pick<GraphEntity, 'id' | 'plain_text' | 'revision'>;
+type EntityText = Pick<GraphEntity, 'id' | 'plain_text' | 'revision'>;
 
-function editSession(entity: TextSource, saved: () => void) {
+function editSession(entity: EntityText, saved: () => void) {
   const { id } = entity;
   let base = entity.plain_text;
   let revision = entity.revision;
@@ -66,7 +66,7 @@ function editSession(entity: TextSource, saved: () => void) {
   const session = {
     draft: fresh(base), busy: false, error: '', conflict: false,
     notify: () => {},
-    sync(entity: TextSource) {
+    sync(entity: EntityText) {
       if (discarded || session.busy || session.error || pending.has(id) ||
           base !== session.draft.text || entity.revision <= revision) return;
       base = entity.plain_text;
@@ -144,5 +144,5 @@ function editSession(entity: TextSource, saved: () => void) {
   return session;
 }
 
-export const resumeDraft = (entity: TextSource, saved: () => void) =>
+export const resumeDraft = (entity: EntityText, saved: () => void) =>
   pending.get(entity.id) ?? editSession(entity, saved);
