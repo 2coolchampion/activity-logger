@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 const port = process.env.KOLKO_SERVER_PORT || process.env.PORT || '3001';
 const children = [
   spawn(process.execPath, ['packages/server/src/cli.ts'], { stdio: 'inherit', env: { ...process.env, PORT: port } }),
-  spawn(process.execPath, ['node_modules/vite/bin/vite.js', 'web'], { stdio: 'inherit' }),
+  spawn(process.execPath, ['web/node_modules/vite/bin/vite.js', 'web'], { stdio: 'inherit' }),
 ];
 
 function stop() {

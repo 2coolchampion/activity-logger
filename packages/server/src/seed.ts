@@ -39,7 +39,10 @@ export function seedStore(store: KolkoStore, { reset = false } = {}) {
 }
 
 if (import.meta.main) {
-  const { values } = parseArgs({ options: { dir: { type: 'string' }, reset: { type: 'boolean' } } });
+  // pnpm forwards an optional argument separator to the script.
+  const args = process.argv.slice(2);
+  if (args[0] === '--') args.shift();
+  const { values } = parseArgs({ args, options: { dir: { type: 'string' }, reset: { type: 'boolean' } } });
   const dir = values.dir ?? process.env.KOLKO_DATA_DIR ?? './.kolko-data';
   const store = openKolkoStore(resolve(process.env.INIT_CWD ?? process.cwd(), dir));
   try { console.log(JSON.stringify(seedStore(store, values))); }

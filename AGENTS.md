@@ -13,7 +13,7 @@ Read the [README](README.md) for setup and [verification](README.md#verification
 
 `packages/core` owns graph types, Canvas layout and Loro text documents. `packages/server` owns HTTP, SQLite and blobs. `web` owns the React UI. `scripts/dev.mjs` starts both servers.
 
-From the root, run `npm run check:core` and `npm run test:core`, substituting `server` or `web` for the workspace under test. For browser flows, run `npm run build:web && npm run test:e2e`.
+From the root, run `pnpm run check:core` and `pnpm run test:core`, substituting `server` or `web` for the workspace under test. For browser flows, run `pnpm run build:web && pnpm run test:e2e`.
 
 Use the [domain guide](docs/agents/domain.md) for terms and decisions, the [skills index](.agents/skills/INDEX.md) for workflows and the [issue tracker guide](docs/agents/issue-tracker.md) for GitHub work.
 

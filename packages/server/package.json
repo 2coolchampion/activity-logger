@@ -13,7 +13,7 @@
     "seed": "node src/seed.ts"
   },
   "dependencies": {
-    "@kolko/core": "0.1.0"
+    "@kolko/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

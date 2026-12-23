@@ -25,7 +25,10 @@ export const test = base.extend<{ app: { url: string; store: KolkoStore } }>({
       await use({ url: 'http://127.0.0.1:' + address.port, store: app.store });
       expect(errors).toEqual([]);
     } finally {
-      await app.close();
+      // Chromium can leave speculative connections open until the page fixture closes.
+      const closing = app.close();
+      app.server.closeAllConnections();
+      await closing;
       rmSync(dataDir, { recursive: true, force: true });
     }
   },
