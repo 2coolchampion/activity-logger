@@ -1,6 +1,6 @@
 # Kolko web
 
-From the repository root, run `pnpm install --frozen-lockfile` and `pnpm run dev`. Open
+From the repository root, run `pnpm install --frozen-lockfile` and `pnpm run dev:sandbox` for demo data or `pnpm run dev` for personal data. Open
 [127.0.0.1:5173](http://127.0.0.1:5173). Vite proxies the API to the local
 server. Use `pnpm start` to build and serve the app on port 3001.
 
@@ -9,7 +9,7 @@ on the Canvas. Linking a child to multiple parents shares its Text Document.
 
 The [Entity editor](src/entity/) autosaves drafts on the [Canvas](src/canvas/).
 The PeekStack shows read-only previews. The [Command Palette](src/commands/)
-supports browsing, search and actions.
+supports browsing, title and text search, and actions.
 
 - **Ctrl+/** opens search. Use **→** to browse children and **←** to go up.
 - **Enter** opens the selection. **Shift+Enter** or right-click opens a Peek.

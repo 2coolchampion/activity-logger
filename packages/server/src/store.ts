@@ -18,7 +18,7 @@ export class StoreError extends Error {
 
 export type KolkoStore = ReturnType<typeof openKolkoStore>;
 export type CreateEntity = Pick<GraphEntity, 'title'> & Partial<Omit<GraphEntity, 'title' | 'blob' | 'revision'>>;
-export type EntityPatch = Partial<Pick<GraphEntity, 'title' | 'traits' | 'is_root' | 'last_opened_at'>> & { opened?: boolean };
+export type EntityPatch = Partial<Pick<GraphEntity, 'title' | 'is_root' | 'last_opened_at'>> & { opened?: boolean };
 type CreateEdge = Pick<GraphEdge, 'source_id' | 'target_id'> & Partial<Pick<GraphEdge, 'id' | 'relation' | 'created_at'>>;
 export interface ListOptions { recent?: boolean; roots?: boolean; q?: string; limit?: number }
 
@@ -40,16 +40,6 @@ function validString(value: string) {
 
 function nonempty(value: string) {
   return validString(value) && value.trim().length > 0;
-}
-
-function serializeTraits(value: unknown) {
-  check(value !== null && typeof value === 'object' &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value)), 'traits');
-  try {
-    return JSON.stringify(value);
-  } catch {
-    throw new StoreError(400, 'invalid_input', 'Invalid traits');
-  }
 }
 
 type Row = Record<string, SQLOutputValue>;
@@ -84,7 +74,7 @@ function blob(row: Row): BlobMetadata {
 
 function entity(row: Row): GraphEntity {
   return {
-    id: String(row.id), title: String(row.title), traits: JSON.parse(String(row.traits)),
+    id: String(row.id), title: String(row.title),
     is_root: Boolean(row.is_root), blob: row.blob_id ? blob(row) : null,
     plain_text: String(row.plain_text), revision: Number(row.revision),
     created_at: Number(row.created_at), updated_at: Number(row.updated_at),
@@ -106,7 +96,7 @@ export function openKolkoStore(dataDir: string) {
   }
   db.exec(`
     CREATE TABLE IF NOT EXISTS entities (
-      id TEXT PRIMARY KEY, title TEXT NOT NULL, traits TEXT NOT NULL DEFAULT '{}',
+      id TEXT PRIMARY KEY, title TEXT NOT NULL,
       is_root INTEGER NOT NULL DEFAULT 0, blob_id TEXT, blob_name TEXT, blob_mime TEXT, blob_size INTEGER,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_opened_at INTEGER
     );
@@ -127,7 +117,6 @@ export function openKolkoStore(dataDir: string) {
       loro_snapshot BLOB NOT NULL, plain_text TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL
     );
-    CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(entity_id UNINDEXED, title, plain_text, traits);
   `);
 
   function write<T>(action: () => T): T {
@@ -142,9 +131,21 @@ export function openKolkoStore(dataDir: string) {
     }
   }
 
+  const insertIndex = `INSERT INTO entities_fts SELECT e.id, e.title, t.plain_text FROM ${tables}`;
+  write(() => {
+    if (db.prepare('PRAGMA table_info(entities)').all().some(row => row.name === 'traits')) {
+      db.exec('ALTER TABLE entities DROP COLUMN traits');
+    }
+    const fields = db.prepare('PRAGMA table_info(entities_fts)').all();
+    const legacy = fields.some(row => row.name === 'traits');
+    if (legacy) db.exec('DROP TABLE entities_fts');
+    db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(entity_id UNINDEXED, title, plain_text)');
+    if (legacy || !fields.length) db.exec(insertIndex);
+  });
+
   function index(id: string) {
     db.prepare('DELETE FROM entities_fts WHERE entity_id = ?').run(id);
-    db.prepare(`INSERT INTO entities_fts SELECT e.id, e.title, t.plain_text, e.traits FROM ${tables} WHERE e.id = ?`).run(id);
+    db.prepare(`${insertIndex} WHERE e.id = ?`).run(id);
   }
 
   function find(id: string) {
@@ -195,7 +196,7 @@ export function openKolkoStore(dataDir: string) {
         .all(...(match ? [match] : []), limit ?? -1).map(entity);
     },
 
-    createEntity({ id = randomUUID(), title, traits = {}, is_root = false, plain_text = '',
+    createEntity({ id = randomUUID(), title, is_root = false, plain_text = '',
       created_at = Date.now(), updated_at = created_at, last_opened_at = null }: CreateEntity) {
       check(nonempty(id), 'id');
       check(validString(title), 'title');
@@ -203,11 +204,10 @@ export function openKolkoStore(dataDir: string) {
       check(typeof is_root === 'boolean', 'is_root');
       check(Number.isSafeInteger(created_at) && Number.isSafeInteger(updated_at) &&
         (last_opened_at === null || Number.isSafeInteger(last_opened_at)), 'timestamp');
-      const json = serializeTraits(traits);
       return write(() => {
-        const result = db.prepare(`INSERT INTO entities (id, title, traits, is_root, created_at, updated_at, last_opened_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
-          .run(id, title, json, Number(is_root), created_at, updated_at, last_opened_at);
+        const result = db.prepare(`INSERT INTO entities (id, title, is_root, created_at, updated_at, last_opened_at)
+          VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`)
+          .run(id, title, Number(is_root), created_at, updated_at, last_opened_at);
         if (!result.changes) conflict('Entity already exists');
         const text = editText(plain_text)!;
         db.prepare('INSERT INTO entity_text (entity_id, loro_snapshot, plain_text, updated_at) VALUES (?, ?, ?, ?)')
@@ -231,12 +231,11 @@ export function openKolkoStore(dataDir: string) {
         check(typeof is_root === 'boolean', 'is_root');
         check(typeof opened === 'boolean', 'opened');
         check(last_opened_at === null || Number.isSafeInteger(last_opened_at), 'last_opened_at');
-        const traits = patch.traits === undefined ? String(row.traits) : serializeTraits(patch.traits);
-        const reindex = title !== row.title || traits !== row.traits;
+        const reindex = title !== row.title;
         const now = Date.now();
         const updated = reindex || Number(is_root) !== row.is_root ? now : Number(row.updated_at);
-        db.prepare('UPDATE entities SET title=?, traits=?, is_root=?, last_opened_at=?, updated_at=? WHERE id=?')
-          .run(title, traits, Number(is_root), opened ? now : last_opened_at, updated, id);
+        db.prepare('UPDATE entities SET title=?, is_root=?, last_opened_at=?, updated_at=? WHERE id=?')
+          .run(title, Number(is_root), opened ? now : last_opened_at, updated, id);
         if (reindex) index(id);
         return find(id)!;
       });

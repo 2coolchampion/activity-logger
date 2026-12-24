@@ -2,7 +2,6 @@ export interface BlobMetadata { id: string; name: string; mime: string; size: nu
 export interface GraphEntity {
   id: string;
   title: string;
-  traits: Record<string, unknown>;
   is_root: boolean;
   blob: BlobMetadata | null;
   plain_text: string;

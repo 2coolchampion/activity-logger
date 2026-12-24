@@ -1,6 +1,6 @@
 import { layoutCanvas } from '@kolko/core/layout';
 import type { GraphEntityDetail } from '@kolko/core';
-import { orderedEntityIds, discovery, traitValue } from '../src/entities';
+import { orderedEntityIds, discovery } from '../src/entities';
 import { canOpenAlongside } from '../src/canvas/Alongside';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -24,7 +24,7 @@ test('promotion replaces only the active center, alongside needs space', () => {
 });
 
 function entity(id: string, updated_at = 0): GraphEntityDetail {
-  return { id, title: id, traits: {}, is_root: false, plain_text: '', revision: 0, created_at: 0,
+  return { id, title: id, is_root: false, plain_text: '', revision: 0, created_at: 0,
     updated_at, last_opened_at: null, blob: null, children: [], backlinks: [] };
 }
 
@@ -44,11 +44,6 @@ test('both link directions precede newer unrelated tiles in the layout, with sta
   const items = [active, entity('z', 5), entity('parent', 1), entity('a', 5), entity('child', 1), entity('latest', 8)];
   const layout = layoutCanvas({ width: 1440, height: 900, chPx: 9 }, [active.id], orderedEntityIds(items, active));
   expect(layout.map(p => p.entityId)).toEqual(['focus', 'child', 'parent', 'latest', 'a', 'z']);
-});
-
-test('traits parse JSON primitives and preserve other trimmed text', () => {
-  expect([' ts ', ' true ', 'null', '0', '"true"', '[1]', ''].map(traitValue))
-    .toEqual(['ts', true, null, 0, 'true', '[1]', '']);
 });
 
 test('only one distinct pane can be added, and closing it restores the first', () => {

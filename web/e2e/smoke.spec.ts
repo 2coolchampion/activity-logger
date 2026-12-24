@@ -25,23 +25,15 @@ test('create, write at revision zero, reload and clear text', async ({ app, page
   await expect.poll(() => app.store.listEntities()[0]).toMatchObject({ plain_text: '', revision: 2 });
 });
 
-test('edit traits and keep the root on the resting canvas', async ({ app, page }) => {
+test('toggle Root Node and keep the root on the resting canvas', async ({ app, page }) => {
   app.store.createEntity({ title: 'Module' });
   await page.goto(app.url);
   await openRecent(page, 'Module');
-  await page.getByLabel('Trait key').fill('fileType');
-  await page.getByLabel('Trait value').fill('js');
-  await page.getByRole('button', { name: 'Add trait' }).click();
-  const value = page.getByRole('textbox', { name: 'fileType' });
-  await value.fill('ts');
-  await value.press('Enter');
   const root = page.getByRole('button', { name: /Root Node/ });
   await root.click();
   await expect(root).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => app.store.listEntities()[0].traits).toEqual({ fileType: 'ts' });
   await page.reload();
   await page.getByRole('region', { name: 'Root Nodes' }).getByRole('button', { name: 'Module' }).click();
-  await expect(value).toHaveValue('ts');
   await expect(root).toHaveAttribute('aria-pressed', 'true');
 });
 

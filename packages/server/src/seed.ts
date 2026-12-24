@@ -11,15 +11,15 @@ export function seedStore(store: KolkoStore, { reset = false } = {}) {
   const entities: (CreateEntity & { id: string })[] = [
     { id: 'architecture', title: 'Kolko Architecture', is_root: true,
       plain_text: 'One local graph. SQLite stores links and metadata. Each entity has its own Loro text document.' },
-    { id: 'daily', title: 'Daily Notes', is_root: true, traits: { cadence: 'daily' } },
-    { id: 'design', title: 'Design Assets', is_root: true, traits: { palette: ['teal', 'slate'] } },
-    { id: 'links', title: 'Link review', traits: { status: 'draft', tags: ['graph', 'navigation'] },
+    { id: 'daily', title: 'Daily Notes', is_root: true },
+    { id: 'design', title: 'Design Assets', is_root: true },
+    { id: 'links', title: 'Link review',
       plain_text: 'Show a breadcrumb for each parent. Opening a shared file from either route edits the same text.' },
-    { id: 'edge', title: 'edge.ts', traits: { fileType: 'ts', module: 'graph' },
+    { id: 'edge', title: 'edge.ts',
       plain_text: 'export type Link = { source_id: string; target_id: string; relation: string };' },
-    { id: 'theme', title: 'theme.ts', traits: { fileType: 'ts', module: 'canvas' },
+    { id: 'theme', title: 'theme.ts',
       plain_text: "export const accent = '#1e8580';" },
-    { id: 'swatch', title: 'Teal swatch', traits: { hex: '#1e8580' } },
+    { id: 'swatch', title: 'Teal swatch' },
     { id: 'today', title: 'Studio log', plain_text: 'Tested the shared link view. Try the new teal accent on selected links.' },
   ];
   const entityIds = entities.map((item, i) => store.createEntity({
@@ -42,9 +42,15 @@ if (import.meta.main) {
   // pnpm forwards an optional argument separator to the script.
   const args = process.argv.slice(2);
   if (args[0] === '--') args.shift();
-  const { values } = parseArgs({ args, options: { dir: { type: 'string' }, reset: { type: 'boolean' } } });
-  const dir = values.dir ?? process.env.KOLKO_DATA_DIR ?? './.kolko-data';
-  const store = openKolkoStore(resolve(process.env.INIT_CWD ?? process.cwd(), dir));
+  const { values } = parseArgs({ args, options: {
+    dir: { type: 'string' }, reset: { type: 'boolean' }, 'allow-personal': { type: 'boolean' },
+  } });
+  const baseDir = process.env.INIT_CWD ?? process.cwd();
+  const dir = resolve(baseDir, values.dir ?? process.env.KOLKO_DATA_DIR ?? './.kolko-sandbox');
+  if (dir === resolve(baseDir, '.kolko-data') && !values['allow-personal']) {
+    throw new Error('Refusing to seed the personal workspace .kolko-data without --allow-personal');
+  }
+  const store = openKolkoStore(dir);
   try { console.log(JSON.stringify(seedStore(store, values))); }
   finally { store.close(); }
 }
