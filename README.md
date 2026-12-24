@@ -4,7 +4,7 @@ kolko is a local-first workspace for connected notes and files. Link one Entity 
 
 ## Quickstart
 
-Use Node.js 22.x (22.18.0 or later) and the pnpm version pinned in `package.json`. Run these commands from the repository root.
+Use Node.js 26 LTS (see [`.node-version`](.node-version)) and the pnpm version pinned in `package.json`. Run these commands from the repository root.
 
 ```sh
 pnpm install --frozen-lockfile

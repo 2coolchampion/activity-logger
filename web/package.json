@@ -19,7 +19,7 @@
     "@kolko/server": "workspace:*",
     "@playwright/test": "1.66.0",
     "@tanstack/react-hotkeys-devtools": "1.0.2",
-    "@types/node": "^22.15.0",
+    "@types/node": "^26",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",

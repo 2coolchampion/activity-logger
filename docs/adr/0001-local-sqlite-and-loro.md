@@ -1,5 +1,5 @@
 # Keep the graph and text local
 
-kolko v1 runs on one machine without cloud services or authentication. Node.js 22.18+ uses `node:sqlite` for the graph and FTS5 index in `kolko.db` and keeps attachment bytes in `blobs/`, both under `KOLKO_DATA_DIR`.
+kolko v1 runs on one machine without cloud services or authentication. Node.js 26 LTS (see [`.node-version`](../../.node-version)) uses `node:sqlite` for the graph and FTS5 index in `kolko.db` and keeps attachment bytes in `blobs/`, both under `KOLKO_DATA_DIR`.
 
 Each Entity owns one [Text Document](../../packages/core/src/text/loro-adapter.ts). The server checks the expected revision when supplied. A text edit writes the Loro snapshot, plain text and revision to `entity_text` and refreshes `entities_fts` in the same transaction. Search reads the index without decoding snapshots.
