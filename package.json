@@ -16,6 +16,7 @@
     "test:web": "pnpm --filter @kolko/web run test",
     "test:e2e": "pnpm --filter @kolko/web run test:e2e",
     "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs",
     "dev:sandbox": "pnpm run seed -- --dir ./.kolko-sandbox && KOLKO_DATA_DIR=./.kolko-sandbox node scripts/dev.mjs",
     "dev": "node scripts/dev.mjs",
     "build": "pnpm run build:web",

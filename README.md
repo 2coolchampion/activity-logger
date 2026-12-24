@@ -21,17 +21,37 @@ For a built app, stop the dev servers and run `pnpm start`. It builds the web cl
 
 ## Backups
 
-Run `pnpm run backup` to snapshot the personal workspace, or pass `-- --dir <directory>` to select a source. SQLite's `VACUUM INTO` includes committed changes even while the server is running. Attachments are copied separately, so let uploads and removals finish first. Each snapshot uses a UTC folder named `YYYY-MM-DD_HH-MM-SS`.
-
-For local backups, set `KOLKO_BACKUP_DIR` to a folder outside the workspace. For Google Drive, run these three commands and create a Drive remote named `gdrive` during configuration.
+Set `KOLKO_BACKUP_DIR` to a folder outside the workspace for local backups. For Google Drive, install rclone and configure a Drive remote named `gdrive` with your own OAuth client and the `drive.file` scope.
 
 ```sh
 brew install rclone
 rclone config
-export KOLKO_BACKUP_REMOTE=gdrive:kolko-backups
+export KOLKO_BACKUP_REMOTE=gdrive:kolko-backup
 ```
 
-The remote takes precedence if both destinations are set. With a destination configured, `pnpm run dev` starts a backup in the background and allows up to 15 seconds for another after graceful shutdown. Press Ctrl+C twice to exit immediately. The sandbox skips automatic backups.
+`KOLKO_BACKUP_REMOTE` takes precedence over `KOLKO_BACKUP_DIR`. Run `pnpm run backup` for the personal workspace or `pnpm run backup -- --dir <directory>` for another source. SQLite's `VACUUM INTO` captures committed changes while the server is running. Let attachment uploads and removals finish first.
+
+Each destination stores immutable attachments once under `blobs/<uuid>`. Each UTC snapshot under `snapshots/YYYY-MM-DD_HH-MM-SS/` contains a full `kolko.db` and a `manifest.json` with sizes and SHA-256 hashes. The manifest is written last and marks the snapshot complete. Keep the shared blobs even after deleting attachments locally. Older snapshots may still need them.
+
+Backups skip unchanged content, including when you only opened cards. The source's local `.last-backup.json` tracks the last successful destination and digest. Use `pnpm run backup -- --force` to take another snapshot. With a destination configured, `pnpm run dev` starts a backup in the background and allows up to 15 seconds for another after graceful shutdown. Press Ctrl+C twice to exit immediately. Automatic backups skip `.kolko-sandbox`. Manual sandbox backups require `--allow-sandbox`.
+
+## Restore & disaster recovery
+
+Stop kolko before replacing a workspace. With the backup destination configured, list snapshots newest first, then restore the latest complete snapshot or select a name from the list.
+
+```sh
+pnpm run restore -- --list
+pnpm run restore -- --to ./recovered
+pnpm run restore -- --snapshot 2026-12-24_20-00-00 --to ./older
+```
+
+Omit `--to` to restore into `./.kolko-data`. Restore skips incomplete snapshots when choosing the latest. It checks hashes, sizes, SQLite integrity, foreign keys and referenced attachments before writing to the target. A nonempty target requires `--force`, which replaces the database and blobs and removes stale SQLite sidecars and backup state. Use an empty directory to inspect a recovery safely.
+
+**Before changing Macs**, save the Google Cloud Project ID, OAuth `client_id`, OAuth `client_secret` and exact remote path (such as `gdrive:kolko-backup`) in a password manager. The [Drive file scope](https://rclone.org/drive/#making-your-own-client-id) limits access to files authorized for that app. A different OAuth client from a new project cannot see the original client's backups automatically, even with the same Google account. External OAuth apps left in **Testing** get [refresh tokens that expire after seven days](https://developers.google.com/identity/protocols/oauth2#expiration). Reauthorize with `rclone config reconnect gdrive:`.
+
+**On a new Mac**, follow Quickstart through dependency installation. Install rclone, recreate `gdrive` with the original client credentials, scope and Google account, then export the saved remote path as above. Run `pnpm run restore -- --list`, then `pnpm run restore` before starting kolko.
+
+**Emergency fallback** if rclone access is lost, open [Google Drive](https://drive.google.com), find the newest snapshot containing `manifest.json`, and download its `kolko.db` and the shared `blobs/` folder. Unzip as needed into an empty workspace so you have `./.kolko-data/kolko.db` and `./.kolko-data/blobs/<uuid>`. This bypasses automatic validation.
 
 ## Repository layout
 
