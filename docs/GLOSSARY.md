@@ -2,8 +2,7 @@
 
 ## Graph
 
-- **Entity** — An item with a stable identity, title, text, Traits and an optional Blob.
-- **Trait** — A freeform key and value on an Entity, such as `fileType` set to `ts`.
+- **Entity** — An item with a stable identity, title, text and an optional Blob.
 - **Edge** — A directed relationship between Entities. The default `contains` Edge points from parent to child.
 - **Root Node** — An Entity marked as a starting point for browsing, even if it has parents.
 - **Backlink** — An incoming Edge viewed from its target, leading back to its source.

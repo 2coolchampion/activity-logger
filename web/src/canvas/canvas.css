@@ -59,13 +59,6 @@
 }
 .canvas-tile:not(.center) > .tile-open:hover { background: var(--bg-subtle); border-color: var(--border-strong); }
 .canvas-tile:not(.center) > .tile-open:active { background: var(--bg-active); }
-.canvas-tile:not(.center) > .tile-open > small {
-  max-width: 100%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  flex: none;
-}
 .canvas-tile strong { font-size: 15px; }
 .canvas-tile:not(.center) > .tile-open :is(span,strong) {
   display: -webkit-box;

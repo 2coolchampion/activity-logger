@@ -71,7 +71,6 @@ export default function CanvasWorkspace({ items, details, state, dispatch, peek,
           </section>;
         }
         const item = byId.get(id)!;
-        const trait = Object.keys(item.traits)[0];
         return <div key={id} className={'canvas-tile ' + p.kind} style={position(p)}
           data-edge={p.x < viewport.width / 2 ? 'left' : 'right'}
           onPointerEnter={event => {
@@ -81,7 +80,6 @@ export default function CanvasWorkspace({ items, details, state, dispatch, peek,
           data-entity={id}>
           <button className="tile-open" onClick={() => dispatch({ type: 'promote', id })}
             onContextMenu={e => { e.preventDefault(); peek(id, e.currentTarget); }}>
-            {trait && <small>{trait}</small>}
             <strong>{item.title}</strong>
             {p.kind === 'summary' && <span>{item.plain_text.slice(0, 130)}</span>}
           </button>

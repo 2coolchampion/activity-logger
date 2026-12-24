@@ -15,12 +15,3 @@ export function orderedEntityIds(items: GraphEntity[], active?: GraphEntityDetai
   return items.toSorted((a, b) => Number(neighbors.has(b.id)) - Number(neighbors.has(a.id)) || edited(a, b))
     .map(item => item.id);
 }
-
-export function traitValue(input: string) {
-  const text = input.trim();
-  try {
-    const value = JSON.parse(text);
-    if (value === null || typeof value !== 'object') return value;
-  } catch { /* Freeform strings need no quotes. */ }
-  return text;
-}

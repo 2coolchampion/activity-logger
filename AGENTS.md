@@ -4,6 +4,7 @@ Read the [README](README.md) for setup and [verification](README.md#verification
 
 ## Invariants
 
+- `./.kolko-data` is the owner's personal workspace. Never seed, reset or test against it. Use temporary directories or `./.kolko-sandbox`.
 - Keep data local under `KOLKO_DATA_DIR`. Test with temporary directories. The server has no authentication.
 - Preserve Entity identity across parents. Reject self-links and containment cycles. Root Nodes are explicitly marked.
 - Keep one Loro Text Document per Entity. Preserve revision checks and update the snapshot, plain text and FTS5 index together.

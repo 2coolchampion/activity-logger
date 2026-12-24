@@ -69,7 +69,7 @@ test('round-trips edits and relationships through the API', async () => {
 
 test('rejects invalid metadata, malformed and oversized JSON', async () => {
   const entity = app.store.createEntity({ title: 'good' });
-  for (const patch of [{ title: 2 }, { traits: null }, { traits: [] }, { traits: 'ts' }, { is_root: 1 }]) {
+  for (const patch of [{ title: 2 }, { is_root: 1 }]) {
     await api('/entities', 'POST', { title: 'x', ...patch }, 400);
     await api('/entities/' + entity.id, 'PATCH', patch, 400);
   }

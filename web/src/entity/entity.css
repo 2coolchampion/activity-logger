@@ -27,19 +27,14 @@
   border-color: transparent;
 }
 .card-scroll :is(.entity-title, textarea):focus-visible { outline: none; border-color: transparent; }
-.attachment, .traits, .links, .delete { color: var(--text-secondary); font-size: 13px; }
+.attachment, .links, .delete { color: var(--text-secondary); font-size: 13px; }
 .attachment :is(img, audio) { width: 100%; max-height: 200px; object-fit: contain; }
 .attachment a { color: inherit; }
 .attachment label { position: relative; overflow: hidden; border-radius: var(--radius-sm); padding: 6px 10px; }
-.attachment label:hover, .traits span { background: var(--bg-subtle); }
+.attachment label:hover { background: var(--bg-subtle); }
 .attachment label:focus-within { outline: var(--focus-outline); }
 .attachment input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .actions h3 { margin-right: auto; color: var(--text-primary); }
-.trait, .traits form, .trait label { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.trait, .traits form { width: 100%; }
-.trait label, .traits input { flex: 1; }
-.traits button { flex: none; }
-.traits span { padding: 3px 9px; border-radius: var(--radius-pill); }
 .links { border-top: 1px solid var(--border-hairline); padding-top: 12px; }
 .links select { max-width: 55%; }
 .peek .links { margin-top: 12px; }
