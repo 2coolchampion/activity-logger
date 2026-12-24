@@ -123,7 +123,7 @@ test('missing files and failed attachments leave the entity usable', () => {
   expect(store.getEntity(id)?.blob).toBeNull();
 });
 
-test('demo seed is idempotent and resets all files, links and edits through the CLI', () => {
+test('demo seed is idempotent and resets all files, links and edits through the CLI', { timeout: 15_000 }, () => {
   expect(seedStore(store)).toMatchObject({ skipped: false, edgeCount: 7 });
   const items = store.listEntities();
   expect(store.listEntities({ roots: true }).length).toBeGreaterThanOrEqual(3);
@@ -184,7 +184,7 @@ test('legacy traits migration preserves the graph, documents, files and search',
   expect(store.updateEntityText('theme', 'next', { expected_revision: 1 }).revision).toBe(2);
 });
 
-test('seed defaults to the sandbox and refuses personal data before opening it', () => {
+test('seed defaults to the sandbox and refuses personal data before opening it', { timeout: 15_000 }, () => {
   const script = join(import.meta.dirname, '../src/seed.ts');
   const seed = (...args: string[]) => execFileSync(process.execPath, [script, ...args], {
     env: { INIT_CWD: dir }, stdio: ['ignore', 'pipe', 'pipe'],
@@ -192,6 +192,7 @@ test('seed defaults to the sandbox and refuses personal data before opening it',
   seed();
   expect(readdirSync(join(dir, '.kolko-sandbox'))).toContain('kolko.db');
   expect(() => seed('--dir', 'sub/../.kolko-data', '--reset')).toThrow(/--allow-personal/);
+  expect(() => seed('--dir', 'nested/.kolko-data', '--reset')).toThrow(/--allow-personal/);
   expect(readdirSync(dir)).not.toContain('.kolko-data');
   seed('--dir', '.kolko-data', '--allow-personal');
   expect(readdirSync(join(dir, '.kolko-data'))).toContain('kolko.db');

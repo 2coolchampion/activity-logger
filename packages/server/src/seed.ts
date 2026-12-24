@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { openKolkoStore, type CreateEntity, type KolkoStore } from './store.ts';
 
@@ -47,7 +47,7 @@ if (import.meta.main) {
   } });
   const baseDir = process.env.INIT_CWD ?? process.cwd();
   const dir = resolve(baseDir, values.dir ?? process.env.KOLKO_DATA_DIR ?? './.kolko-sandbox');
-  if (dir === resolve(baseDir, '.kolko-data') && !values['allow-personal']) {
+  if (basename(dir) === '.kolko-data' && !values['allow-personal']) {
     throw new Error('Refusing to seed the personal workspace .kolko-data without --allow-personal');
   }
   const store = openKolkoStore(dir);
