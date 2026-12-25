@@ -1,5 +1,6 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { once } from 'node:events';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -77,6 +78,39 @@ function ok(result: ReturnType<typeof cli>) {
 function attach(id: string) {
   return store.attachBlob(id, { data, name: 'file.txt', mime: 'text/plain' }).blob.id;
 }
+
+test('rapid SIGINT and SIGTERM preserve the dev shutdown backup', { timeout: 15_000 }, async () => {
+  const copies = join(dir, 'copies');
+  // Keep the server children alive without binding any ports.
+  writeFileSync(join(dir, 'offline.mjs'), `
+    if (process.argv[1]?.endsWith('/cli.ts') || process.argv[1]?.endsWith('/vite.js')) {
+      await new Promise(() => setInterval(() => {}, 1000));
+    }
+  `);
+  const dev = spawn(process.execPath, ['scripts/dev.mjs'], {
+    cwd: join(import.meta.dirname, '../../..'),
+    env: { KOLKO_DATA_DIR: dir, KOLKO_BACKUP_DIR: copies, TMPDIR: dir,
+      NODE_OPTIONS: `--import="${join(dir, 'offline.mjs')}"` },
+  });
+  const closed = once(dev, 'close');
+  try {
+    await expect.poll(() => existsSync(join(dir, '.last-backup.json')), { timeout: 5000 }).toBe(true);
+    const { id } = store.createEntity({ title: 'After startup' });
+    dev.kill('SIGINT');
+    dev.kill('SIGTERM');
+    expect(await closed).toEqual([0, null]);
+
+    const snapshots = join(copies, 'snapshots');
+    const names = readdirSync(snapshots).sort();
+    expect(names).toHaveLength(2);
+    const latest = join(snapshots, names[1]!);
+    expect(existsSync(join(latest, 'manifest.json'))).toBe(true);
+    const db = new DatabaseSync(join(latest, 'kolko.db'), { readOnly: true });
+    try {
+      expect(db.prepare('SELECT title FROM entities WHERE id = ?').get(id)?.title).toBe('After startup');
+    } finally { db.close(); }
+  } finally { dev.kill(); }
+});
 
 describe.each(['local', 'remote'])('%s snapshots', mode => {
   const env: Record<string, string> = mode === 'local' ? { KOLKO_BACKUP_DIR: 'copies' }
