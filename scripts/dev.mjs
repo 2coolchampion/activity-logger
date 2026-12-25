@@ -15,7 +15,7 @@ const children = [
   spawn(process.execPath, [vite, 'web'], { stdio: 'inherit' }),
 ];
 
-let stopping = false;
+let stoppingAt;
 let cancelBackup;
 function startBackup() {
   if (!configured) return;
@@ -44,20 +44,22 @@ function startBackup() {
 const closed = children.map(child => new Promise(done => {
   child.once('close', code => {
     done();
-    if (!stopping) {
-      process.exitCode = code ?? 0;
+    if (stoppingAt === undefined) {
+      process.exitCode = code === 130 ? 0 : (code ?? 0);
       stop();
     }
   });
 }));
 
 async function stop() {
-  if (stopping) {
+  if (stoppingAt !== undefined) {
+    // A child close, terminal SIGINT and pnpm's forwarded signal can all come from one Ctrl+C.
+    if (performance.now() - stoppingAt < 500) return;
     cancelBackup?.();
     for (const child of children) child.kill('SIGKILL');
     process.exit(1);
   }
-  stopping = true;
+  stoppingAt = performance.now();
   for (const child of children) child.kill();
   const force = setTimeout(() => {
     for (const child of children) child.kill('SIGKILL');
@@ -65,6 +67,7 @@ async function stop() {
   await Promise.all(closed);
   clearTimeout(force);
   cancelBackup?.();
+  if (configured) console.log('Running shutdown backup... (press Ctrl+C again to skip)');
   startBackup();
   if (cancelBackup) setTimeout(() => cancelBackup?.(), 15000).unref();
 }
